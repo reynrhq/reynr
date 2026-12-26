@@ -57,15 +57,15 @@ const plain = (text: string) => text.normalize("NFC").replace(/\s+/g, " ").trim(
 
 export function stillPending(sent: SentMessage[], turns: Pick<ReplyTurn, "prompt" | "at">[]): SentMessage[] {
   const last = turns[turns.length - 1]?.at ?? null;
-  const taken = (m: SentMessage) => {
-    const since = turns.slice(turns.findIndex((t) => t.at === m.after) + 1);
-    return since.some((t) => plain(t.prompt).includes(plain(m.text)));
-  };
+  const since = (m: SentMessage) => turns.slice(turns.findIndex((t) => t.at === m.after) + 1);
+  const turnOf = (m: SentMessage) => since(m).find((t) => plain(t.prompt).includes(plain(m.text)));
   // They are taken up in order, so all before one that was are done, however the CLI wrote them.
-  const done = sent.reduce((n, m, i) => (last !== m.after && m.waiting && taken(m) ? i : n), -1);
+  const done = sent.reduce((n, m, i) => (last !== m.after && m.waiting && turnOf(m) ? i : n), -1);
   return sent.filter((m, i) => {
     if (last === m.after) return true;
-    // Any new turn is the one of a message that was sent to a free agent.
-    return m.waiting && i > done;
+    if (m.waiting) return i > done;
+    // Any new turn is the one of a message that was sent to a free agent, except those of the messages before.
+    const others = new Set(sent.slice(0, i).map(turnOf));
+    return since(m).every((t) => others.has(t));
   });
 }
