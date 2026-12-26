@@ -1,8 +1,11 @@
 //! How much of the subscription limits is used. The figures come from the CLIs themselves:
-//! Claude Code passes them to its status line, Codex writes them to its conversation files.
+//! Claude Code passes them to its status line, Codex writes them to its conversation files, and omp
+//! keeps what it has seen and lists it with a command of its own. Copilot only draws them on its screen,
+//! where the window reads them.
 //! No login is read and nothing is asked over the network.
 
 use crate::daemon::{endpoint_file_path, write_private};
+use crate::cli::run_quietly;
 use crate::launch::claude_dir;
 use crate::replies::newest_codex_sessions;
 use serde::{Deserialize, Serialize};
@@ -11,7 +14,8 @@ use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Limit {
@@ -25,6 +29,9 @@ pub struct Limit {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub cli: String,
+    /// Whose subscription it is, for a CLI that uses several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     pub limits: Vec<Limit>,
     /// When the CLI reported it, in seconds since 1970.
     pub at: u64,
@@ -83,7 +90,7 @@ fn take_claude(kept: &mut ClaudeUsage, id: &str, limits: Vec<Limit>, now: u64) -
     if before.is_none() && limits.iter().any(|new| shown.iter().any(|old| older(new, old))) {
         return true;
     }
-    kept.usage = Some(Usage { cli: "claude".into(), limits, at: now });
+    kept.usage = Some(Usage { cli: "claude".into(), provider: None, limits, at: now });
     true
 }
 
@@ -118,14 +125,91 @@ fn codex_usage(path: &Path) -> Option<Usage> {
         .filter(|l| l.contains("\"rate_limits\""))
         .map(codex_limits)
         .find(|l| !l.is_empty())?;
-    Some(Usage { cli: "codex".into(), limits, at: seconds(meta.modified().ok()?) })
+    Some(Usage { cli: "codex".into(), provider: None, limits, at: seconds(meta.modified().ok()?) })
+}
+
+/// "5 Hour", "7 Day" or "Weekly" in minutes.
+fn window_minutes(label: &str) -> Option<u64> {
+    let label = label.to_lowercase();
+    let unit = [("min", 1), ("hour", 60), ("day", 1_440), ("dai", 1_440), ("week", 10_080), ("month", 43_200)];
+    let (_, minutes) = unit.into_iter().find(|(name, _)| label.contains(name))?;
+    let digits: String = label.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
+    let count = if digits.is_empty() { 1 } else { digits.parse().ok()? };
+    (count > 0).then_some(minutes * count)
+}
+
+/// `omp usage --history --json`: what omp has kept on this computer, one entry an hour for each limit.
+fn omp_usage(out: &str) -> Vec<Usage> {
+    let Ok(kept) = serde_json::from_str::<Value>(out) else { return Vec::new() };
+    let entries = kept["entries"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let text = |e: &Value, key: &str| e[key].as_str().unwrap_or_default().to_string();
+    let at = |e: &Value| e["recordedAt"].as_u64().unwrap_or(0) / 1000;
+    let mut providers: Vec<String> = entries.iter().map(|e| text(e, "provider")).filter(|p| !p.is_empty()).collect();
+    providers.sort();
+    providers.dedup();
+    let of = |provider: String| {
+        let mine = || entries.iter().filter(|e| text(e, "provider") == provider);
+        // Of several accounts, the one that was used last.
+        let last = mine().max_by_key(|e| at(e))?;
+        let account = text(last, "accountKey");
+        // One limit may count only some models, such as "anthropic:7d:fable" beside "anthropic:7d".
+        let mut limits: Vec<(usize, u64, Limit)> = Vec::new();
+        for entry in mine().filter(|e| text(e, "accountKey") == account) {
+            let Some(used) = entry["usedFraction"].as_f64() else { continue };
+            let label = entry["windowLabel"].as_str().or(entry["label"].as_str()).unwrap_or_default();
+            let Some(minutes) = window_minutes(label) else { continue };
+            let found = Limit { minutes, used_percent: used * 100.0, resets_at: entry["resetsAt"].as_u64().map(|ms| ms / 1000) };
+            let (name, when) = (text(entry, "limitId").len(), at(entry));
+            match limits.iter_mut().find(|(_, _, l)| l.minutes == minutes) {
+                Some(kept) if name < kept.0 || (name == kept.0 && when >= kept.1) => *kept = (name, when, found),
+                Some(_) => {}
+                None => limits.push((name, when, found)),
+            }
+        }
+        limits.sort_by_key(|(_, _, l)| l.minutes);
+        let when = limits.iter().map(|(_, when, _)| *when).max()?;
+        let limits = limits.into_iter().map(|(_, _, l)| l).collect();
+        Some(Usage { cli: "omp".into(), provider: Some(provider.clone()), limits, at: when })
+    };
+    providers.into_iter().filter_map(of).collect()
+}
+
+/// omp is a program of its own to start, so it is asked only now and then, and only where it is in use.
+/// Returns what it said before: the figures of the others do not wait for it. It names no accounts.
+fn ask_omp() -> Vec<Usage> {
+    static SAID: Mutex<Vec<Usage>> = Mutex::new(Vec::new());
+    static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+    const EVERY: Duration = Duration::from_secs(60);
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if asked.is_none_or(|when| when.elapsed() >= EVERY) && crate::launch::home().is_some_and(|h| h.join(".omp").is_dir()) {
+        *asked = Some(Instant::now());
+        std::thread::spawn(|| {
+            let said = run_quietly("omp", &["usage", "--history", "--json", "--redact"]).map(|out| omp_usage(&out));
+            *SAID.lock().unwrap_or_else(|e| e.into_inner()) = said.unwrap_or_default();
+        });
+    }
+    SAID.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Has Copilot draw its plan usage below its box, with its own command. Only when the user asks for it.
+#[tauri::command]
+pub async fn show_copilot_usage() -> Result<(), String> {
+    const KEY: &str = "footer.showQuota";
+    let on = || {
+        // An older version would take the words for a question.
+        run_quietly("copilot", &["help", "config"]).filter(|help| help.contains(KEY))?;
+        run_quietly("copilot", &["config", KEY, "on"])?;
+        run_quietly("copilot", &["config", KEY]).filter(|now| now.trim() == "true")
+    };
+    let done = tauri::async_runtime::spawn_blocking(on).await.map_err(|e| e.to_string())?;
+    done.map(|_| ()).ok_or_else(|| "reynr:copilot-usage".to_string())
 }
 
 fn read_usage_sync() -> Vec<Usage> {
     crate::collab::repair_command(endpoint_file_path().with_file_name("bin"));
     let claude = fs::read_to_string(claude_file()).ok().and_then(|raw| serde_json::from_str(&raw).ok());
     let codex = newest_codex_sessions(5).iter().find_map(|p| codex_usage(p));
-    [claude, codex].into_iter().flatten().collect()
+    [claude, codex].into_iter().flatten().chain(ask_omp()).collect()
 }
 
 #[tauri::command]
@@ -297,6 +381,30 @@ mod tests {
         for bad in ["", "../daemon", "a/b", "a\\b", "a.json"] {
             assert!(shown_file(bad).is_none());
         }
+    }
+
+    #[test]
+    fn reads_what_omp_has_kept() {
+        let entry = |at: u64, provider: &str, account: &str, id: &str, window: &str, used: f64| {
+            json!({ "recordedAt": at, "provider": provider, "accountKey": account, "limitId": id, "label": "x",
+                "windowLabel": window, "usedFraction": used, "resetsAt": 9_000_000 })
+        };
+        let kept = json!({ "generatedAt": 1, "sinceMs": 0, "entries": [
+            entry(1_000, "anthropic", "a", "anthropic:5h", "5 Hour", 0.1),
+            entry(5_000, "anthropic", "a", "anthropic:5h", "5 Hour", 0.25),
+            entry(5_000, "anthropic", "a", "anthropic:7d", "7 Day", 0.5),
+            entry(5_000, "anthropic", "a", "anthropic:7d:fable", "7 Day", 0.9),
+            entry(4_000, "anthropic", "b", "anthropic:5h", "5 Hour", 0.99),
+            entry(3_000, "openai-codex", "c", "openai-codex:primary", "Weekly", 0.4),
+            json!({ "recordedAt": 5_000, "provider": "x", "limitId": "x", "label": "Credits" }),
+        ]});
+        let usage = omp_usage(&kept.to_string());
+        let shown: Vec<_> = usage.iter().map(|u| (u.provider.as_deref().unwrap(), u.at, u.limits.iter().map(|l| (l.minutes, l.used_percent)).collect::<Vec<_>>())).collect();
+        assert_eq!(shown, [("anthropic", 5, vec![(300, 25.0), (10_080, 50.0)]), ("openai-codex", 3, vec![(10_080, 40.0)])]);
+        assert_eq!(usage[0].limits[0].resets_at, Some(9_000));
+        assert!(omp_usage("No usage history recorded yet.").is_empty());
+        assert!(omp_usage(r#"{"entries":[]}"#).is_empty());
+        assert_eq!(["Monthly", "30 Day", "Daily", "Credits"].map(window_minutes), [Some(43_200), Some(43_200), Some(1_440), None]);
     }
 
     #[test]

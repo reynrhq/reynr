@@ -228,6 +228,18 @@ fn omp_models(out: &str) -> Vec<CliModel> {
         .collect()
 }
 
+/// What a command of a CLI prints, without a window or a question. None when it can't be run.
+pub fn run_quietly(id: &str, args: &[&str]) -> Option<String> {
+    let mut cmd = std::process::Command::new(resolve_command(id));
+    cmd.args(args).env("PATH", resolved_path()).stdin(std::process::Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd.output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
 /// Models a CLI itself lists. Empty when it does not, e.g. in another version.
 #[tauri::command]
 pub async fn cli_models(id: String) -> Vec<CliModel> {
@@ -238,14 +250,7 @@ pub async fn cli_models(id: String) -> Vec<CliModel> {
         _ => return Vec::new(),
     };
     let run = tauri::async_runtime::spawn_blocking(move || {
-        let mut cmd = std::process::Command::new(resolve_command(&id));
-        cmd.args(args).env("PATH", resolved_path()).stdin(std::process::Stdio::null());
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        cmd.output().map(|o| read(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+        run_quietly(&id, args).map(|out| read(&out)).unwrap_or_default()
     });
     run.await.unwrap_or_default()
 }

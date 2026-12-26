@@ -20,7 +20,29 @@ describe("the result of a command", () => {
     expect(resultOf([...before, "• Model changed to b", "› Ask"], before, "codex", "/model")).toBe("Model changed to b");
     expect(resultOf([...before, "• Model changed to a"], before, "codex", "/model")).toBe("Model changed to a");
     expect(resultOf(before, before, "codex", "/model")).toBeNull();
-    expect(resultOf(["anything"], [], "omp", "/model")).toBeNull();
+  });
+});
+
+describe("the result in Copilot and omp", () => {
+  it("is the first new line of Copilot, with what wraps", () => {
+    const before = [" ● No Copilot instructions found", "  ❯ hello", " ANSWER", " ~/work [⎇ main]", "╻▄▄▄", "┃"];
+    const after = (...lines: string[]) => [...before.slice(0, 3), ...lines, "", ...before.slice(3)];
+    expect(resultOf(after(" ● Color mode set to: dim"), before, "copilot", "/theme")).toBe("Color mode set to: dim");
+    expect(resultOf(after(" ● Started a fresh session.", "   Defaults: unchanged.", " ● MCP Servers reloaded: 0"), before, "copilot", "/clear")).toBe(
+      "Started a fresh session. Defaults: unchanged."
+    );
+    expect(resultOf(after(" An answer"), before, "copilot", "/x")).toBeNull();
+    expect(resultOf(before, before, "copilot", "/model")).toBeNull();
+  });
+  it("is the new line of omp above its box", () => {
+    const foot = [" π > ⬢ Fake > 🗑 ~/work > ⑂ main ▶─0.0%", "╰─"];
+    const before = [" hello", " ANSWER", " ⏱ 29ms · 3 tok", ...foot];
+    const after = (...lines: string[]) => [...before.slice(0, 3), ...lines, " π > ⬢ Fake > 🗑 ~/work > ⑂ main ▶─5%", "╰─ next"];
+    expect(resultOf(after(' Session renamed to "abc".', "                       abc"), before, "omp", "/rename abc")).toBe('Session renamed to "abc".');
+    expect(resultOf(after(" Warning: Nothing to compact (session too small)"), before, "omp", "/compact")).toBe("Nothing to compact (session too small)");
+    expect(resultOf(after("╭──╮", "│ page │", "╰──╯"), before, "omp", "/usage")).toBeNull();
+    expect(resultOf(after(" a", " b", " c", " d"), before, "omp", "/x")).toBeNull();
+    expect(resultOf(after(), before, "omp", "/model")).toBeNull();
   });
 });
 

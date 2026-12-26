@@ -308,6 +308,7 @@ pub fn run() {
             daemon_client::collab_request,
             daemon_client::team_board,
             usage::read_usage,
+            usage::show_copilot_usage,
             daemon_client::shutdown_daemon,
             daemon_client::daemon_outdated,
             update::can_update,

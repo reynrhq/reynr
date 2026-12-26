@@ -121,6 +121,8 @@ enum Entry {
     Asked,
     /// The agent finished what it was asked.
     Done,
+    /// Stopped by the user before the answer was complete.
+    Stopped,
 }
 
 fn str_at<'a>(v: &'a Value, pointer: &str) -> &'a str {
@@ -314,7 +316,8 @@ fn codex_entries(line: &Value) -> Vec<Entry> {
     let payload = &line["payload"];
     if str_at(line, "/type") == "event_msg" {
         return match str_at(payload, "/type") {
-            "task_complete" | "turn_aborted" => vec![Entry::Done],
+            "task_complete" => vec![Entry::Done],
+            "turn_aborted" => vec![Entry::Stopped],
             _ => Vec::new(),
         };
     }
@@ -403,6 +406,7 @@ fn copilot_agent_entries(line: &Value) -> Vec<Entry> {
             vec![Entry::ToolEnd { id: id.to_string(), failed: data["success"] == false }]
         }
         "subagent.completed" | "subagent.failed" => vec![Entry::Done],
+        "abort" => vec![Entry::Stopped],
         _ => Vec::new(),
     }
 }
@@ -494,6 +498,7 @@ struct Reader {
     turns: Vec<ReplyTurn>,
     tool_since_text: bool,
     done: bool,
+    stopped: bool,
     /// Where the last finished answer ended: steps, letters of the reply, tools and time.
     answered: Option<(usize, usize, usize, Option<String>)>,
 }
@@ -529,7 +534,8 @@ impl Reader {
     fn add(&mut self, line: &Value, parse: fn(&Value) -> Vec<Entry>) {
         let at = line["timestamp"].as_str().map(str::to_string);
         for entry in parse(line) {
-            let finished = std::mem::replace(&mut self.done, matches!(entry, Entry::Done));
+            let stopped = std::mem::replace(&mut self.stopped, matches!(entry, Entry::Stopped));
+            let finished = std::mem::replace(&mut self.done, matches!(entry, Entry::Done | Entry::Stopped)) && !stopped;
             if let Entry::Prompt(prompt) = entry {
                 self.tool_since_text = false;
                 self.answered = None;
@@ -1590,6 +1596,23 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         assert_eq!((shown.id.as_str(), shown.turns.len()), (old, 1));
         assert_eq!((cleared.id, cleared.turns.len()), (new, 0));
+    }
+
+    #[test]
+    fn a_turn_the_user_stopped_counts_as_cut() {
+        let cut = |parse: fn(&Value) -> Vec<Entry>, lines: &[Value]| {
+            let mut reader = Reader::default();
+            lines.iter().for_each(|l| reader.add(l, parse));
+            reader.finish().iter().map(|t| t.cut).collect::<Vec<_>>()
+        };
+        let asked = |text: &str| json!({ "type": "user.message", "data": { "content": text } });
+        assert_eq!(cut(copilot_entries, &[asked("a"), json!({ "type": "abort", "data": {} }), asked("b")]), [true, false]);
+        let codex = |payload: Value| json!({ "type": "event_msg", "payload": payload });
+        let asked = |text: &str| {
+            let content = json!([{ "type": "input_text", "text": text }]);
+            json!({ "type": "response_item", "payload": { "type": "message", "role": "user", "content": content } })
+        };
+        assert_eq!(cut(codex_entries, &[asked("a"), codex(json!({ "type": "turn_aborted" })), asked("b")]), [true, false]);
     }
 
     #[test]

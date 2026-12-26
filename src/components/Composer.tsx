@@ -266,14 +266,14 @@ export function Composer({
   };
 
   const [nothingToStop, setNothingToStop] = useState(false);
-  const looks = cli === "claude" && inFront && status === "working";
+  const looks = (cli === "claude" || cli === "copilot") && inFront && status === "working";
   useEffect(() => {
     if (!looks) return setNothingToStop(false);
-    const look = () => setNothingToStop(onlyCommandRuns(terminalText(sessionId)));
+    const look = () => setNothingToStop(onlyCommandRuns(terminalText(sessionId), cli));
     look();
     const timer = setInterval(look, 700);
     return () => clearInterval(timer);
-  }, [looks, sessionId]);
+  }, [looks, sessionId, cli]);
   const canStop = status === "working" && !nothingToStop && text.trim() === "" && !sending;
 
   // With a Korean input method WebKit can report Enter as a key of the input method (229), which

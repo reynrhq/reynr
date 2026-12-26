@@ -1,4 +1,5 @@
 import { UsageMeter } from "./UsageMeter";
+import { replyCli } from "../lib/terminalText";
 import { AGENT_CLIS, type CliId } from "../lib/clis";
 import { isStatusUnknown } from "../lib/customClis";
 import { useEffect, useState } from "react";
@@ -603,7 +604,7 @@ export function ProjectSidebar({
       </div>
 
       {outdated && !later && <FinishUpdate lang={lang} onRenew={onRenew} onLater={() => setLater(true)} />}
-      {showUsage && <UsageMeter lang={lang} refresh={usageRefresh} />}
+      {showUsage && <UsageMeter lang={lang} refresh={usageRefresh} copilots={sessions.filter((s) => replyCli(s.command) === "copilot").map((s) => s.id)} />}
       <div className="px-1.5 py-1 flex items-center gap-0.5 shrink-0">
         <button type="button" onClick={onOpenSettings} className="reynr-icon-btn flex-1 !justify-start">
           <LineIcon name="sliders" />

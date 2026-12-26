@@ -1,7 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { SessionKindIcon } from "./Icons";
+import { AGENT_CLIS } from "../lib/clis";
+import { tr } from "../lib/i18n";
 import type { UiLanguage } from "../lib/settings";
-import { currentUsage, readUsage, untilReset, windowName, type CliUsage } from "../lib/usage";
+import {
+  copilotUsageAsked,
+  currentUsage,
+  providerName,
+  readCopilotUsage,
+  readUsage,
+  showCopilotUsage,
+  untilReset,
+  windowName,
+  type CliUsage,
+} from "../lib/usage";
 
 const REFRESH_MS = 15_000;
 /** Claude Code reports a moment after it has answered. */
@@ -9,8 +22,13 @@ const SETTLE_MS = 2_000;
 const HIGH = 80;
 
 /** How much of each subscription is used, as the CLIs last reported it. */
-export function UsageMeter({ lang, refresh }: { lang: UiLanguage; refresh: number }) {
+export function UsageMeter({ lang, refresh, copilots }: { lang: UiLanguage; refresh: number; copilots: string[] }) {
   const isKo = lang === "ko";
+  const copilotsRef = useRef(copilots);
+  copilotsRef.current = copilots;
+  const [asks, setAsks] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [asked, setAsked] = useState(copilotUsageAsked);
   const [usage, setUsage] = useState<CliUsage[]>([]);
   const [now, setNow] = useState(() => Date.now() / 1000);
 
@@ -21,8 +39,10 @@ export function UsageMeter({ lang, refresh }: { lang: UiLanguage; refresh: numbe
       void readUsage()
         .then((next) => {
           if (cancelled) return;
-          setUsage(next);
-          setNow(Date.now() / 1000);
+          const time = Date.now() / 1000;
+          const copilot = readCopilotUsage(copilotsRef.current, time);
+          setUsage(copilot ? [...next, copilot] : next);
+          setNow(time);
         })
         .catch(() => {});
     };
@@ -37,11 +57,15 @@ export function UsageMeter({ lang, refresh }: { lang: UiLanguage; refresh: numbe
   }, [refresh]);
 
   const shown = currentUsage(usage, now);
-  if (shown.length === 0) return null;
+  const offers = copilots.length > 0 && !asked && !shown.some((u) => u.cli === "copilot");
+  if (shown.length === 0 && !offers) return null;
+  const several = shown.filter((u) => u.cli === "omp").length > 1;
   return (
     <div className="px-3 py-2 space-y-1.5 shrink-0" aria-label={isKo ? "구독 사용량" : "Subscription usage"}>
       {shown.map((u) => {
-        const name = u.cli === "claude" ? "Claude Code" : "Codex";
+        const cli = AGENT_CLIS.find((c) => c.id === u.cli)?.name ?? u.cli;
+        const provider = u.provider ? providerName(u.provider) : null;
+        const name = provider ? `${cli} · ${provider}` : cli;
         const age = Math.round((now - u.at) / 60);
         const details = u.limits.map((l) => {
           const reset = l.resets_at ? ` · ${untilReset(lang, l.resets_at - now)}` : "";
@@ -50,8 +74,9 @@ export function UsageMeter({ lang, refresh }: { lang: UiLanguage; refresh: numbe
         const seen =
           age < 1 ? (isKo ? "방금 확인" : "Just now") : isKo ? `${age}분 전에 CLI가 알려 준 값` : `Reported ${age} min ago`;
         return (
-          <div key={u.cli} className="flex items-center gap-2 text-[11px]" title={[name, ...details, seen].join("\n")}>
+          <div key={`${u.cli}:${u.provider ?? ""}`} className="flex items-center gap-2 text-[11px]" title={[name, ...details, seen].join("\n")}>
             <SessionKindIcon command={u.cli} />
+            {several && provider && <span className="w-11 shrink-0 truncate text-zinc-400">{provider}</span>}
             {u.limits.map((l) => {
               const high = l.used_percent >= HIGH;
               return (
@@ -79,6 +104,32 @@ export function UsageMeter({ lang, refresh }: { lang: UiLanguage; refresh: numbe
           </div>
         );
       })}
+      {offers && (
+        <button type="button" onClick={() => setAsks(true)} className="flex items-center gap-2 text-[11px] text-zinc-400 hover:text-zinc-200">
+          <SessionKindIcon command="copilot" />
+          {tr(lang, "Copilot 사용량 켜기", "Show Copilot usage")}
+        </button>
+      )}
+      {error && <p role="alert" className="text-xs text-rose-300 break-words">{error}</p>}
+      {asks && (
+        <ConfirmDialog
+          lang={lang}
+          ask={{
+            title: tr(lang, "Copilot 사용량을 켤까요?", "Show Copilot usage?"),
+            body: tr(
+              lang,
+              "Copilot은 사용량을 자기 화면에만 보여 줍니다. Copilot의 설정 footer.showQuota를 켜면 그 값을 여기에도 보여 줍니다. 새로 시작한 Copilot부터 적용되고, Copilot의 /statusline에서 다시 끌 수 있습니다.",
+              "Copilot shows its usage only on its own screen. This turns on its setting footer.showQuota, and the figure appears here too. It applies to Copilot tasks you start from now on. You can turn it off with /statusline in Copilot."
+            ),
+            action: tr(lang, "켜기", "Turn on"),
+            onConfirm: () => {
+              setError(null);
+              showCopilotUsage().then(() => setAsked(true), (err) => setError(String(err)));
+            },
+          }}
+          onClose={() => setAsks(false)}
+        />
+      )}
     </div>
   );
 }

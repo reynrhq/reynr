@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { claudeBox, handedBack, ompBox, ompHandedBack, onlyCommandRuns, waitsForHelpers } from "../stopAgent";
+import { claudeBox, handedBack, ompBox, ompHelpers, ompHandedBack, onlyCommandRuns, waitsForHelpers } from "../stopAgent";
 
 const rule = "─".repeat(60);
 
@@ -34,10 +34,30 @@ it("knows what is left running after Claude Code has answered", () => {
   const screen = (last: string) => `❯ go\n⏺ Started\n${last}\n${rule}\n❯\n${rule}\n  ⏸ manual mode on · ↓ to manage`;
   const helpers = screen("✻ Waiting for 2 background agents to finish");
   const command = screen("✻ Churned for 1s · done 오후 10:40 · 1 shell still running");
-  expect([waitsForHelpers(helpers), onlyCommandRuns(helpers)]).toEqual([true, false]);
-  expect([waitsForHelpers(command), onlyCommandRuns(command)]).toEqual([false, true]);
+  expect([waitsForHelpers(helpers), onlyCommandRuns(helpers, "claude")]).toEqual([true, false]);
+  expect([waitsForHelpers(command), onlyCommandRuns(command, "claude")]).toEqual([false, true]);
   // Already at the next instruction.
   const next = screen("✻ Churned for 1s · done 오후 10:40 · 1 shell still running\n❯ next\n✳ Thinking… (3s)");
-  expect(onlyCommandRuns(next)).toBe(false);
+  expect(onlyCommandRuns(next, "claude")).toBe(false);
   expect(waitsForHelpers(screen("✳ Thinking… (3s)"))).toBe(false);
+});
+
+it("knows when only a command of Copilot goes on", () => {
+  const screen = (last: string) => `❯ go\n ANSWER\n ~/work [⎇ main]\n┃\n ${last}\n`;
+  expect(onlyCommandRuns(screen("● Waiting for background shells · 109 B                 claude-sonnet-4.5"), "copilot")).toBe(true);
+  expect(onlyCommandRuns(screen("● Waiting for background agents · 378 B ctrl+c stop agents"), "copilot")).toBe(false);
+  expect(onlyCommandRuns(screen("◎ Working ctrl+c interrupt"), "copilot")).toBe(false);
+});
+
+it("reads which subagents of omp work", () => {
+  const tree = [
+    " Stopped waiting · 2 background jobs still running (/jobs)",
+    " Subagents · 2 running                                                           ⌥A",
+    "  ├─ ⟳ Helper1 fix the tests",
+    "  └─ ⟳ Helper2 write the docs",
+    " π > ⬢ Fake > 🗑 ~/work > ⑂ main",
+    "╰─",
+  ].join("\n");
+  expect(ompHelpers(tree)).toEqual(["Helper1", "Helper2"]);
+  expect(ompHelpers("Subagents are useful\n  ├─ a b c")).toEqual([]);
 });

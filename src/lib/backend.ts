@@ -15,6 +15,10 @@ export const BACKEND_MESSAGES: Record<string, Record<UiLanguage, string>> = {
   "check-start-failed": { ko: "검사 명령을 실행하지 못했습니다", en: "Could not run the check command" },
   "checkpoint-not-found": { ko: "체크포인트를 찾을 수 없습니다.", en: "Checkpoint not found." },
   "commit-message-empty": { ko: "커밋 메시지를 입력해 주세요.", en: "Enter a commit message." },
+  "copilot-usage": {
+    ko: "Copilot의 사용량 표시를 켜지 못했습니다. Copilot에서 /statusline을 열어 quota를 켜 주세요.",
+    en: "Could not turn on the usage line of Copilot. Open /statusline in Copilot and turn on quota.",
+  },
   "daemon-timeout": { ko: "데몬 응답 시간이 초과되었습니다.", en: "The background daemon did not answer in time." },
   "daemon-unreachable": { ko: "백그라운드 데몬에 연결하지 못했습니다.", en: "Could not connect to the background daemon." },
   "file-delete-failed": { ko: "파일 삭제 실패", en: "Could not delete the file" },

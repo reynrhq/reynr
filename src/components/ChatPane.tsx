@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { WorkSummary } from "./Activity";
-import { Composer } from "./Composer";
+import { Composer, writeMessage } from "./Composer";
 import { LineIcon, StatusMark } from "./Icons";
 import { CopyButton, Markdown } from "./Markdown";
 import { TurnChanges } from "./TurnChanges";
@@ -228,9 +228,17 @@ export default function ChatPane({
   }, [pending.length, starting, status, setSent, sessionId]);
   const statusRef = useRef(status);
   statusRef.current = status;
-  // The other CLIs have no key for it.
-  const canSendNow = cli === "claude" && status === "working";
-  const takeUpNow = () => void sendNow(sessionId, () => statusRef.current === "working").catch(() => {});
+  const canSendNow = status === "working";
+  const takeUpNow = () => {
+    const waiting = () => sentTo(sessionId).filter((m) => m.waiting).map((m) => m.text);
+    void sendNow(sessionId, cli, lang, () => statusRef.current === "working", waiting)
+      .then((left) => {
+        if (left === null) return;
+        setSent([]);
+        writeMessage(sessionId, left);
+      })
+      .catch(() => {});
+  };
 
   /** When the reader last did something that scrolls; Infinity while a button of the mouse is down. */
   const inputAt = useRef(0);
@@ -586,7 +594,10 @@ export default function ChatPane({
           onTaken();
           const after = turns[turns.length - 1]?.at ?? null;
           setSent([...pending, { text, after, waiting: status === "working", at: Date.now() }]);
-          if (text.startsWith("/")) void watchCommand(sessionId, cli, text, after, before);
+          if (text.startsWith("/")) {
+            const free = status !== "working";
+            void watchCommand(sessionId, cli, text, after, before, () => free && statusRef.current === "working");
+          }
         }}
         openList={isShown(list) || isPage(list, openCommand) ? null : openCommand}
         onShowTerminal={onShowTerminal}

@@ -31,9 +31,28 @@ export const useCommandNotes = (sessionId: string): CommandNote[] =>
   useSyncExternalStore(subscribe, () => notes.get(sessionId) ?? NONE);
 
 const LONGEST = 3;
+/** Where the line of a result begins. omp draws its own frame and what was said with other indents. */
+const BEGINS = { copilot: /^ ● (?!MCP Servers reloaded)(\S.*)$/, omp: /^ (?:Warning: |Error: )?([^\s│╭╰├⏱⎋π⠀-⣿].*)$/u };
+function newLine(lines: string[], before: string[], cli: "copilot" | "omp"): string | null {
+  const count = (all: string[], line: string) => all.filter((l) => l === line).length;
+  const isNew = (line: string) => count(lines, line) > count(before, line);
+  // Below it are the folder and the box.
+  const box = lines.map((l) => (cli === "omp" ? /^ \S.* > ⬢ / : /^[╻▄]/).test(l)).lastIndexOf(true);
+  const shown = box < 0 ? lines : lines.slice(0, box);
+  const at = shown.findIndex((l) => BEGINS[cli].test(l) && isNew(l));
+  if (at < 0) return null;
+  const text = [BEGINS[cli].exec(shown[at])![1].trim()];
+  for (const line of shown.slice(at + 1)) {
+    const more = (cli === "omp" ? /^ ([^\s│╭╰├⏱⎋π].*)$/u : /^ {3}(\S.*)$/).exec(line);
+    if (!more || !isNew(line)) break;
+    text.push(more[1].trim());
+  }
+  // More than that is a page of its own.
+  return text.length > LONGEST ? null : text.join(" ");
+}
 /**
- * The result of a command on the screen. Claude Code writes it below the command, Codex as a line of
- * its own that was not there before. The other two write nothing.
+ * The result of a command on the screen. Claude Code writes it below the command, the others as a
+ * line of its own that was not there before. omp says nothing about a model that was chosen.
  */
 export function resultOf(lines: string[], before: string[], cli: ReplyCli, command: string): string | null {
   if (cli === "codex") {
@@ -41,7 +60,7 @@ export function resultOf(lines: string[], before: string[], cli: ReplyCli, comma
     const line = lines.filter((l) => /^• \S/.test(l) && count(lines, l) > count(before, l)).pop();
     return line?.slice(2).trim() ?? null;
   }
-  if (cli !== "claude") return null;
+  if (cli === "copilot" || cli === "omp") return newLine(lines, before, cli);
   const at = lines.map((l) => l.startsWith("❯") && l.slice(1).trim() === command).lastIndexOf(true);
   const first = /^\s*⎿\s+(\S.*)$/.exec(at < 0 ? "" : (lines[at + 1] ?? ""))?.[1];
   if (!first || first === "(no content)") return null;
@@ -58,11 +77,20 @@ const OPENS_MS = 3000;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Follows a command in the terminal, also while the chat is not shown. `before` is the screen before it. */
-export async function watchCommand(sessionId: string, cli: ReplyCli, command: string, after: string | null, before: string[]) {
+export async function watchCommand(
+  sessionId: string,
+  cli: ReplyCli,
+  command: string,
+  after: string | null,
+  before: string[],
+  /** The command made the agent work, as a skill does. What it writes then is its answer. */
+  works: () => boolean
+) {
   const isOpen = () => listIsOpen(terminalText(sessionId));
   let opened = false;
   for (const end = Date.now() + OPENS_MS; !opened && Date.now() < end; ) {
     await wait(150);
+    if (cli !== "claude" && works()) return;
     opened = isOpen();
   }
   const note: CommandNote = { command, after, open: opened, result: null };
@@ -71,7 +99,7 @@ export async function watchCommand(sessionId: string, cli: ReplyCli, command: st
     // One list can follow another, such as how much to think after the model.
     for (let closed = 0; closed < 3; closed = isOpen() ? 0 : closed + 1) await wait(300);
   }
-  const result = resultOf(screenLines(sessionId), before, cli, command);
+  const result = cli !== "claude" && works() ? null : resultOf(screenLines(sessionId), before, cli, command);
   if (opened || result) put(sessionId, note, { ...note, open: false, result });
 }
 
