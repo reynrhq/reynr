@@ -793,6 +793,14 @@ await Promise.all([
     await t.button("Terminal").click();
     await page.waitForTimeout(1500);
     ok("the terminal stays when it is chosen", (await t.button("Terminal").getAttribute("aria-pressed")) === "true");
+    // Who goes on writing in the terminal after a page was closed stays there.
+    await page.evaluate(() => window.__open());
+    await page.waitForTimeout(900);
+    await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("write_session", { sessionId: "s3", data: "\x1b" }));
+    await page.waitForTimeout(100);
+    await page.evaluate(() => window.__demo.out("s3", "\x1b[A\x1b[3Gone"));
+    await page.waitForTimeout(1800);
+    ok("the terminal stays while something is written there", (await t.button("Terminal").getAttribute("aria-pressed")) === "true");
     await page.evaluate(() => window.__open());
     await page.waitForTimeout(900);
     ok("also while a page is open there", (await t.button("Terminal").getAttribute("aria-pressed")) === "true");

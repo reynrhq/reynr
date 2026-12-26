@@ -212,11 +212,11 @@ export function TerminalPane({
     const windows = isWindows();
     const hangul = attachHangulInput(term, container);
     const passwordHint = attachPasswordHint(term, setKoreanAt);
-    const isClaude = () => replyCli(runsNowRef.current) === "claude";
+    const runsAgent = () => replyCli(runsNowRef.current) !== null;
     // What it asked the terminal when it started may be too far back to be read again.
-    const askedBefore = () => reattached && isClaude();
-    const colorNotice = attachColorNotice(term, askedBefore);
-    const enterKeys = attachEnterKeys(term, isClaude, askedBefore);
+    const askedBefore = () => reattached && runsAgent();
+    const colorNotice = attachColorNotice(term, () => reattached && ["claude", "omp"].includes(replyCli(runsNowRef.current) ?? ""));
+    const enterKeys = attachEnterKeys(term, runsAgent, askedBefore);
 
     // Keyboard shortcuts & Korean IME composition safety (WebKit + WebView2)
     term.attachCustomKeyEventHandler((ev) => {
