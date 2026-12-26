@@ -226,6 +226,9 @@ export function readQuestion(screen: string, cli: ReplyCli): CliQuestion | null 
   // omp keeps its input box below the question.
   if (footer < 0 || text.slice(footer + 1).filter((l) => l && !RULE.test(l)).length > (cli === "omp" ? 3 : 0)) return null;
 
+  // Copilot has no room for all of it and approves nothing before the user has seen the rest.
+  if (cli === "copilot" && /\bview \d+ more to approve\b/.test(text.slice(Math.max(0, footer - 2), footer + 1).join(" "))) return null;
+
   const asks = cli === "omp" ? lines.map((l) => l.trim()) : text;
   const askAt = lastIndex(asks, footer, (l) => ASKS[cli].test(l));
   const markAt = lastIndex(text, footer, (l) => MARKED.test(l));

@@ -22,6 +22,8 @@ describe("questions on the screen", () => {
     expect(read("copilot-ask")!.options).toHaveLength(3);
     // In a narrow terminal there is an empty line in the frame below the keys.
     expect(read("copilot-narrow")).toMatchObject({ subject: "x\n\necho step >> b.txt; sleep 0.2", options: ["Yes", expect.stringContaining("(~/work/데모 앱)"), expect.stringMatching(/\(Esc to stop\)$/)] });
+    // Copilot approves nothing while a part of the command is out of view.
+    expect(read("copilot-narrow", (s) => s.replace("↑/↓ to navigate · enter to select · esc to cancel     ", "↑/↓ to navigate · pgup/pgdn view 1 more to approve · ").replace(/(view 1 more.*\n)/, "$1│ enter to select · esc to cancel                        │\n"))).toBeNull();
     expect(read("omp-ask")).toEqual({
       ask: "Allow tool: bash",
       subject: "Command: touch made.txt",
