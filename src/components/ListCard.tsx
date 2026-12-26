@@ -133,6 +133,7 @@ export function ListCard({
   const label = (i: number): string => {
     const text = list.items[i].label;
     if (!trust || lang !== "ko") return text;
+    if (cli === "copilot") return /remember/.test(text) ? "네, 앞으로도 믿습니다" : /^Yes\b/.test(text) ? "네, 이번에만 믿습니다" : "아니요";
     return /^Yes\b|^Trust\b/.test(text) ? "네, 믿는 폴더입니다" : /exit/i.test(text) ? "아니요, 끝내기" : "아니요, 돌아가기";
   };
   // The last step of the models of omp.
@@ -148,6 +149,12 @@ export function ListCard({
         : list.title;
   const about = roleOf !== null
     ? tr(lang, `${roleOf}을(를) 어디에 쓸지 고르세요.`, `Choose what ${roleOf} is used for.`)
+    : trust && cli === "copilot"
+    ? tr(
+        lang,
+        "Copilot이 이 폴더의 파일을 읽고, 허락을 받아 고치거나 실행합니다. 직접 만들었거나 아는 폴더일 때만 고르세요.",
+        "Copilot will be able to read the files in this folder, and to edit and run them with your permission. Only choose this for a folder you made or know."
+      )
     : trust
     ? tr(
         lang,

@@ -23,6 +23,11 @@ export function startScreen(lines: string[], cli: ReplyCli): "ready" | "asks" | 
   return lines.some((l) => !SHELL_GREETING.test(l) && WANTS.test(l)) ? "asks" : null;
 }
 
+/** Whether a CLI that was just started shows its box and has loaded. Copilot says it is idle long before, while it draws its logo. */
+export function canTakeFirst(lines: string[], cli: ReplyCli): boolean {
+  return startScreen(lines, cli) === "ready" && !(cli === "copilot" && lines.some((l) => /^\s*●\s*Loading:/.test(l)));
+}
+
 /**
  * New tasks open as a chat, and questions before the first message can only be answered in the
  * terminal. Says when to show it, and when to go back. It looks until the first message is taken up:

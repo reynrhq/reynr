@@ -48,7 +48,7 @@ function bare(line: string): string {
 }
 
 /** Questions a CLI asks before it starts. They are as long as they are here, so none can be read cut off. */
-export const START_QUESTION = /^(?:Trust this folder\?|Folder access|Make auto mode your default permission mode\?)$/;
+export const START_QUESTION = /^(?:Trust this folder\?|Folder access|Confirm folder trust|Make auto mode your default permission mode\?)$/;
 /** A question for permission must be read whole, which `readQuestion` sees to. */
 const PERMISSION = /^\s*(?:Do you want to|Would you like to) .+\?$|^\s*╭─ (?:Allow tool:|Ask)|Copilot needs information\./m;
 
@@ -71,6 +71,8 @@ function startOf(lines: string[], footer: number, cli: ReplyCli): { start: numbe
   const frame = lastIndex(lines, footer, (l) => /^\s?╭─.*─╮$/.test(l.trim()));
   if (cli === "omp") return frame < 0 ? null : { start: frame + 1, title: /^╭─+ (.+?) ─+╮$/.exec(lines[frame].trim())?.[1] ?? "" };
   if (cli === "copilot") {
+    // The folder has a frame of its own inside.
+    if (frame > 1 && START_QUESTION.test(bare(lines[frame - 2]).trim())) return { start: frame - 2, title: "" };
     if (frame >= 0 && !lines.slice(frame, footer + 1).filter(Boolean).slice(0, -1).some((l) => /^\s?╰─/.test(l))) return { start: frame + 1, title: "" };
     const rule = lastIndex(lines, footer, (l) => /^─{20,}$/.test(l));
     // The conversation has an edge at its right, and a list below it does not.
@@ -176,6 +178,8 @@ export function readList(screen: string, cli: ReplyCli): CliList | null {
   };
   if (!list.title && body.length) list.title = body.shift()!.trim().split(/\s{2,}/)[0];
   while (body.length && !body[0]) body.shift();
+  // Some of its answers are out of view.
+  if (cli === "copilot" && START_QUESTION.test(list.title) && /\bto scroll\b/.test(keys)) return { ...list, kind: "other" };
 
   const at = body.findIndex((l, i) => /^\s*[─━]*▲[─━]*/.test(l) && /\S\s{2,}\S/.test(body[i + 1] ?? ""));
   if (at >= 0) {
@@ -286,7 +290,7 @@ export function readList(screen: string, cli: ReplyCli): CliList | null {
 
 /** The folder a CLI asks about before it starts. A long path goes on in the next line. */
 export function trustedFolder(list: CliList): string | null {
-  const first = list.about.split(/\n\s*\n/)[0].split("\n").map((l) => l.replace(/^\s*(?:│ )?/, "").trimEnd());
+  const first = list.about.split(/\n\s*\n/)[0].split("\n").map((l) => l.replace(/^\s*(?:│ )?/, "").replace(/\s*│$/, "").trimEnd());
   return /^(?:\/|~|[A-Z]:\\)/.test(first[0]) ? first.join("") : null;
 }
 

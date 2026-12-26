@@ -73,6 +73,13 @@ describe("lists of the real CLIs", () => {
     expect(labels(read("codex trust"))).toEqual(["Trust and continue", "Back to Agent Command Center"]);
     for (const name of ["claude trust", "codex trust"] as const) expect(trustedFolder(read(name)!)).toMatch(/^\/Users\/me\/\S+\/work\/데모 앱$/);
     expect(trustedFolder(read("claude auto")!)).toBeNull();
+    for (const name of ["copilot trust", "copilot trust wide"] as const) {
+      expect(read(name)).toMatchObject({ kind: "list", title: "Confirm folder trust", current: 0 });
+      expect(labels(read(name))).toEqual(["Yes", "Yes, and remember this folder for future sessions", "No (Esc)"]);
+      expect(trustedFolder(read(name)!)).toMatch(/^\/Users\/me\/a+\/reynr-live-\w+\/work\/데모 앱$/);
+    }
+    // Not all of it is on the screen.
+    expect(read("copilot trust narrow")?.items ?? []).toEqual([]);
     expect(labels(read("claude auto"))).toEqual(["Yes, set auto mode as my default permission mode", "No, keep manual mode"]);
   });
   test("a question for permission is never read as a list", () => {

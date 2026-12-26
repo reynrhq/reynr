@@ -7,7 +7,7 @@ import { renewLabel } from "./RenewDialog";
 import { backendMessage } from "../lib/backend";
 import { clearPutBack, onlyCommandRuns, stopAgent } from "../lib/stopAgent";
 import { isMacOS, mayBeStarting, oldDaemonMessage, promptSession, type AgentStatus } from "../lib/tauri";
-import { startScreen } from "../lib/startScreen";
+import { canTakeFirst, startScreen } from "../lib/startScreen";
 import { useSlashMenu } from "../lib/useSlashMenu";
 import { listIsOpen, screenLines, suggestionOf, terminalText, type ReplyCli } from "../lib/terminalText";
 import { closeList } from "../lib/commandNotes";
@@ -169,12 +169,17 @@ export function Composer({
     const starting = first || mayBeStarting(sessionId) ? ["reynr:prompt-busy", "reynr:prompt-unknown", "reynr:prompt-shell"].map((code) => backendMessage(lang, code)) : [];
     if (first) starting.push(backendMessage(lang, "reynr:prompt-question"));
     let end = Date.now() + STARTING_MS;
+    let seen = 0;
     try {
       for (;;) {
         if (first && asksNow()) {
           // The user takes as long as they need for the answer.
           end = Date.now() + STARTING_MS;
+          seen = 0;
           setWaits("answer");
+        } else if (first && (seen = canTakeFirst(screenLines(sessionId), cli) ? seen + 1 : 0) < 2 && Date.now() < end) {
+          // Seen twice: a question can follow at once, and what is typed then would answer it.
+          if (seen === 0) setWaits("start");
         } else {
           try {
             return await ask();
