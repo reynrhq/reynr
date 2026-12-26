@@ -12,17 +12,17 @@ export interface CliQuestion {
   choice?: {
     /** What the agent wrote below each option. */
     notes: string[];
-    /** Several may be chosen: whether each is. Null for the line that submits them. */
+    /** Several may be chosen: whether each is. Null for the line that submits them, if there is one. */
     checked: (boolean | null)[] | null;
-    /** The option that takes the user's own words, or -1. */
+    /** The option that takes the user's own words, or -1. It is empty until something is written there. */
     other: number;
+    /** The user's own words end the question, together with all that is chosen. */
+    wordsEnd: boolean;
     /** The answers so far are shown once more before they are sent. */
     review: boolean;
   };
 }
 
-/** What the option for the user's own words says while nothing is written there. */
-const EMPTY_OTHER = "Type something else";
 
 /** How each CLI begins the questions that are read here. Any other question is left to the terminal. */
 const ASKS: Record<ReplyCli, RegExp> = {
@@ -53,7 +53,7 @@ const lastIndex = (lines: string[], from: number, test: (line: string) => boolea
 };
 
 /** The choices Claude Code offers with its question tool, or null when any part of them is not certain. */
-function readChoice(lines: string[]): CliQuestion | null {
+function claudeChoice(lines: string[]): CliQuestion | null {
   // The keys at the bottom take two lines or more in a narrow terminal.
   let footer = lines.length;
   for (let n = 1; n <= 3 && footer === lines.length; n++) {
@@ -96,12 +96,119 @@ function readChoice(lines: string[]): CliQuestion | null {
   const head = lines.slice(top + 2, start).map((l) => bare(l.trim()).trim()).filter(Boolean);
   if (head.length === 0) return null;
   const review = options[0] === "Submit answers";
+  const other = review ? -1 : options.length - (submit ? 2 : 1);
+  if (options[other] === "Type something else") options[other] = "";
   return {
     ask: review ? "" : head.join(" "),
     subject: review ? head.map((l) => l.replace(/:\s+/, ": ")).join("\n") : "",
     options,
     current,
-    choice: { notes, checked: several ? checked : null, other: review ? -1 : options.length - (submit ? 2 : 1), review },
+    choice: { notes, checked: several ? checked : null, other, wordsEnd: !several, review },
+  };
+}
+
+/** One field of the form Copilot shows with its question tool. */
+function copilotChoice(all: string[]): CliQuestion | null {
+  const lines = all.filter(Boolean);
+  const isRule = (l: string) => /^─{20,}$/.test(l.trim());
+  const footer = lastIndex(lines, lines.length - 1, (l) => /^ ↑\/↓ select · /.test(l));
+  const end = footer < 0 ? -1 : lines.findIndex((l, i) => i > footer && isRule(l));
+  const top = lastIndex(lines, footer - 1, isRule);
+  if (end < 0 || top < 0 || lines[top + 1]?.trim() !== "Copilot needs information.") return null;
+  const keys = lines.slice(footer, end).map((l) => l.trim()).join(" ");
+  if (!/ · enter accept · .*esc cancel$/.test(keys)) return null;
+  const several = keys.includes("space toggle");
+  // The user's own words are written in a box below.
+  const below = lines.slice(end + 1);
+  if (below.some((l) => !/^[╻╹┃]/.test(l))) return null;
+  const words = below.filter((l) => l.startsWith("┃")).map((l) => l.slice(1).trim()).join(" ").trim();
+
+  const OPTION = several ? /^ (❯ | {2})([•✓]) (\S.*)$/ : /^ (❯ | {2})()(\S.*)$/;
+  // The name of the field comes before its question and the options. A long option goes on at the
+  // edge, where a name could look the same.
+  const title = lastIndex(lines, footer - 1, (l) => /^ \S.*:$/.test(l));
+  if (title > top + 1 && OPTION.test(lines[title - 1])) return null;
+  const from = Math.max(title, top + 1) + 1;
+  const first = lines.findIndex((l, i) => i >= from && i < footer && OPTION.test(l));
+  if (first < 0) return null;
+  const found: RegExpExecArray[] = [];
+  const options: string[] = [];
+  for (const line of lines.slice(first, footer)) {
+    const option = OPTION.exec(line);
+    if (option) {
+      found.push(option);
+      options.push(option[3]);
+    } else options[options.length - 1] += ` ${line.trim()}`;
+  }
+  const current = found.findIndex((m) => m[1].startsWith("❯"));
+  if (options.length < 2 || current < 0) return null;
+  const last = options.length - 1;
+  const other = /^Other \(type your answer( below)?\)$/.test(options[last]) ? last : -1;
+  if (other >= 0) options[other] = words === "Type your answer..." ? "" : words;
+
+  // What it wants to know, the names of all fields if there are more, and the field with its question.
+  const plain = (part: string[]) => part.filter((l) => !/^ {2}/.test(l)).map((l) => l.trim()).join(" ");
+  const message = plain(lines.slice(top + 2, title > top + 1 ? title : first));
+  const ask = (title > top + 1 ? plain(lines.slice(title + 1, first)) : "") || message;
+  if (!ask) return null;
+  return {
+    ask,
+    subject: message === ask ? "" : message,
+    options,
+    current,
+    choice: { notes: options.map(() => ""), checked: several ? found.map((m) => m[2] === "✓") : null, other, wordsEnd: true, review: false },
+  };
+}
+
+/** The question that is open in the form omp shows with its question tool. */
+function ompChoice(lines: string[]): CliQuestion | null {
+  const end = lastIndex(lines, lines.length - 1, (l) => /^╰─{20,}╯$/.test(l.trim()));
+  const top = lastIndex(lines, end, (l) => /^╭─ Ask( · \d+ of \d+ answered)? ─+╮$/.test(l.trim()));
+  if (top < 0 || lines.slice(end + 1).filter((l) => l && !RULE.test(l)).length > 3) return null;
+  const form = lines.slice(top + 1, end).map(bare);
+  const blocks: string[][] = [[]];
+  for (const line of form) {
+    if (line.trim()) blocks[blocks.length - 1].push(line);
+    else if (blocks[blocks.length - 1].length) blocks.push([]);
+  }
+  if (!blocks[blocks.length - 1].length) blocks.pop();
+  const submit = blocks.pop()?.join("\n");
+  // Questions that are answered, or come later, take two lines or so.
+  const closed = (block: string[]) => /^[✓○] /.test(block[0]);
+  if (submit === "❯ Submit") {
+    const answers = blocks.filter(closed).flat().join("\n");
+    return answers ? { ask: "", subject: answers, options: ["Submit"], current: 0, choice: { notes: [""], checked: null, other: -1, wordsEnd: true, review: true } } : null;
+  }
+  const OPTION = /^(❯ | {2})([○◉☐☑]) (\S.*)$/;
+  const open = blocks.filter((b) => b.some((l) => OPTION.test(l)));
+  if (submit !== "  Submit" || open.length !== 1) return null;
+  const at = blocks.indexOf(open[0]);
+  if (blocks.slice(at + 1).some((b) => !closed(b))) return null;
+  const first = open[0].findIndex((l) => OPTION.test(l));
+  const ask = open[0].slice(0, first).map((l) => l.trim()).join(" ");
+  const options: string[] = [];
+  const marks: string[] = [];
+  let current = -1;
+  for (const line of open[0].slice(first)) {
+    const found = OPTION.exec(line);
+    if (found) {
+      if (found[1].startsWith("❯")) current = options.length;
+      marks.push(found[2]);
+      options.push(found[3]);
+    } else if (/^ {4}\S/.test(line)) options[options.length - 1] += ` ${line.trim()}`;
+    else return null;
+  }
+  const several = marks.some((m) => /[☐☑]/.test(m));
+  if (!ask || options.length < 2 || current < 0 || (several && marks.some((m) => /[○◉]/.test(m)))) return null;
+  const last = options.length - 1;
+  const own = /^Other: *(.*)$/.exec(options[last]);
+  if (own) options[last] = own[1] === "type your own" ? "" : own[1];
+  return {
+    ask,
+    subject: blocks.slice(0, at).filter((b) => !closed(b)).map((b) => b.map((l) => l.trim()).join(" ")).join("\n\n"),
+    options,
+    current,
+    choice: { notes: options.map(() => ""), checked: several ? marks.map((m) => m === "☑") : null, other: own ? last : -1, wordsEnd: true, review: false },
   };
 }
 
@@ -112,10 +219,8 @@ function readChoice(lines: string[]): CliQuestion | null {
 export function readQuestion(screen: string, cli: ReplyCli): CliQuestion | null {
   const lines = screen.split("\n").map((l) => l.trimEnd());
   while (lines.length && !lines[lines.length - 1]) lines.pop();
-  if (cli === "claude") {
-    const choice = readChoice(lines);
-    if (choice) return choice;
-  }
+  const choice = cli === "claude" ? claudeChoice(lines) : cli === "copilot" ? copilotChoice(lines) : cli === "omp" ? ompChoice(lines) : null;
+  if (choice) return choice;
   const text = lines.map((l) => bare(l).trim());
   const footer = lastIndex(text, text.length - 1, (l) => FOOTERS[cli].test(l));
   // omp keeps its input box below the question.
@@ -223,9 +328,22 @@ export async function chooseOption(question: CliQuestion, index: number, termina
   return true;
 }
 
+/** Answers with all that is chosen where several may be. */
+export async function submitChosen(question: CliQuestion, terminal: QuestionTerminal, wait = pause): Promise<boolean> {
+  const checked = question.choice?.checked ?? [];
+  const line = checked.indexOf(null);
+  if (line >= 0) return chooseOption(question, line, terminal, wait);
+  // Enter on one that is chosen takes them all, and nothing else.
+  const chosen = checked.indexOf(true);
+  if (chosen < 0 || !(await moveTo(question, chosen, terminal, wait))) return false;
+  if (terminal.read()?.choice?.checked?.[chosen] !== true) return false;
+  await terminal.press("enter");
+  return true;
+}
+
 /**
- * Answers in the user's own words. They are sent once the terminal shows exactly them; where several
- * may be chosen they only join the others.
+ * Answers in the user's own words. They are sent once the terminal shows exactly them; in Claude Code
+ * they only join the others where several may be chosen.
  */
 export async function answerInWords(
   question: CliQuestion,
@@ -237,7 +355,7 @@ export async function answerInWords(
   const text = words.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
   if (at < 0 || !text || !(await moveTo(question, at, terminal, wait))) return false;
   // Something is written there already, in the terminal.
-  if (terminal.read()?.options[at] !== EMPTY_OTHER) return false;
+  if (terminal.read()?.options[at] !== "") return false;
   await terminal.type(text);
   const plain = (s: string) => s.normalize("NFC").replace(/\s+/g, "");
   for (let i = 0; i < 40; i++) {
@@ -245,7 +363,7 @@ export async function answerInWords(
     const now = terminal.read();
     if (!now || !sameQuestion(question, now) || now.current !== at) continue;
     if (plain(now.options[at] + now.choice!.notes[at]) !== plain(text)) continue;
-    if (!question.choice!.checked) await terminal.press("enter");
+    if (question.choice!.wordsEnd) await terminal.press("enter");
     return true;
   }
   return false;

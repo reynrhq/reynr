@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LineIcon } from "./Icons";
-import { answerInWords, chooseOption, readQuestion, sameQuestion, type CliQuestion } from "../lib/cliQuestion";
+import { answerInWords, chooseOption, readQuestion, sameQuestion, submitChosen, type CliQuestion } from "../lib/cliQuestion";
 import { tr } from "../lib/i18n";
 import type { UiLanguage } from "../lib/settings";
 import { writeSession } from "../lib/tauri";
@@ -52,22 +52,24 @@ export function QuestionCard({
   useEffect(() => setFailed(false), [question]);
   useEffect(() => setWords(null), [asked]);
 
-  const answer = async (index: number, own?: string) => {
+  const answer = async (index: number | "chosen", own?: string) => {
     if (!question || sending || Date.now() - shownAt.current < SETTLE_MS) return;
     setSending(true);
     setFailed(false);
     const press = (key: "up" | "down" | "enter" | "space") =>
       writeSession(sessionId, key === "enter" ? "\r" : key === "space" ? " " : arrowKey(sessionId, key));
     const type = (text: string) => writeSession(sessionId, text);
-    const sent = await (own === undefined
-      ? chooseOption(question, index, { read, press })
-      : answerInWords(question, own, { read, press, type })
+    const sent = await (own !== undefined
+      ? answerInWords(question, own, { read, press, type })
+      : index === "chosen"
+        ? submitChosen(question, { read, press })
+        : chooseOption(question, index, { read, press })
     ).catch(() => false);
     if (!sent) setFailed(true);
     else {
       if (own !== undefined) setWords(null);
       // The screen changes a moment after the key. Choices of several go on at once.
-      const more = own !== undefined ? question.choice?.checked : typeof question.choice?.checked?.[index] === "boolean";
+      const more = own !== undefined ? !question.choice?.wordsEnd : index !== "chosen" && typeof question.choice?.checked?.[index] === "boolean";
       await new Promise((r) => setTimeout(r, more ? 150 : 1000));
     }
     setSending(false);
@@ -138,12 +140,12 @@ export function QuestionCard({
                     className="flex-1 min-w-0 h-8 px-2.5 rounded-[10px] bg-zinc-950 text-[13px] text-zinc-100 outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
                   />
                   <button type="button" disabled={sending || !words.trim()} onClick={() => void answer(i, words)} className="reynr-btn-primary reynr-btn-small shrink-0">
-                    {choice?.checked ? tr(lang, "추가", "Add") : tr(lang, "답하기", "Answer")}
+                    {choice?.wordsEnd ? tr(lang, "답하기", "Answer") : tr(lang, "추가", "Add")}
                   </button>
                 </li>
               );
             }
-            const written = own && option !== "Type something else";
+            const written = own && option !== "";
             const label = own && !written ? tr(lang, "직접 쓰기", "Write your own") : choice?.review ? [tr(lang, "보내기", "Send"), tr(lang, "취소", "Cancel")][i] ?? option : option;
             return (
               <li key={i}>
@@ -171,7 +173,7 @@ export function QuestionCard({
             <button
               type="button"
               disabled={sending || !question.choice.checked.some(Boolean)}
-              onClick={() => void choose(question.options.length - 1)}
+              onClick={() => void answer("chosen")}
               className="reynr-btn-primary reynr-btn-small"
             >
               {tr(lang, "고른 것으로 답하기", "Answer with these")}
