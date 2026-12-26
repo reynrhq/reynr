@@ -523,6 +523,15 @@ await Promise.all([
   }),
 
   // On a slow computer the page can grow after the reader scrolled up but before the app is told of it.
+  test("waits-after-restart", { setup: `window.__demo.metas[2].status.status = "working"; window.__demo.talk = [{ prompt: "Long work", reply: "", at: new Date(1767000000000).toISOString(), ended: null, from: 1, tools: 0, steps: [], helpers: [] }]; if (!localStorage.getItem("reynr.sentWaiting.v1")) localStorage.setItem("reynr.sentWaiting.v1", JSON.stringify([["s3", [{ text: "also the tests", after: new Date(1767000000000).toISOString(), waiting: true, at: Date.now() }]]]));` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    const talk = page.locator(".reynr-chat").filter({ visible: true });
+    ok("a message that waits is shown after the app was closed", await until(() => talk.getByText("also the tests").isVisible()));
+    await page.evaluate(() => window.__demo.talk.push({ prompt: "also the tests", reply: "Done.", at: new Date(1767000009000).toISOString(), ended: null, from: 9, tools: 0, steps: [], helpers: [] }));
+    ok("and once when it was taken up", await until(async () => (await talk.getByText("Done.").isVisible()) && (await talk.getByText("also the tests").count()) === 1));
+    ok("and no longer kept", await until(() => page.evaluate(() => localStorage.getItem("reynr.sentWaiting.v1") === null)));
+  }),
   test("chat-works-on", { setup: `window.__demo.metas[2].status.status = "working"; const T = (s) => new Date(1767000000000 + s * 1000).toISOString(); const step = (l, s) => ({ kind: "run", label: l, detail: null, at: T(s), ended: T(s + 1), failed: false }); const whole = { prompt: "Why do they differ?", reply: "The **first answer** in full.", at: T(0), ended: T(20), from: 1, tools: 1, steps: [step("looked", 1)], helpers: [], earlier: [] }; const { prompt, helpers, from, earlier, ...first } = whole; window.__demo.talk = [whole]; window.__on = (reply, n) => { window.__demo.talk = [{ ...whole, reply, tools: n, ended: T(30 + n), since: T(30), steps: Array.from({ length: n }, (_, i) => step("later " + i, 30 + i)), earlier: [first] }]; };` }, async (t) => {
     const { page, ok } = t;
     await chat(t, EN, "working");

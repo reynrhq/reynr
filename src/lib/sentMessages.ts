@@ -1,3 +1,4 @@
+import { saveJson } from "./storage";
 import type { ReplyTurn } from "./tauri";
 
 /** A message sent from the chat that the CLI has not written to its record yet. */
@@ -23,12 +24,32 @@ export const beginsWithin = (sent: SentMessage[], now: number): number =>
     )
   );
 
-/** Kept while the chat is not on the screen, such as when the user looks at the terminal. */
-const kept = new Map<string, SentMessage[]>();
+const KEY = "reynr.sentWaiting.v1";
+const isSent = (v: unknown): v is SentMessage => {
+  const m = v as SentMessage | null;
+  return typeof m === "object" && m !== null && typeof m.text === "string" && (m.after === null || typeof m.after === "string") && typeof m.waiting === "boolean" && typeof m.at === "number";
+};
+function load(): Map<string, SentMessage[]> {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(KEY) ?? "[]");
+    return new Map((Array.isArray(saved) ? saved : []).filter((e): e is [string, SentMessage[]] => Array.isArray(e) && typeof e[0] === "string" && Array.isArray(e[1]) && e[1].every(isSent)));
+  } catch {
+    return new Map();
+  }
+}
+
+/**
+ * Kept while the chat is not on the screen, such as when the user looks at the terminal. Those that wait
+ * for the agent are also kept when the app is closed: the CLI still has them and shows them nowhere else.
+ */
+const kept = load();
 export const sentTo = (sessionId: string): SentMessage[] => kept.get(sessionId) ?? [];
 export function keepSent(sessionId: string, sent: SentMessage[]): void {
   if (sent.length > 0) kept.set(sessionId, sent);
   else kept.delete(sessionId);
+  const waiting = [...kept].map(([id, all]) => [id, all.filter((m) => m.waiting)] as const).filter(([, all]) => all.length > 0);
+  if (waiting.length > 0) saveJson(KEY, waiting.slice(-50));
+  else localStorage.removeItem(KEY);
 }
 
 /** macOS writes the Hangul of file names in parts (NFD), and the CLIs record it whole. */
