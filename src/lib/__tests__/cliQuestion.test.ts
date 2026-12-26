@@ -20,6 +20,8 @@ describe("questions on the screen", () => {
     expect(read("codex-ask")!.subject).toContain("$ touch made.txt");
     expect(read("copilot-ask")!.subject).toBe("x\n\ntouch made.txt");
     expect(read("copilot-ask")!.options).toHaveLength(3);
+    // In a narrow terminal there is an empty line in the frame below the keys.
+    expect(read("copilot-narrow")).toMatchObject({ subject: "x\n\necho step >> b.txt; sleep 0.2", options: ["Yes", expect.stringContaining("(~/work/데모 앱)"), expect.stringMatching(/\(Esc to stop\)$/)] });
     expect(read("omp-ask")).toEqual({
       ask: "Allow tool: bash",
       subject: "Command: touch made.txt",

@@ -224,7 +224,7 @@ export function readQuestion(screen: string, cli: ReplyCli): CliQuestion | null 
   const text = lines.map((l) => bare(l).trim());
   const footer = lastIndex(text, text.length - 1, (l) => FOOTERS[cli].test(l));
   // omp keeps its input box below the question.
-  if (footer < 0 || text.slice(footer + 1).filter((l) => !RULE.test(l)).length > (cli === "omp" ? 3 : 0)) return null;
+  if (footer < 0 || text.slice(footer + 1).filter((l) => l && !RULE.test(l)).length > (cli === "omp" ? 3 : 0)) return null;
 
   const asks = cli === "omp" ? lines.map((l) => l.trim()) : text;
   const askAt = lastIndex(asks, footer, (l) => ASKS[cli].test(l));
