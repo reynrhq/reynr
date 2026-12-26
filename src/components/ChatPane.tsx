@@ -210,7 +210,12 @@ export default function ChatPane({
   const pendingRef = useRef<HTMLElement | null>(null);
   const seenPending = useRef(pending.length);
   useEffect(() => {
-    if (pending.length === 0) return void (seenPending.current = 0);
+    if (pending.length === 0) {
+      seenPending.current = 0;
+      // Taken up. Kept any longer, they could seem to wait again once their turns are out of sight.
+      if (sentTo(sessionId).length > 0) setSent([]);
+      return;
+    }
     // One that was sent before the chat was left does not take the reader away from their place.
     if (pending.length > seenPending.current) {
       openedAt.current = null;
