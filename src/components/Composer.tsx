@@ -7,8 +7,9 @@ import { renewLabel } from "./RenewDialog";
 import { backendMessage } from "../lib/backend";
 import { clearPutBack, onlyCommandRuns, stopAgent } from "../lib/stopAgent";
 import { isMacOS, mayBeStarting, oldDaemonMessage, promptSession, type AgentStatus } from "../lib/tauri";
+import { startScreen } from "../lib/startScreen";
 import { useSlashMenu } from "../lib/useSlashMenu";
-import { screenLines, suggestionOf, terminalText, type ReplyCli } from "../lib/terminalText";
+import { listIsOpen, screenLines, suggestionOf, terminalText, type ReplyCli } from "../lib/terminalText";
 import { closeList } from "../lib/commandNotes";
 import { SlashList } from "./SlashList";
 import { noteSent } from "../lib/undone";
@@ -35,6 +36,8 @@ export function writeMessage(sessionId: string, text: string): void {
 
 /** How long a first message waits for its CLI to start. */
 const STARTING_MS = 30_000;
+/** First messages whose chat was left for the terminal, to sign in there, before they could be sent. */
+const waitingFirst = new Set<string>();
 
 export interface ComposerProps {
   lang: UiLanguage;
@@ -150,31 +153,51 @@ export function Composer({
     boxRef.current?.focus();
   };
   // Enter would answer the question. While it works, the CLI keeps the text for its next step.
-  const busy = status === "blocked";
+  // Before the first message it waits for the answer instead.
+  const busy = status === "blocked" && !first;
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  const asksNow = () => statusRef.current === "blocked" || listIsOpen(terminalText(sessionId)) || startScreen(screenLines(sessionId), cli) === "asks";
   const canSend = text.trim() !== "" && !busy && !sending;
   const sendingRef = useRef(false);
-  const [waits, setWaits] = useState(false);
-  /** The first message can be written before the CLI has started. It is sent as soon as it can take one. */
+  const [waits, setWaits] = useState<"start" | "answer" | null>(null);
+  /**
+   * The first message can be written before the CLI has started, or while it asks something first, such as
+   * whether to trust the folder. It is sent as soon as the CLI can take one, and never into the question.
+   */
   const untilReady = async (ask: () => Promise<void>) => {
     const starting = first || mayBeStarting(sessionId) ? ["reynr:prompt-busy", "reynr:prompt-unknown", "reynr:prompt-shell"].map((code) => backendMessage(lang, code)) : [];
-    const end = Date.now() + STARTING_MS;
+    if (first) starting.push(backendMessage(lang, "reynr:prompt-question"));
+    let end = Date.now() + STARTING_MS;
     try {
       for (;;) {
-        try {
-          return await ask();
-        } catch (err) {
-          if (!starting.includes(String(err)) || Date.now() > end || !aliveRef.current) throw err;
+        if (first && asksNow()) {
+          // The user takes as long as they need for the answer.
+          end = Date.now() + STARTING_MS;
+          setWaits("answer");
+        } else {
+          try {
+            return await ask();
+          } catch (err) {
+            if (!starting.includes(String(err)) || Date.now() > end) throw err;
+          }
+          setWaits("start");
         }
-        setWaits(true);
+        if (first) waitingFirst.add(sessionId);
         await new Promise((r) => setTimeout(r, 300));
+        // The chat goes on with it when it is shown again.
+        if (!aliveRef.current) throw null;
+        // Taken out of the box, it is not sent any more.
+        if (!boxRef.current?.value.trim()) throw null;
       }
     } finally {
-      setWaits(false);
+      if (aliveRef.current) waitingFirst.delete(sessionId);
+      setWaits(null);
     }
   };
   const send = async (afterDraft = false, now = false) => {
     // The box has the last syllable before React does.
-    const question = boxRef.current?.value ?? text;
+    let question = boxRef.current?.value ?? text;
     if (now && !question.trim() && !sendingRef.current) return onSendNow?.();
     if (!question.trim() || busy || sendingRef.current) return;
     sendingRef.current = true;
@@ -183,13 +206,17 @@ export function Composer({
     let back: string | null = null;
     try {
       back = await stoppedRef.current;
-      if (back === null && status !== "working") {
+      if (back === null && status !== "working" && !first) {
         back = await clearPutBack(sessionId, cli, asked);
         if (back !== null) onTakenBack(back);
       }
       await takeBack();
       const before = screenLines(sessionId);
-      await untilReady(() => promptSession(sessionId, question, lang, { afterDraft, cli }));
+      await untilReady(() => {
+        // It can still be changed while it waits.
+        question = boxRef.current?.value ?? question;
+        return promptSession(sessionId, question, lang, { afterDraft, cli });
+      });
       onSent(question.trim(), before);
       noteSent(sessionId, question);
       change(back ?? "");
@@ -197,7 +224,7 @@ export function Composer({
       if (now) onSendNow?.();
     } catch (err) {
       if (back !== null) change(`${back}\n${question}`);
-      setError(String(err));
+      setError(err === null ? null : String(err));
     } finally {
       sendingRef.current = false;
       setSending(false);
@@ -280,6 +307,9 @@ export function Composer({
   // looks like finishing a syllable. If it then breaks the line, it was meant to send.
   const sendRef = useRef(send);
   sendRef.current = send;
+  useEffect(() => {
+    if (waitingFirst.delete(sessionId) && drafts.get(sessionId)?.trim()) void sendRef.current();
+  }, [sessionId]);
   const breaksRef = useRef(false);
   useEffect(() => {
     const box = boxRef.current;
@@ -296,6 +326,7 @@ export function Composer({
 
   const hint =
     error ??
+    (waits === "answer" ? tr(lang, "위 질문에 답하면 이 글을 보냅니다", "This is sent once you have answered the question above") : null) ??
     (waits ? tr(lang, "AI가 시작하는 중입니다. 준비되면 보냅니다", "The agent is starting. This is sent when it is ready") : null) ??
     (text.trim() && busy ? tr(lang, "에이전트의 확인 질문에 먼저 답해 주세요", "Answer the agent's question first") : null) ??
     (why && !menu
@@ -337,7 +368,7 @@ export function Composer({
                 {tr(lang, "이어서 보내기", "Send both")}
               </button>
             )}
-            {(error || status === "blocked") && error !== oldDaemonMessage(lang) && (
+            {(error || (status === "blocked" && !waits)) && error !== oldDaemonMessage(lang) && (
               <button type="button" onClick={onShowTerminal} className="shrink-0 text-zinc-200 hover:underline">
                 {tr(lang, "터미널로 가기", "Go to the terminal")}
               </button>

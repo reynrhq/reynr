@@ -879,6 +879,28 @@ await Promise.all([
     await page.evaluate(() => { window.__ready = true; });
     ok("and sends it then", await until(async () => (await page.evaluate(() => window.__sent)) === "first words"), await page.evaluate(() => window.__tries));
   }),
+  test("first-waits", { setup: `const quick = window.__TAURI_INTERNALS__.invoke; const line = "─".repeat(60); const show = (s) => window.__demo.out(window.__sid, "\\x1b[2J\\x1b[H" + line + "\\r\\n" + s); window.__sent = []; window.__asks = () => show(" Make auto mode your default permission mode?\\r\\n\\r\\n ❯ Yes, set auto mode as my default permission mode\\r\\n   No, keep manual mode\\r\\n\\r\\n enter to confirm · esc to decline"); window.__box = () => show("❯ \\r\\n" + line); window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "read_replies") return null; if (c === "spawn_session") { window.__sid = JSON.stringify(a).match(/sess-[a-z0-9-]+/)[0]; return null; } if (a?.sessionId && a.sessionId === window.__sid) { if (c === "prompt_session") { window.__sent.push(a.text); return null; } } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await page.locator("aside").first().getByRole("button", { name: /New task/i }).first().click();
+    const dialog = page.locator(".reynr-overlay .reynr-dialog");
+    await dialog.getByRole("radio", { name: /Claude Code/ }).click();
+    await dialog.locator(".reynr-btn-primary").last().click();
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    await until(() => box.isVisible());
+    await page.evaluate(() => window.__asks());
+    await page.waitForTimeout(700);
+    await box.fill("first words");
+    await box.press("Enter");
+    ok("says that it waits for the answer", await until(() => page.getByRole("status").filter({ hasText: "once you have answered" }).isVisible()));
+    await page.waitForTimeout(900);
+    ok("nothing goes into the question", (await page.evaluate(() => window.__sent.length)) === 0);
+    await box.fill("other words");
+    await page.evaluate(() => window.__box());
+    ok("sends what is written once it is answered", await until(async () => (await page.evaluate(() => window.__sent.join())) === "other words"), await page.evaluate(() => window.__sent));
+    await page.waitForTimeout(900);
+    ok("and only once", (await page.evaluate(() => window.__sent.length)) === 1);
+    ok("the box is empty then", (await box.inputValue()) === "");
+  }),
 
   // A list that a command opens is no question before the start, though it looks like one.
   // A task that was moved or opened again has its conversation at once, but its CLI is still starting.
