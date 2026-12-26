@@ -48,7 +48,7 @@ pub struct SessionMeta {
     /// Options that chose its model, used again when the session is resumed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_args: Vec<String>,
-    /// Where a plain shell is now, after `cd`. Only in the list of sessions, and only on macOS.
+    /// Where its first program is now: a shell goes elsewhere with `cd`. Only in the list of sessions, and only on macOS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
 }
@@ -1329,7 +1329,7 @@ fn handle_client(
                                 g.sessions
                                     .values()
                                     .map(|s| SessionMeta {
-                                        folder: s.first_pid.filter(|_| s.meta.command.is_none()).and_then(folder_of),
+                                        folder: s.first_pid.and_then(folder_of),
                                         ..s.meta.clone()
                                     })
                                     .collect()

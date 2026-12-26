@@ -8,7 +8,7 @@ import { placeEntries, startOrderDrag } from "../lib/order";
 import { openMenu, type MenuEntry } from "../lib/contextMenu";
 import { displaySessionTitle, t } from "../lib/i18n";
 import type { SplitSide } from "../lib/split";
-import { taskName, shellFolder } from "../lib/taskNames";
+import { taskName, taskLabel, folderLabel } from "../lib/taskNames";
 import { folderNameFromPath, type Project } from "../lib/projects";
 import {
   canMove, QUICK_CHAT_PROJECT_ID,
@@ -248,8 +248,8 @@ export function ProjectSidebar({
           <span className="flex items-center gap-2 min-w-0">
             <SessionKindIcon command={s.command} title={s.title} hasWorktree={Boolean(s.worktreePath)} />
             <span className="flex-1 text-[13px] truncate">
-              {shellFolder(s) ?? name}
-              {shellFolder(s) && <span className="ml-1.5 text-xs text-zinc-500">{name}</span>}
+              {folderLabel(lang, s) ?? name}
+              {folderLabel(lang, s) && <span className="ml-1.5 text-xs text-zinc-500">{name}</span>}
             </span>
             <span className="flex items-center gap-1.5 transition group-hover:opacity-0">
               <StatusMark status={s.status} lang={lang} unknown={isStatusUnknown(s)} />
@@ -303,7 +303,7 @@ export function ProjectSidebar({
                     <SessionKindIcon command={s.command} title={s.title} />
                     <span className="flex-1 min-w-0 truncate text-zinc-200">
                       {projects.find((p) => p.id === s.projectId)?.name ?? t(lang, "quickChat")}
-                      <span className="text-zinc-400"> · {taskName(lang, s)}</span>
+                      <span className="text-zinc-400"> · {taskLabel(lang, s)}</span>
                     </span>
                     {s.status === "blocked" ? (
                       <span className="shrink-0 text-amber-300">{t(lang, "statusBlocked")}</span>

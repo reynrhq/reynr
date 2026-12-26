@@ -54,7 +54,7 @@ import { loadFirstRun, saveFirstRun, type FirstRun } from "./lib/firstRun";
 import { t, tr } from "./lib/i18n";
 import { closeMenu, openMenu, openMenuBelow, type MenuEntry } from "./lib/contextMenu";
 import { clampRatio, loadRatio, saveRatio, type SplitSide } from "./lib/split";
-import { saveTaskName, taskName, shellFolder, shortPath } from "./lib/taskNames";
+import { saveTaskName, taskLabel, taskName, folderLabel, shortPath } from "./lib/taskNames";
 import { saveMovedConversation } from "./lib/knownConversations";
 import { copyAsShown, selectedText } from "./lib/copyText";
 import { insertPath } from "./lib/drop";
@@ -835,10 +835,10 @@ export default function App() {
     });
   }, []);
 
-  // Shells without a project are told apart by their folder, also after `cd`.
-  const hasQuickShell = sessions.some((s) => shellFolder(s) !== null);
+  // Tasks without a project are told apart by their folder, in a shell also after `cd`.
+  const hasQuickTask = sessions.some((s) => folderLabel(settings.language, s) !== null);
   useEffect(() => {
-    if (!hasQuickShell) return;
+    if (!hasQuickTask) return;
     const look = async () => {
       if (document.hidden) return;
       const folders = new Map((await listSessions().catch(() => [])).map((m) => [m.session_id, m.folder]));
@@ -850,7 +850,7 @@ export default function App() {
     };
     const timer = setInterval(() => void look(), 2000);
     return () => clearInterval(timer);
-  }, [hasQuickShell]);
+  }, [hasQuickTask]);
 
   const [quickFolder, setQuickFolder] = useState<string | null>(loadQuickFolder);
   useEffect(() => saveQuickFolder(quickFolder), [quickFolder]);
@@ -1858,7 +1858,7 @@ export default function App() {
                           openMenuBelow(
                             e.currentTarget,
                             otherSessions.map((opt) => ({
-                              label: taskName(settings.language, opt),
+                              label: taskLabel(settings.language, opt),
                               disabled: opt.id === s.id,
                               onSelect: () => setSecondarySessionByProject((prev) => ({ ...prev, [activeWorkspaceId]: opt.id })),
                             }))
@@ -1866,13 +1866,13 @@ export default function App() {
                         }
                         className="min-w-0 -mx-1 px-1 h-6 rounded-md flex items-center gap-1 font-medium hover:bg-zinc-800 transition"
                       >
-                        <span className="truncate">{taskName(settings.language, s)}</span>
+                        <span className="truncate">{taskLabel(settings.language, s)}</span>
                         <ChevronIcon open />
                       </button>
                     ) : (
                       <span className="font-medium truncate">
-                        {shellFolder(s) ?? taskName(settings.language, s)}
-                        {shellFolder(s) && (
+                        {folderLabel(settings.language, s) ?? taskName(settings.language, s)}
+                        {folderLabel(settings.language, s) && (
                           <span className="ml-2 font-normal text-zinc-500">
                             {taskName(settings.language, s)} · {shortPath(s.folder ?? s.cwd)}
                           </span>
@@ -2167,7 +2167,7 @@ export default function App() {
                         className="w-full h-8 px-2.5 rounded-lg flex items-center gap-2 text-left text-[13px] text-zinc-200 hover:bg-zinc-800 transition"
                       >
                         <SessionKindIcon command={s.command} title={s.title} hasWorktree={Boolean(s.worktreePath)} />
-                        <span className="flex-1 truncate">{taskName(settings.language, s)}</span>
+                        <span className="flex-1 truncate">{taskLabel(settings.language, s)}</span>
                         <StatusMark status={s.status} lang={settings.language} unknown={isStatusUnknown(s)} />
                       </button>
                     ))}

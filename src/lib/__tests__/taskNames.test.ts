@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { shellFolder, shortPath, taskName } from "../taskNames";
+import { folderLabel, shortPath, taskLabel, taskName } from "../taskNames";
 
 it("names a shell after the agent that runs in it", () => {
   expect(taskName("ko", { title: "일반 셸" })).toBe("일반 셸");
@@ -14,15 +14,19 @@ it("names a shell after the agent that runs in it", () => {
   expect(taskName("ko", { title: "로그인 화면", command: "claude" })).toBe("로그인 화면");
 });
 
-it("a shell without a project goes by its folder", () => {
-  const shell = { projectId: "__kitdeck_quick_chat__", title: "Shell", cwd: "/Users/me/projects/shop" };
-  expect(shellFolder(shell)).toBe("shop");
-  expect(shellFolder({ ...shell, folder: "/Users/me/projects/docs" })).toBe("docs");
-  expect(shellFolder({ ...shell, cwd: "/Users/me" })).toBe("~");
-  expect(shellFolder({ ...shell, title: "일반 셸", cwd: "C:\\Users\\me\\shop" })).toBe("shop");
-  expect(shellFolder({ ...shell, name: "Server" })).toBeNull();
-  expect(shellFolder({ ...shell, command: "claude" })).toBeNull();
-  expect(shellFolder({ ...shell, projectId: "p1" })).toBeNull();
+it("a task without a project goes by its folder", () => {
+  const shell = { projectId: "__kitdeck_quick_chat__", title: "일반 셸", cwd: "/Users/me/projects/shop" };
+  const claude = { ...shell, title: "Claude Code", command: "claude" };
+  for (const task of [shell, claude]) {
+    expect(folderLabel("en", task)).toBe("shop");
+    expect(folderLabel("en", { ...task, folder: "/Users/me/projects/docs" })).toBe("docs");
+    expect(folderLabel("ko", { ...task, cwd: "/Users/me" })).toBe("홈 폴더");
+    expect(folderLabel("en", { ...task, cwd: "C:\\Users\\me\\shop" })).toBe("shop");
+    expect(folderLabel("en", { ...task, name: "Server" })).toBeNull();
+    expect(folderLabel("en", { ...task, projectId: "p1" })).toBeNull();
+  }
+  expect(taskLabel("en", claude)).toBe("shop · Claude Code");
+  expect(taskLabel("en", { ...claude, name: "Server" })).toBe("Server");
   expect(shortPath("/Users/me/projects/shop")).toBe("~/projects/shop");
   expect(shortPath("/opt/shop")).toBe("/opt/shop");
 });

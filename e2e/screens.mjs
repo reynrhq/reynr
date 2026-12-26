@@ -799,8 +799,9 @@ await Promise.all([
     await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("write_session", { sessionId: "s3", data: "\x1b" }));
     ok("the chat is back after it", await until(async () => (await t.button("Chat").getAttribute("aria-pressed")) === "true", 5));
   }),
-  test("shell-folders", { setup: `for (const [i, f] of ["shop", "docs"].entries()) { const q = structuredClone(window.__demo.metas[2]); q.session_id = "q" + i; q.project_id = "__kitdeck_quick_chat__"; q.title = "Shell"; q.command = null; q.cwd = "/Users/me/projects/" + f; q.status.status = "idle"; window.__demo.metas.push(q); }` }, async (t) => {
+  test("shell-folders", { setup: `for (const [i, f] of ["shop", "docs"].entries()) { const q = structuredClone(window.__demo.metas[2]); q.session_id = "q" + i; q.project_id = "__kitdeck_quick_chat__"; q.title = "Shell"; q.command = null; q.cwd = "/Users/me/projects/" + f; q.status.status = "idle"; window.__demo.metas.push(q); } for (const [i, c, n] of [[2, "claude", "Claude Code"], [3, "codex", "Codex CLI"]]) { const q = structuredClone(window.__demo.metas[2]); q.session_id = "q" + i; q.project_id = "__kitdeck_quick_chat__"; q.title = n; q.command = c; q.cwd = i === 2 ? "/Users/me/projects/blog" : "/Users/me"; q.status.status = "idle"; window.__demo.metas.push(q); }` }, async (t) => {
     const { page, ok } = t;
+    ok("so do agents", /blog\s*Claude Code/.test(await t.row("q2").innerText()) && /Home folder\s*Codex CLI/.test(await t.row("q3").innerText()), await t.row("q2").innerText());
     await t.row("q0").click();
     ok("shells go by their folder", /shop/.test(await t.row("q0").innerText()) && /docs/.test(await t.row("q1").innerText()));
     ok("the title bar shows the path", await until(() => page.getByText("Shell · ~/projects/shop").isVisible()));

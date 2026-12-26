@@ -151,7 +151,7 @@ AI에게 코딩을 맡기고, 무엇이 바뀌었는지 확인하고, 마음에 
 - 메뉴는 창에 하나이고 `openMenu`로 연다. 터미널의 우클릭은 xterm.js와 터미널 속 프로그램에 넘기지 않는다. 입력칸과 고른 글자가 아닌 곳에서는 웹뷰의 기본 메뉴(새로 고침이 들어 있다)를 막는다
 - 메뉴의 붙여넣기만 `read_clipboard_text`로 앱이 클립보드를 읽는다. 단축키 붙여넣기는 그대로 웹뷰에 맡긴다
 - 작업 이름은 `reynr.taskNames.v1`에 따로 둔다. 세션의 `title`을 바꾸면 터미널이 다시 시작된다. 화면에는 `taskName`으로 보여 준다
-- 빠른 질문의 셸은 폴더 이름으로 보여 준다(`shellFolder`). macOS는 데몬이 셸의 현재 폴더(`SessionMeta.folder`)를 세션 목록에 실어 `cd`를 따라간다. Windows와 예전 데몬에서는 처음 연 폴더다
+- 빠른 질문의 작업은 셸과 AI 모두 폴더 이름을 앞에 보여 준다(`folderLabel`, 목록과 메뉴는 `taskLabel`). 사용자가 붙인 이름이 있으면 그것만 보여 준다. macOS는 데몬이 셸의 현재 폴더(`SessionMeta.folder`)를 세션 목록에 실어 `cd`를 따라간다. Windows와 예전 데몬에서는 처음 연 폴더다
 
 ## 단축키 (`lib/shortcuts.ts`, `ShortcutsSettings.tsx`)
 - 단축키는 `SHORTCUTS` 한 곳에만 정한다. 터미널이 비켜 줄 키, 앱이 할 일, 목록과 버튼 설명의 키 표시가 모두 여기서 나온다. 화면에 키를 직접 적지 않고 `shortcutText`·`withShortcut`을 쓴다

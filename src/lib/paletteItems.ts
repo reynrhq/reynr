@@ -6,7 +6,7 @@ import type { TerminalSession } from "./sessions";
 import type { UiLanguage } from "./settings";
 import { shortcutLabel, shortcutText, type ShortcutId } from "./shortcuts";
 import type { SplitSide } from "./split";
-import { taskName } from "./taskNames";
+import { taskLabel } from "./taskNames";
 import { replyCli } from "./terminalText";
 
 export type RightTab = "explorer" | "git" | "history" | "preview" | "team";
@@ -261,7 +261,7 @@ export function paletteItems({
     items.push({
       id: `sess-${sess.id}`,
       group: isKo ? "실행 중인 세션" : "Active Sessions",
-      label: `${taskName(lang, sess)} · ${statusLabel(lang, sess.status)}`,
+      label: `${taskLabel(lang, sess)} · ${statusLabel(lang, sess.status)}`,
       detail: projName ? `${projName} — ${sess.cwd}` : sess.cwd,
       keywords: `session ${sess.command ?? "shell"} ${projName}`,
       onSelect: () => {
