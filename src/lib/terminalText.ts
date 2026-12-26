@@ -171,7 +171,24 @@ export function boxIsEmpty(sessionId: string, cli: CliId): boolean {
 }
 
 const FRAME = /^[─╌━╭╮╰╯├┤│┃╹╻▄▀\s]*$/;
-const WAY_OUT = /(\besc|⎋)\s+(to\s+)?(close|cancel|back|go back|exit|deny)\b/i;
+const WAY_OUT = /(\besc|⎋)\s+(to\s+)?(save & close|close|cancel|back|go back|exit|deny|decline)\b/i;
+/** The models of omp, whose keys are cut off before the last one in a narrow terminal. */
+const CUT_OFF = /^│ (?:⏎ assign roles · .*…|\S+ → .*\[ .+ \].*)\s*│$/;
+/** A page of Claude Code that is longer than the terminal has its keys further down. */
+const GOES_ON = /^\s*▔{20,}\s*$[^▔]*\s{3}↓\s*$/m;
+
+/** A list Codex shows in the middle, above its box, which can still be seen: its lines, moved to the left. */
+export function popupText(screen: string): string | null {
+  const lines = screen.trimEnd().split("\n");
+  const end = lines.reduce((at, l, i) => (/^\s{4,}enter \w+ · esc \w+\s*$/.test(l) ? i : at), -1);
+  const box = lines.findIndex((l, i) => i > end && l.trim());
+  if (end < 0 || !/^›(?=\s|$)/.test(lines[box] ?? "")) return null;
+  let start = end;
+  while (start > 0 && /^(?:\s{4,}\S.*|\s*)$/.test(lines[start - 1])) start--;
+  const own = lines.slice(start, end + 1);
+  const indent = Math.min(...own.filter((l) => l.trim()).map((l) => l.search(/\S/)));
+  return own.map((l) => l.slice(indent)).join("\n");
+}
 
 /**
  * Whether the CLI shows a list or a settings page, such as after /model or /resume. It tells nobody,
@@ -179,7 +196,7 @@ const WAY_OUT = /(\besc|⎋)\s+(to\s+)?(close|cancel|back|go back|exit|deny)\b/i
  */
 export function listIsOpen(screen: string): boolean {
   const last = screen.split("\n").filter((l) => !FRAME.test(l)).slice(-2);
-  return WAY_OUT.test(last.join(" "));
+  return popupText(screen) !== null || WAY_OUT.test(last.join(" ")) || GOES_ON.test(screen.trimEnd().split("\n").slice(-200).join("\n")) || CUT_OFF.test(last[last.length - 1]?.trim() ?? "");
 }
 
 /** What an arrow key sends in the mode the program chose. */

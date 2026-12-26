@@ -1,6 +1,7 @@
 import { AGENT_CLIS } from "./clis";
 import { displaySessionTitle } from "./i18n";
 import type { UiLanguage } from "./settings";
+import { QUICK_CHAT_PROJECT_ID } from "./sessions";
 import { saveJson } from "./storage";
 
 /** Names the user gave to tasks. The session keeps its title, which the background process knows. */
@@ -42,3 +43,13 @@ export function taskName(lang: UiLanguage, session: { title: string; name?: stri
   const short = AGENT_CLIS.find((c) => c.short === session.title && c.id === session.command);
   return (agent ?? short)?.name ?? displaySessionTitle(lang, session.title);
 }
+
+/** The folder a plain shell without a project was opened in. Its name tells one shell from another. */
+export function shellFolder(session: { projectId: string; title: string; name?: string; command?: string; cwd: string; folder?: string }): string | null {
+  if (session.projectId !== QUICK_CHAT_PROJECT_ID || session.command || session.name || !SHELL_TITLES.includes(session.title)) return null;
+  const path = session.folder ?? session.cwd;
+  return shortPath(path) === "~" ? "~" : (path.split(/[\\/]/).filter(Boolean).pop() ?? path);
+}
+
+/** A path with the home folder as "~". */
+export const shortPath = (path: string): string => path.replace(/^(?:\/Users\/[^/]+|\/home\/[^/]+|[A-Z]:\\Users\\[^\\]+)(?=[\\/]|$)/, "~");

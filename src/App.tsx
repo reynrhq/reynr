@@ -53,7 +53,7 @@ import { loadFirstRun, saveFirstRun, type FirstRun } from "./lib/firstRun";
 import { t, tr } from "./lib/i18n";
 import { closeMenu, openMenu, openMenuBelow, type MenuEntry } from "./lib/contextMenu";
 import { clampRatio, loadRatio, saveRatio, type SplitSide } from "./lib/split";
-import { saveTaskName, taskName } from "./lib/taskNames";
+import { saveTaskName, taskName, shellFolder, shortPath } from "./lib/taskNames";
 import { saveMovedConversation } from "./lib/knownConversations";
 import { copyAsShown, selectedText } from "./lib/copyText";
 import { insertPath } from "./lib/drop";
@@ -833,6 +833,23 @@ export default function App() {
       );
     });
   }, []);
+
+  // Shells without a project are told apart by their folder, also after `cd`.
+  const hasQuickShell = sessions.some((s) => shellFolder(s) !== null);
+  useEffect(() => {
+    if (!hasQuickShell) return;
+    const look = async () => {
+      if (document.hidden) return;
+      const folders = new Map((await listSessions().catch(() => [])).map((m) => [m.session_id, m.folder]));
+      setSessions((prev) =>
+        prev.some((s) => folders.get(s.id) && folders.get(s.id) !== (s.folder ?? s.cwd))
+          ? prev.map((s) => (folders.get(s.id) ? { ...s, folder: folders.get(s.id) } : s))
+          : prev
+      );
+    };
+    const timer = setInterval(() => void look(), 2000);
+    return () => clearInterval(timer);
+  }, [hasQuickShell]);
 
   const [quickFolder, setQuickFolder] = useState<string | null>(loadQuickFolder);
   useEffect(() => saveQuickFolder(quickFolder), [quickFolder]);
@@ -1844,7 +1861,12 @@ export default function App() {
                       </button>
                     ) : (
                       <span className="font-medium truncate">
-                        {taskName(settings.language, s)}
+                        {shellFolder(s) ?? taskName(settings.language, s)}
+                        {shellFolder(s) && (
+                          <span className="ml-2 font-normal text-zinc-500">
+                            {taskName(settings.language, s)} · {shortPath(s.folder ?? s.cwd)}
+                          </span>
+                        )}
                       </span>
                     )}
                     <StatusMark status={s.status} lang={settings.language} unknown={isStatusUnknown(s)} />

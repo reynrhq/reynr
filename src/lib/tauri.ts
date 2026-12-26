@@ -396,6 +396,8 @@ export interface SessionMeta {
   status: StatusUpdate | null;
   /** Options that chose its model. */
   model_args?: string[];
+  /** Where a plain shell is now. Not told on Windows, nor by a background process of an older version. */
+  folder?: string;
 }
 
 export interface AttachedSession {
@@ -526,16 +528,27 @@ export async function promptSession(
     );
   }
   // The daemon only counts keys, and one key can delete a word or a picture. The box itself is certain.
-  const empty = cli !== undefined && boxIsEmpty(sessionId, cli);
+  let empty = cli !== undefined && boxIsEmpty(sessionId, cli);
+  const send = () => invoke("prompt_session", { sessionId, text, guide, afterDraft: afterDraft || empty });
   try {
-    await invoke("prompt_session", { sessionId, text, guide, afterDraft: afterDraft || empty });
+    await send();
   } catch (err) {
+    const is = (code: string) => String(err) === backendMessage(lang, code);
     // Before the first message it looks for the word "trust" in all that was written so far, also in a
-    // question that was answered.
+    // question that was answered and in the list of commands.
     // After a command that starts no work, such as /model, it waits ten seconds for the work to start.
-    const mistaken = ["reynr:prompt-question", ...(commanded.has(sessionId) ? ["reynr:prompt-busy"] : [])].map((code) => backendMessage(lang, code));
-    if (!mistaken.includes(String(err)) || !empty || !cli || startScreen(screenLines(sessionId), cli) !== "ready") {
-      throw withOldDaemon(lang, err);
+    const mistaken = is("reynr:prompt-question") || (commanded.has(sessionId) && is("reynr:prompt-busy"));
+    if (!cli || !(mistaken || (is("reynr:prompt-draft") && !empty))) throw withOldDaemon(lang, err);
+    // A list that was just closed, or keys the app took back, may still be on the screen.
+    for (let i = 0; !empty && i < 10; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      empty = boxIsEmpty(sessionId, cli);
+    }
+    if (!empty || listIsOpen(terminalText(sessionId)) || startScreen(screenLines(sessionId), cli) !== "ready") throw withOldDaemon(lang, err);
+    if (!mistaken) {
+      await send().catch((again) => Promise.reject(withOldDaemon(lang, again)));
+      noteInput(sessionId, "\r");
+      return noteCommand(sessionId, text);
     }
     await writeSession(sessionId, asPaste(sessionId, text));
     await new Promise((resolve) => setTimeout(resolve, 200));

@@ -1,4 +1,6 @@
 import { useEffect, useRef } from "react";
+import { readList } from "./cliList";
+import { isStartQuestion } from "./useCliList";
 import { boxText, listIsOpen, screenLines, terminalText, type ReplyCli } from "./terminalText";
 
 const LOOK_MS = 250;
@@ -48,6 +50,8 @@ export function StartWatch({ sessionId, cli, working, onAsks, onReady, onDone }:
       const seen = startScreen(screenLines(sessionId), cli) ?? (late ? "asks" : null);
       // Seen twice: a screen can be read half drawn.
       if (seen && seen === before) {
+        // Whether to trust the folder can be answered in the chat.
+        if (seen === "asks" && isStartQuestion(readList(terminalText(sessionId), cli))) return;
         if (seen === "asks") calls.current.onAsks();
         else if (!listIsOpen(terminalText(sessionId))) {
           wasReady = true;

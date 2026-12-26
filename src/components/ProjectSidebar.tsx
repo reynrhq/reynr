@@ -8,7 +8,7 @@ import { placeEntries, startOrderDrag } from "../lib/order";
 import { openMenu, type MenuEntry } from "../lib/contextMenu";
 import { displaySessionTitle, t } from "../lib/i18n";
 import type { SplitSide } from "../lib/split";
-import { taskName } from "../lib/taskNames";
+import { taskName, shellFolder } from "../lib/taskNames";
 import { folderNameFromPath, type Project } from "../lib/projects";
 import {
   canMove, QUICK_CHAT_PROJECT_ID,
@@ -241,13 +241,16 @@ export function ProjectSidebar({
           onClick={() => onSelectSession(projectId, s.id)}
           aria-current={s.id === activeSessionId || undefined}
           title={
-            projectId === QUICK_CHAT_PROJECT_ID ? `${name}\n${s.cwd}` : s.worktreeBranch ? `${name} (${s.worktreeBranch})` : name
+            projectId === QUICK_CHAT_PROJECT_ID ? `${name}\n${s.folder ?? s.cwd}` : s.worktreeBranch ? `${name} (${s.worktreeBranch})` : name
           }
           className="w-full px-2.5 py-1.5 text-left"
         >
           <span className="flex items-center gap-2 min-w-0">
             <SessionKindIcon command={s.command} title={s.title} hasWorktree={Boolean(s.worktreePath)} />
-            <span className="flex-1 text-[13px] truncate">{name}</span>
+            <span className="flex-1 text-[13px] truncate">
+              {shellFolder(s) ?? name}
+              {shellFolder(s) && <span className="ml-1.5 text-xs text-zinc-500">{name}</span>}
+            </span>
             <span className="flex items-center gap-1.5 transition group-hover:opacity-0">
               <StatusMark status={s.status} lang={lang} unknown={isStatusUnknown(s)} />
             </span>

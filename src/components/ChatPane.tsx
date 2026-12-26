@@ -10,7 +10,9 @@ import { tr } from "../lib/i18n";
 import type { UiLanguage } from "../lib/settings";
 import type { AgentStatus } from "../lib/tauri";
 import type { ReplyCli } from "../lib/terminalText";
+import { ListCard } from "./ListCard";
 import { QuestionCard } from "./QuestionCard";
+import { isShown, useCliList } from "../lib/useCliList";
 import { forgetPlace, keepPlace, wayBack } from "../lib/chatPlace";
 import { sendNow } from "../lib/sendNow";
 import { resultText, useCommandNotes, watchCommand, type CommandNote } from "../lib/commandNotes";
@@ -97,6 +99,9 @@ export default function ChatPane({
   const lastRef = useRef<HTMLElement | null>(null);
   // One that is taken back is no reason to move the page.
   const lastPrompt = recorded.length > 0 ? `${replies?.id}:${recorded[recorded.length - 1].at}` : null;
+  const { list, read } = useCliList(sessionId, cli, status);
+  /** Changes when the keyboard should go back to the message box after a list. */
+  const [listDone, setListDone] = useState(0);
   const isNew = fresh || (!!replies && isEmpty(replies));
   const working = status === "working" || status === "blocked";
   // Opened during work, it shows what is being written now, as the terminal did.
@@ -194,6 +199,7 @@ export default function ChatPane({
   );
   const pending = stillPending(sent, turns);
   const notes = useCommandNotes(sessionId);
+  const openCommand = notes.find((n) => n.open)?.command ?? null;
   // A command that was dealt with is not waited for.
   useEffect(() => {
     const left = sentTo(sessionId).filter((m) => !notes.some((n) => n.command === m.text && n.after === m.after));
@@ -543,7 +549,19 @@ export default function ChatPane({
           </div>
         </div>
       )}
-      {status === "blocked" && (
+      {isShown(list) && (
+        <ListCard
+          lang={lang}
+          sessionId={sessionId}
+          cli={cli}
+          list={list}
+          read={read}
+          command={openCommand}
+          onShowTerminal={onShowTerminal}
+          onDone={() => setListDone((n) => n + 1)}
+        />
+      )}
+      {status === "blocked" && !isShown(list) && (
         <QuestionCard lang={lang} sessionId={sessionId} cli={cli} message={statusMessage} onShowTerminal={onShowTerminal} />
       )}
       <Composer
@@ -557,7 +575,7 @@ export default function ChatPane({
           setSent([]);
         }}
         onSendNow={canSendNow ? takeUpNow : null}
-        focusRequest={focusRequest}
+        focusRequest={focusRequest === null ? null : focusRequest + listDone}
         scale={scale}
         first={turns.length === 0}
         onSent={(text, before) => {
@@ -566,7 +584,7 @@ export default function ChatPane({
           setSent([...pending, { text, after, waiting: status === "working", at: Date.now() }]);
           if (text.startsWith("/")) void watchCommand(sessionId, cli, text, after, before);
         }}
-        openList={notes.find((n) => n.open)?.command ?? null}
+        openList={isShown(list) ? null : openCommand}
         onShowTerminal={onShowTerminal}
         onRenew={onRenew}
       />

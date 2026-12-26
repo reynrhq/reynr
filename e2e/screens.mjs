@@ -741,6 +741,45 @@ await Promise.all([
     await t.look?.("slash-list-done");
   }),
 
+  // The list a command opens is used in the chat. The fake terminal moves as Claude Code does.
+  test("list", { setup: `const rule = "▔".repeat(60); let at = 0, open = true; const names = ["Default (recommended)", "Opus", "Sonnet"];
+    const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + n.padEnd(24) + (i ? "" : "✔") + "  About " + n).join("\\r\\n") + "\\r\\n\\r\\n  ◐ Medium effort (default) ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
+    window.__demo.screens.s3 = draw(); window.__keys = [];
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (/\\[B|OB/.test(a.data)) at++; else if (/\\[A|OA/.test(a.data)) at--; else if (/^(\\r|s|\\x1b)$/.test(a.data)) open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const card = page.locator("[data-list-card]");
+    ok("the list is in the chat", await until(() => card.isVisible(), 5));
+    ok("with every choice", (await card.locator("li").count()) === 3 && (await card.innerText()).includes("About Opus"), await card.innerText().catch(() => ""));
+    await t.look?.("list");
+    await page.waitForTimeout(500);
+    await card.getByRole("button", { name: /Sonnet/ }).click();
+    ok("a press marks it", await until(async () => (await card.getByRole("button", { name: /Sonnet/ }).getAttribute("aria-pressed")) === "true"));
+    ok("and does not take it", await page.evaluate(() => !window.__keys.includes("\r")));
+    await page.waitForTimeout(200);
+    await card.getByRole("button", { name: "Save", exact: true }).click();
+    ok("Save takes it and the card goes", (await until(async () => (await card.count()) === 0)) && (await page.evaluate(() => window.__keys.at(-1))) === "\r");
+    ok("and stays in the chat", (await t.button("Chat").getAttribute("aria-pressed")) === "true");
+  }),
+  test("list-esc", { setup: `let open = true; const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + "▔".repeat(60) + "\\r\\n  Theme\\r\\n\\r\\n  ❯ ✔ Auto\\r\\n      Dark mode\\r\\n\\r\\n  ↑/↓ to navigate · enter to select · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60)); window.__demo.screens.s3 = draw(); window.__keys = [];
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (a.data === "\\x1b") open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const card = page.locator("[data-list-card]");
+    ok("the list is in the chat", await until(() => card.isVisible(), 5));
+    await page.getByRole("textbox", { name: EN.box }).filter({ visible: true }).press("Escape");
+    ok("Esc closes it with one key", (await until(async () => (await card.count()) === 0)) && (await page.evaluate(() => window.__keys.filter((k) => !k.startsWith("\x1b[?")).join())) === "\x1b", await page.evaluate(() => window.__keys));
+  }),
+  test("shell-folders", { setup: `for (const [i, f] of ["shop", "docs"].entries()) { const q = structuredClone(window.__demo.metas[2]); q.session_id = "q" + i; q.project_id = "__kitdeck_quick_chat__"; q.title = "Shell"; q.command = null; q.cwd = "/Users/me/projects/" + f; q.status.status = "idle"; window.__demo.metas.push(q); }` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("q0").click();
+    ok("shells go by their folder", /shop/.test(await t.row("q0").innerText()) && /docs/.test(await t.row("q1").innerText()));
+    ok("the title bar shows the path", await until(() => page.getByText("Shell · ~/projects/shop").isVisible()));
+    await t.look?.("shell-folders");
+    await page.evaluate(() => { window.__demo.metas.find((m) => m.session_id === "q0").folder = "/Users/me/projects/shop/src"; });
+    ok("and follows cd", await until(() => page.getByText("Shell · ~/projects/shop/src").isVisible(), 6));
+  }),
+
   // Claude Code lists the commands above its box when it has the whole screen. While it works only the slash is typed.
   test("slash-full-screen", { setup: `const line = "─".repeat(60); let text = ""; const all = ["add-dir", "compact", "mobile", "model"];
     const draw = () => { const list = text.startsWith("/") ? all.filter((c) => c.startsWith(text.slice(1))) : []; return "\\x1b[2J\\x1b[H❯ hello\\r\\n\\r\\n⏺ Hi\\r\\n\\r\\n" + list.map((c, i) => (i ? "    /" : "  ❯ /") + c.padEnd(20) + "About " + c + "\\r\\n").join("") + line + "\\r\\n❯ " + text + "\\r\\n" + line + "\\r\\n  auto mode on"; };

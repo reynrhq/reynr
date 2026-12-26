@@ -33,6 +33,8 @@ export interface TerminalSession {
   /** Given by the user, shown instead of the title. */
   name?: string;
   cwd: string;
+  /** Where a plain shell went from there. */
+  folder?: string;
   command?: string;
   /** Extra arguments for this start only, e.g. to continue the last conversation. */
   args?: string[];

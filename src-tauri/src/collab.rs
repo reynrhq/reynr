@@ -625,6 +625,7 @@ pub fn handle(
                 worktree_branch,
                 project_id: project.clone(),
                 model_args: model_args.clone(),
+                folder: None,
             };
             let mut prompt = request_text(ko, Some(&me), by_user, &text);
             if let Some(notes) = notes {
