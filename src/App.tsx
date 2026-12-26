@@ -1,4 +1,5 @@
 import logoUrl from "./assets/reynr-logo.png";
+import { BackToChat } from "./lib/backToChat";
 import { TopBar } from "./components/TopBar";
 import { paletteItems, type RightTab } from "./lib/paletteItems";
 import { MIN_CENTER_WIDTH, usePanelWidths } from "./lib/usePanelWidths";
@@ -1022,7 +1023,16 @@ export default function App() {
       return next;
     });
   }, []);
-  const showAnswers = useCallback((sessionId: string, on: boolean) => {
+  /** Tasks whose terminal was opened from their chat, to answer or choose something there. */
+  const [fromChat, setFromChat] = useState<ReadonlySet<string>>(new Set());
+  const showAnswers = useCallback((sessionId: string, on: boolean, returns = false) => {
+    setFromChat((prev) => {
+      if (prev.has(sessionId) === returns) return prev;
+      const next = new Set(prev);
+      if (returns) next.add(sessionId);
+      else next.delete(sessionId);
+      return next;
+    });
     setStart(sessionId, null);
     setAnswerViews((prev) => {
       const next = new Set(prev);
@@ -2073,6 +2083,9 @@ export default function App() {
                     onDone={() => setStart(s.id, null)}
                   />
                 )}
+                {cli && !answers && isVisible && !starting.has(s.id) && (
+                  <BackToChat sessionId={s.id} cli={cli} status={s.status} fromChat={fromChat.has(s.id)} onBack={() => showAnswers(s.id, true)} />
+                )}
                 {/* Covers the terminal, which keeps running at the same size underneath. */}
                 {answers && isVisible && (
                   <Suspense fallback={null}>
@@ -2090,7 +2103,7 @@ export default function App() {
                       scale={fontSize / DEFAULT_SETTINGS.fontSize}
                       fresh={untouched.current.has(s.id)}
                       onTaken={() => setStart(s.id, null)}
-                      onShowTerminal={() => showAnswers(s.id, false)}
+                      onShowTerminal={() => showAnswers(s.id, false, true)}
                       onRenew={() => setRenewing(true)}
                       onOpenChange={(path, checkpoint) => fileTabs.open(path, "diff", undefined, checkpoint)}
                       onOpenFile={openNamed}

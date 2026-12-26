@@ -7,8 +7,14 @@ const LOOK_MS = 250;
 
 export const isStartQuestion = (list: CliList | null): boolean => list !== null && list.items.length > 0 && START_QUESTION.test(list.title);
 
-/** What can be chosen or read in the chat. Any other page is left to the terminal. */
+/** What can be chosen or read with buttons. Any other page is drawn as it is. */
 export const isShown = (list: CliList | null): list is CliList => list !== null && list.kind !== "other";
+
+/** Signing in is left to the terminal: the app stays out of it. */
+const SIGN_IN = /\b(?:log|sign)(?:ging|ning)? ?in\b|\bpaste (?:the )?code\b|\b(?:enter|paste) (?:your )?api key\b|\bpassword\b/i;
+/** A page that is drawn in the chat as it is, with its keys. */
+export const isPage = (list: CliList | null, command: string | null): boolean =>
+  list?.kind === "other" && !/^\/(?:login|logout|auth)\b/.test(command ?? "") && !SIGN_IN.test(`${list.title}\n${list.about}`);
 
 /** The list that is open in the terminal now. A question for permission is never read as one. */
 export function useCliList(sessionId: string, cli: ReplyCli, status: AgentStatus): { list: CliList | null; read: () => CliList | null } {
@@ -26,7 +32,14 @@ export function useCliList(sessionId: string, cli: ReplyCli, status: AgentStatus
       const now = read();
       const seen = JSON.stringify(now);
       // Seen twice: a screen can be read half drawn.
-      if (seen === before) setList((shown) => (JSON.stringify(shown) === seen ? shown : now));
+      if (seen === before) {
+        setList((shown) => {
+          // A page that is drawn as it is stays so until it is closed. Claude Code names other keys once
+          // the mark is in its list, which then looks like one without tabs.
+          const next = now && shown?.kind === "other" ? { ...now, kind: "other" as const } : now;
+          return JSON.stringify(shown) === JSON.stringify(next) ? shown : next;
+        });
+      }
       before = seen;
     };
     look();

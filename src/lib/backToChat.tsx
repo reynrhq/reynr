@@ -1,0 +1,38 @@
+import { useEffect, useRef } from "react";
+import { readQuestion } from "./cliQuestion";
+import type { AgentStatus } from "./tauri";
+import { boxText, listIsOpen, screenLines, terminalText, type ReplyCli } from "./terminalText";
+
+const LOOK_MS = 250;
+/** One page can follow another, such as how much to think after the model. */
+const CLOSED_FOR = 4;
+
+/**
+ * While the terminal of an agent is shown: goes back to the chat once a list or page that was open there
+ * is closed. After a question only when the user came from the chat to answer it (`fromChat`): who works
+ * in the terminal would be taken away from it by every permission.
+ */
+export function BackToChat({ sessionId, cli, status, fromChat, onBack }: { sessionId: string; cli: ReplyCli; status: AgentStatus; fromChat: boolean; onBack: () => void }) {
+  const now = useRef({ status, fromChat, onBack });
+  now.current = { status, fromChat, onBack };
+  useEffect(() => {
+    let open = 0;
+    let closed = 0;
+    const timer = setInterval(() => {
+      const screen = terminalText(sessionId);
+      const asks = now.current.status === "blocked" || readQuestion(screen, cli) !== null;
+      if (listIsOpen(screen) || (asks && now.current.fromChat)) {
+        open++;
+        closed = 0;
+      } else if (open < 2 || asks) {
+        open = asks ? open : 0;
+        closed = 0;
+      } else if (boxText(screenLines(sessionId), cli) && ++closed >= CLOSED_FOR) {
+        open = 0;
+        now.current.onBack();
+      }
+    }, LOOK_MS);
+    return () => clearInterval(timer);
+  }, [sessionId, cli]);
+  return null;
+}

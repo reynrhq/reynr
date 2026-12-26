@@ -770,6 +770,35 @@ await Promise.all([
     await page.getByRole("textbox", { name: EN.box }).filter({ visible: true }).press("Escape");
     ok("Esc closes it with one key", (await until(async () => (await card.count()) === 0)) && (await page.evaluate(() => window.__keys.filter((k) => !k.startsWith("\x1b[?")).join())) === "\x1b", await page.evaluate(() => window.__keys));
   }),
+  // A page with tabs is drawn as it is, and the keys go to it.
+  test("page", { setup: `let open = true, tab = 0, at = 0; const tabs = ["Status", "Config"]; const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + "▔".repeat(60) + "\\r\\n  Settings  " + tabs.map((n, i) => (i === tab ? "\\x1b[7m " + n + " \\x1b[27m" : " " + n + " ")).join(" ") + "\\r\\n\\r\\n" + ["Show tips", "Verbose"].map((n, i) => (at === i + 1 ? "  ❯ " : "    ") + n.padEnd(24) + "on").join("\\r\\n") + "\\r\\n\\r\\n  " + (at ? "↑/↓ to navigate · space to toggle" : "↓ to navigate · ←/→ to switch") + " · esc to close" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60)); window.__demo.screens.s3 = draw(); window.__open = () => { open = true; at = 0; window.__demo.out("s3", draw()); };
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { if (a.data === "\\x1b") open = false; else if (/^\\x1b.C$/.test(a.data)) tab = 1; else if (/^\\x1b.B$/.test(a.data)) at++; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const card = page.locator("[data-screen-card]");
+    const marked = () => card.locator("pre span.bg-zinc-700").allInnerTexts();
+    ok("the page is in the chat", await until(() => card.isVisible(), 5));
+    ok("and shows which tab is chosen", (await marked()).join().trim() === "Status", await marked());
+    await t.look?.("page");
+    await page.waitForTimeout(400);
+    await page.keyboard.press("ArrowRight");
+    ok("the keyboard goes to it", await until(async () => (await marked()).join().trim() === "Config"), await marked());
+    await card.getByRole("button", { name: "Down", exact: true }).click();
+    ok("so do its buttons", await until(async () => /❯ Show tips/.test(await card.innerText())));
+    await page.waitForTimeout(700);
+    ok("it stays the same card", await card.isVisible());
+    await page.keyboard.press("Escape");
+    ok("Esc closes it", await until(async () => (await card.count()) === 0));
+    ok("and the message box has the keyboard", await until(() => page.evaluate(() => document.activeElement?.tagName === "TEXTAREA" && !!document.activeElement.closest(".reynr-composer"))));
+    await t.button("Terminal").click();
+    await page.waitForTimeout(1500);
+    ok("the terminal stays when it is chosen", (await t.button("Terminal").getAttribute("aria-pressed")) === "true");
+    await page.evaluate(() => window.__open());
+    await page.waitForTimeout(900);
+    ok("also while a page is open there", (await t.button("Terminal").getAttribute("aria-pressed")) === "true");
+    await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("write_session", { sessionId: "s3", data: "\x1b" }));
+    ok("the chat is back after it", await until(async () => (await t.button("Chat").getAttribute("aria-pressed")) === "true", 5));
+  }),
   test("shell-folders", { setup: `for (const [i, f] of ["shop", "docs"].entries()) { const q = structuredClone(window.__demo.metas[2]); q.session_id = "q" + i; q.project_id = "__kitdeck_quick_chat__"; q.title = "Shell"; q.command = null; q.cwd = "/Users/me/projects/" + f; q.status.status = "idle"; window.__demo.metas.push(q); }` }, async (t) => {
     const { page, ok } = t;
     await t.row("q0").click();

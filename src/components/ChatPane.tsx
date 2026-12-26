@@ -12,7 +12,8 @@ import type { AgentStatus } from "../lib/tauri";
 import type { ReplyCli } from "../lib/terminalText";
 import { ListCard } from "./ListCard";
 import { QuestionCard } from "./QuestionCard";
-import { isShown, useCliList } from "../lib/useCliList";
+import { isPage, isShown, useCliList } from "../lib/useCliList";
+import { ScreenCard } from "./ScreenCard";
 import { forgetPlace, keepPlace, wayBack } from "../lib/chatPlace";
 import { sendNow } from "../lib/sendNow";
 import { resultText, useCommandNotes, watchCommand, type CommandNote } from "../lib/commandNotes";
@@ -561,7 +562,10 @@ export default function ChatPane({
           onDone={() => setListDone((n) => n + 1)}
         />
       )}
-      {status === "blocked" && !isShown(list) && (
+      {isPage(list, openCommand) && (
+        <ScreenCard lang={lang} sessionId={sessionId} cli={cli} command={openCommand} onShowTerminal={onShowTerminal} onDone={() => setListDone((n) => n + 1)} />
+      )}
+      {status === "blocked" && !isShown(list) && !isPage(list, openCommand) && (
         <QuestionCard lang={lang} sessionId={sessionId} cli={cli} message={statusMessage} onShowTerminal={onShowTerminal} />
       )}
       <Composer
@@ -584,7 +588,7 @@ export default function ChatPane({
           setSent([...pending, { text, after, waiting: status === "working", at: Date.now() }]);
           if (text.startsWith("/")) void watchCommand(sessionId, cli, text, after, before);
         }}
-        openList={isShown(list) ? null : openCommand}
+        openList={isShown(list) || isPage(list, openCommand) ? null : openCommand}
         onShowTerminal={onShowTerminal}
         onRenew={onRenew}
       />

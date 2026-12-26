@@ -1,5 +1,5 @@
 import { readQuestion } from "./cliQuestion";
-import { listIsOpen, popupText, type ReplyCli } from "./terminalText";
+import { isCutOff, listIsOpen, popupText, type ReplyCli } from "./terminalText";
 
 export interface ListItem {
   label: string;
@@ -92,10 +92,23 @@ function startOf(lines: string[], footer: number, cli: ReplyCli): { start: numbe
   return { start: said + 1, title: "" };
 }
 
+/** The first line of the page a CLI shows, below the conversation. */
+export function pageStart(lines: string[], cli: ReplyCli): number {
+  // The settings of Copilot have a line between two panes, and the whole screen.
+  const edge = lines.find((l) => /\S.*┃$/.test(l))?.length ?? 0;
+  if (cli === "copilot" && edge > 0 && lines.some((l) => l[edge - 1] === "│" && l.length > edge)) return 0;
+  const start = startOf(lines, lastIndex(lines, lines.length - 1, (l) => !RULE.test(l)), cli)?.start ?? 0;
+  // The frame of omp has the name of the page in it.
+  return cli === "omp" ? Math.max(0, start - 1) : start;
+}
+
 export function readList(screen: string, cli: ReplyCli): CliList | null {
   // The search in the commands of Codex, and the page with the whole conversation, are no lists.
   if (!listIsOpen(screen) || (cli === "codex" && /· full transcript ·/.test(screen.trimEnd().split("\n").slice(-2).join(" ")))) return null;
   if (readQuestion(screen, cli)) return null;
+  if (cli === "copilot" && isCutOff(screen)) {
+    return { kind: "other", title: "", about: "", items: [], current: -1, above: false, below: false, scale: null, adjust: null, field: null, keys: { enter: false, space: false, session: false, save: false, escSaves: false } };
+  }
   const lines = ((cli === "codex" && popupText(screen)) || screen).split("\n").map((l) => l.trimEnd());
   while (lines.length && RULE.test(lines[lines.length - 1])) lines.pop();
   // The keys take two lines or three in a narrow terminal.
