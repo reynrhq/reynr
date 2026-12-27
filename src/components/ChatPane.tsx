@@ -246,6 +246,8 @@ export default function ChatPane({
     };
     const now = (e: Event) => {
       if (inputAt.current !== Infinity && inPage(e)) acts();
+      // Put back to its place once more, the page would undo a scroll it has not made yet.
+      if (inPage(e) && !(e instanceof WheelEvent && e.ctrlKey)) openedAt.current = null;
       const page = scrollRef.current;
       if (!page || !followRef.current || !inPage(e) || !(e instanceof WheelEvent) || e.deltaY >= 0 || e.ctrlKey) return;
       // The page moves later than it is told, and must not be sent to its end before that.

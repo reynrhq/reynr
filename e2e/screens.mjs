@@ -421,6 +421,31 @@ await Promise.all([
   }),
 
   // Leaving a chat for another project and coming back.
+  // Opened, the chat is put back to its place a few times. A scroll of the reader at that moment counts.
+  test("chat-place-scroll", { setup: `const m = structuredClone(window.__demo.metas[0]); m.session_id = "d1"; m.project_id = "p2"; m.cwd = "/Users/me/projects/docs"; window.__demo.metas.push(m); const base = ${LONG}; for (const b of base) b.reply = Array.from({ length: 40 }, (_, i) => "Line " + (i + 1)).join("\\n\\n"); window.__demo.talk = base;` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    const at = () => page.evaluate(() => { const b = document.querySelector(".reynr-chat"); return Math.round(b.scrollHeight - b.scrollTop - b.clientHeight); });
+    // The page is slow to scroll, as on a busy computer.
+    await page.evaluate(() => window.addEventListener("wheel", () => { const end = performance.now() + 90; while (performance.now() < end); }, { passive: true }));
+    const lost = [];
+    for (const ms of [0, 40, 200, 260, 290, 1000, 1080, 1130, 1160, 1190]) {
+      await page.locator(".reynr-chat").hover();
+      await page.mouse.wheel(0, -1500);
+      await page.waitForTimeout(700);
+      const away = await at();
+      await t.row("d1").click();
+      await page.waitForTimeout(150);
+      await t.row("s3").click();
+      await page.locator(".reynr-chat").hover();
+      await page.waitForTimeout(ms);
+      await page.mouse.wheel(0, 99999);
+      if (!(await until(async () => (await at()) < 3, 2))) lost.push([ms, away, await at()]);
+      await page.mouse.wheel(0, 99999);
+      await page.waitForTimeout(300);
+    }
+    ok("a scroll right after the chat was opened counts", lost.length === 0, lost);
+  }),
   test("chat-place", { setup: `const m = structuredClone(window.__demo.metas[0]); m.session_id = "d1"; m.project_id = "p2"; m.cwd = "/Users/me/projects/docs"; window.__demo.metas.push(m); const base = ${LONG}; for (const b of base) b.reply = Array.from({ length: 40 }, (_, i) => "Line " + (i + 1)).join("\\n\\n"); window.__demo.talk = base;` }, async (t) => {
     const { page, ok } = t;
     await chat(t, EN, "working");
