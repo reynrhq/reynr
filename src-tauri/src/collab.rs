@@ -486,7 +486,7 @@ fn find<'a>(state: &'a DaemonState, project: &str, task: &str) -> Result<&'a Ses
 
 fn last_answers(meta: &SessionMeta, screen: &str, count: usize) -> Option<String> {
     let command = meta.command.as_deref()?;
-    let turns = replies_of_task(&meta.session_id, command, &meta.cwd, &strip_ansi(screen), None, false)?.turns;
+    let turns = replies_of_task(&meta.session_id, command, &meta.cwd, &strip_ansi(screen), None, false, false, &[])?.turns;
     let from = turns.len().saturating_sub(count.clamp(1, 10));
     let text: Vec<String> = turns[from..]
         .iter()

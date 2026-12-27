@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 
 /** The choices of this chat, reached from its empty message box with an arrow key. */
-export const focusChoices = (from: Element): boolean => {
+export const focusChoices = (from: Element, key: string): boolean => {
   const card = from.closest("[data-chat]")?.querySelector<HTMLElement>("[data-choices]");
-  (card?.querySelector<HTMLElement>("[data-answer]") ?? card)?.focus();
+  const field = card?.querySelector<HTMLElement>("[data-answer]");
+  (field ?? card)?.focus();
+  // The same key marks the first or the last one.
+  if (!field && card?.dataset.marked === "false") card.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
   return Boolean(card);
 };
 
@@ -81,7 +84,11 @@ export function useChoiceKeys({ card, items, from, same, asks, onEnter, onSpace,
     else if (numbered && !e.repeat) {
       setMarked(numbered.id);
       onEnter(numbered.id);
-    } else return;
+    } else {
+      // Words meant for the message box, which often end with Enter.
+      if (asks && e.key.length === 1) setMarked(null);
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
   };
@@ -91,6 +98,7 @@ export function useChoiceKeys({ card, items, from, same, asks, onEnter, onSpace,
     props: {
       tabIndex: 0,
       "data-choices": true,
+      "data-marked": marked !== null,
       onKeyDown,
       onFocus: (e: { target: EventTarget; currentTarget: EventTarget }) => {
         inside.current = true;

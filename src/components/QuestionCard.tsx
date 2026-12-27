@@ -1,7 +1,7 @@
 import { waitsFor } from "../lib/sessions";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LineIcon } from "./Icons";
-import { answerField, answerInWords, chooseOption, readQuestion, sameQuestion, stepField, submitChosen, type CliQuestion } from "../lib/cliQuestion";
+import { answerField, answerInWords, chooseOption, readQuestion, sameQuestion, stepField, submitChosen, type CliQuestion, type DeckKey, type Key } from "../lib/cliQuestion";
 import { giveHeight } from "../lib/commandNotes";
 import { tr } from "../lib/i18n";
 import type { UiLanguage } from "../lib/settings";
@@ -15,9 +15,17 @@ const SETTLE_MS = 500;
 /** How long the next question may take to come after an answer. */
 const NEXT_MS = 1500;
 
+/** The answers of a card deck that are the same for every card. The others are the agent's own words. */
+const deckLabel = (lang: UiLanguage, key: DeckKey | undefined): string | null =>
+  key === "skip" ? tr(lang, "건너뛰기", "Skip")
+    : key === "up" ? tr(lang, "메모 쓰기", "Write a note")
+    : key === "down" ? tr(lang, "이전 카드로", "Back to the last card")
+    : key === "enter" ? tr(lang, "보내기", "Send")
+    : null;
+
 /** Also what is chosen so far, which changes while the question stays the same. */
 const sameView = (a: CliQuestion | null, b: CliQuestion | null) =>
-  sameQuestion(a, b) && a!.options.join("\n") === b!.options.join("\n") && String(a!.choice?.checked) === String(b!.choice?.checked);
+  sameQuestion(a, b) && (!a!.choice?.keys || a!.subject === b!.subject) && a!.options.join("\n") === b!.options.join("\n") && String(a!.choice?.checked) === String(b!.choice?.checked);
 
 /** The question the agent is waiting on, to be answered here when it is one that can be read for certain. */
 export function QuestionCard({
@@ -50,8 +58,14 @@ export function QuestionCard({
   /** The screen shows no question for a moment before the next one. The card and its keyboard stay. */
   const answeredAt = useRef(0);
   useEffect(() => {
+    let seen = "";
     const look = () => {
       const now = read();
+      // A card of a deck flies in, with its words out of place until it rests.
+      const words = now?.choice?.keys || now?.choice?.note ? `${now.ask}\n${now.subject}` : "";
+      const rests = words === seen;
+      seen = words;
+      if (!rests) return;
       setQuestion((before) => {
         if (sameView(before, now) || (!now && Date.now() - answeredAt.current < NEXT_MS)) return before;
         if (!sameQuestion(before, now)) shownAt.current = Date.now();
@@ -85,8 +99,8 @@ export function QuestionCard({
     setSending(true);
     setFailed(false);
     // A field may have its cursor before or after what it holds.
-    const press = (key: "up" | "down" | "left" | "right" | "enter" | "space" | "erase") =>
-      writeSession(sessionId, key === "enter" ? "\r" : key === "space" ? " " : key === "erase" ? "\x7f\x1b[3~" : arrowKey(sessionId, key));
+    const press = (key: Key) =>
+      writeSession(sessionId, key === "skip" ? "s" : key === "enter" ? "\r" : key === "space" ? " " : key === "erase" ? "\x7f\x1b[3~" : arrowKey(sessionId, key));
     const type = (text: string) => writeSession(sessionId, text);
     const steps = index === "before" || index === "after";
     const sent = await (steps
@@ -193,12 +207,12 @@ export function QuestionCard({
                   }
                 }}
                 aria-label={question.ask}
-                placeholder={field.hint || tr(lang, "답을 쓰세요", "Write your answer")}
+                placeholder={field.hint || (question.choice?.note ? tr(lang, "메모를 쓰세요", "Write a note") : tr(lang, "답을 쓰세요", "Write your answer"))}
                 className="flex-1 min-w-0 h-9 px-2.5 rounded-[10px] bg-zinc-950 text-[13px] text-zinc-100 outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
               />
             )}
             <button type="button" disabled={sending} onClick={() => void answer(0, words ?? field.value)} className="reynr-btn-primary reynr-btn-small shrink-0">
-              {field.list || (words ?? field.value).trim() ? tr(lang, "답하기", "Answer") : tr(lang, "비워 두고 답하기", "Leave it empty")}
+              {question.choice?.note ? ((words ?? field.value).trim() ? tr(lang, "메모 저장", "Save the note") : tr(lang, "메모 없이", "No note")) : field.list || (words ?? field.value).trim() ? tr(lang, "답하기", "Answer") : tr(lang, "비워 두고 답하기", "Leave it empty")}
             </button>
           </div>
         )}
@@ -236,7 +250,7 @@ export function QuestionCard({
               );
             }
             const written = own && option !== "";
-            const label = own && !written ? tr(lang, "직접 쓰기", "Write your own") : choice?.review ? [tr(lang, "보내기", "Send"), tr(lang, "취소", "Cancel")][i] ?? option : option;
+            const label = deckLabel(lang, choice?.keys?.[i]) ?? (own && !written ? tr(lang, "직접 쓰기", "Write your own") : choice?.review ? [tr(lang, "보내기", "Send"), tr(lang, "취소", "Cancel")][i] ?? option : option);
             return (
               <li key={i}>
                 <button

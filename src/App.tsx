@@ -14,7 +14,7 @@ import { HandOffDialog } from "./components/HandOffDialog";
 import { MoveDialog } from "./components/MoveDialog";
 import { moveDraft } from "./components/Composer";
 import { FirstRunGuide } from "./components/FirstRunGuide";
-import { saveJson } from "./lib/storage";
+import { loadRecord, saveJson } from "./lib/storage";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { LocalPreviewPanel } from "./components/LocalPreviewPanel";
 import {
@@ -151,6 +151,8 @@ interface InAppToast {
 const isBusy = (status: string) => status === "working" || status === "blocked";
 
 const NOTIFY_STORAGE_KEY = "reynr.notifications.v1";
+/** The task that was open in each project. */
+const ACTIVE_TASKS_KEY = "reynr.activeTasks.v1";
 const CHAT_VIEWS_KEY = "reynr.chatViews.v1";
 function loadChatViews(): ReadonlySet<string> {
   try {
@@ -197,7 +199,8 @@ export default function App() {
   const sessionsRef = useRef<TerminalSession[]>(sessions);
   sessionsRef.current = sessions;
   const [interrupted, setInterrupted] = useState<SessionMeta[]>([]);
-  const [activeSessionByProject, setActiveSessionByProject] = useState<Record<string, string>>({});
+  const [activeSessionByProject, setActiveSessionByProject] = useState<Record<string, string>>(() => loadRecord<string>(ACTIVE_TASKS_KEY));
+  useEffect(() => saveJson(ACTIVE_TASKS_KEY, activeSessionByProject), [activeSessionByProject]);
   const [secondarySessionByProject, setSecondarySessionByProject] = useState<
     Record<string, string | null>
   >({});
@@ -312,8 +315,10 @@ export default function App() {
       });
       setActiveSessionByProject((prev) => {
         const next = { ...prev };
+        // The one that was open last time may be gone.
+        const there = new Set([...sessionsRef.current, ...added].map((s) => s.id));
         for (const s of added) {
-          if (!next[s.projectId]) next[s.projectId] = s.id;
+          if (!there.has(next[s.projectId])) next[s.projectId] = s.id;
         }
         return next;
       });

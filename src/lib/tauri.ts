@@ -686,10 +686,14 @@ export async function readReplies(
   cwd: string,
   screen: string,
   known: string | null,
-  quick: boolean
+  quick: boolean,
+  /** The agent works, so the last message was sent in this task. */
+  works = false,
+  /** Conversations that other tasks show. */
+  taken: string[] = []
 ): Promise<Replies | null> {
   if (!isTauriRuntime()) return null;
-  return invoke<Replies | null>("read_replies", { task, command, cwd, screen, known, quick });
+  return invoke<Replies | null>("read_replies", { task, command, cwd, screen, known, quick, works, taken });
 }
 
 /** The turns of a conversation before the place `before` in its file. */

@@ -1,5 +1,8 @@
 import type { ReplyCli } from "./terminalText";
 
+/** What the keys of omp's card deck do: yes, no, skip, write a note, back to the card before, send. */
+export type DeckKey = "right" | "left" | "skip" | "up" | "down" | "enter";
+
 /** A yes-or-no question a CLI asks before it runs or changes something, in its own words. */
 export interface CliQuestion {
   ask: string;
@@ -22,6 +25,10 @@ export interface CliQuestion {
     review: boolean;
     /** A field to fill in instead of options: what it holds now, and what it suggests while empty. */
     field?: { value: string; hint: string; /** One of a list, which the left and right arrows go through. */ list: string | null };
+    /** A card of a deck, answered with one key for each option. */
+    keys?: DeckKey[];
+    /** The field is a note on the card, which answers nothing. */
+    note?: boolean;
     /** Nothing has to be chosen. */
     optional?: boolean;
   };
@@ -224,8 +231,63 @@ function ompField(context: string[], block: string[]): CliQuestion | null {
   };
 }
 
+/** The words on a card of omp's deck, which is drawn with a pattern of dots and an edge of other signs. */
+function cardWords(row: string): string {
+  const parts = row
+    .replace(/╭─+╮|│ [^│]+ │|╰─+╯/g, " ") // the stamp on a card that has been answered
+    .replace(/^\s*[:;~\-=+*#%.,]+/, "")
+    .replace(/[:;~\-=+*#%.,]+\s*$/, "")
+    .split(/\s+/)
+    .filter(Boolean);
+  while (parts.length && /^[.,]+$/.test(parts[0])) parts.shift();
+  while (parts.length && /^[.,]+$/.test(parts[parts.length - 1])) parts.pop();
+  const words = parts.join(" ");
+  return /[^:;~\-=+*#%.,\s]/.test(words) ? words : "";
+}
+
+/** One card of the deck omp shows for many questions of the same kind: each is swiped one way or the other. */
+function ompDeck(lines: string[]): CliQuestion | null {
+  const end = lastIndex(lines, lines.length - 1, (l) => /^╰─{20,}╯$/.test(l.trim()));
+  const top = lastIndex(lines, end, (l) => /^╭─ Ask · \d+ of \d+ ─+╮$/.test(l.trim()));
+  if (top < 0 || lines.slice(end + 1).filter((l) => l && !RULE.test(l)).length > 3) return null;
+  const rows = lines.slice(top + 1, end).map((l) => l.trimEnd().replace(/^\s?│ ?/, "").replace(/\s*│$/, ""));
+  const dots = lastIndex(rows, rows.length - 1, (l) => /^\s*[●◉○]( [●◉○])*$/.test(l));
+  if (dots < 0) return null;
+  const said = rows.slice(dots + 1).map((l) => l.trim()).filter(Boolean).join(" ");
+  // The question, then the last answer, then the card.
+  const from = rows.findIndex((l) => !l || /^(\s|[♥✕»] )/.test(l));
+  const title = rows.slice(0, from).map((l) => l.trim()).join(" ");
+  const ask = `${title} (${/(\d+) of (\d+)/.exec(lines[top])!.slice(1).join("/")})`.trim();
+  const card = rows.slice(from, dots).filter((l) => !/^[♥✕»] /.test(l));
+  const written = card.findIndex((l) => /^\s+✎( |$)/.test(l));
+  const words = (written < 0 ? card : card.slice(0, written)).map(cardWords).filter(Boolean);
+  const note = written < 0 ? "" : card.slice(written).map((l) => l.trim()).join(" ").replace(/^✎ ?/, "").trim();
+  const choice = { checked: null, other: -1, wordsEnd: true, review: false };
+  if (said === "⏎ save · blank removes · ⎋ keep") {
+    return { ask, subject: words.join("\n"), options: [note], current: 0, choice: { ...choice, notes: [""], other: 0, note: true, field: { value: note, hint: "", list: null } } };
+  }
+  if (said === "⏎ send · ↓ back") {
+    // Between "That's every card" and the keys, which are written on the card too.
+    const sum = words.find((l) => /^\d+ \S/.test(l));
+    return sum ? { ask: title, subject: sum, options: ["Send", "Back"], current: 0, choice: { ...choice, notes: ["", ""], review: true, keys: ["enter", "down"] } } : null;
+  }
+  const found = /^← (.+) · → (.+) · ↑ note · s skip( · ↓ back)?$/.exec(said);
+  // A card on its way in shows nothing yet.
+  if (!found || words.length === 0) return null;
+  const keys: DeckKey[] = ["right", "left", "skip", "up", ...(found[3] ? (["down"] as const) : [])];
+  return {
+    ask,
+    subject: [...words, ...(note ? [`✎ ${note}`] : [])].join("\n"),
+    options: [found[2], found[1], "Skip", "Note", "Back"].slice(0, keys.length),
+    current: 0,
+    choice: { ...choice, notes: keys.map(() => ""), keys },
+  };
+}
+
 /** The question that is open in the form omp shows with its question tool. */
 function ompChoice(lines: string[]): CliQuestion | null {
+  const deck = ompDeck(lines);
+  if (deck) return deck;
   const end = lastIndex(lines, lines.length - 1, (l) => /^╰─{20,}╯$/.test(l.trim()));
   const top = lastIndex(lines, end, (l) => /^╭─ Ask( · \d+ of \d+ answered)? ─+╮$/.test(l.trim()));
   if (top < 0 || lines.slice(end + 1).filter((l) => l && !RULE.test(l)).length > 3) return null;
@@ -374,7 +436,7 @@ export function sameQuestion(a: CliQuestion | null, b: CliQuestion | null): bool
   return a.subject === b.subject || Boolean(a.choice && b.choice && !a.choice.review && !b.choice.review);
 }
 
-type Key = "up" | "down" | "left" | "right" | "enter" | "space" | "erase";
+export type Key = DeckKey | "space" | "erase";
 interface QuestionTerminal {
   read: () => CliQuestion | null;
   press: (key: Key) => Promise<void>;
@@ -405,6 +467,12 @@ async function moveTo(question: CliQuestion, index: number, terminal: QuestionTe
  * terminal shows anything else on the way.
  */
 export async function chooseOption(question: CliQuestion, index: number, terminal: QuestionTerminal, wait = pause): Promise<boolean> {
+  const key = question.choice?.keys?.[index];
+  if (key) {
+    if (!sameQuestion(question, terminal.read())) return false;
+    await terminal.press(key);
+    return true;
+  }
   // Space would be written into the user's own words there.
   if (question.choice?.checked && index === question.choice.other) return false;
   if (!(await moveTo(question, index, terminal, wait))) return false;

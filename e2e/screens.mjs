@@ -180,6 +180,7 @@ await Promise.all([
     await page.reload();
     await t.row("p1").waitFor();
     ok("kept after a restart", await until(async () => (await t.ids("p")) === "p1p4p2p3" && (await t.ids("s")) === "s3s2s1"), [await t.ids("p"), await t.ids("s")]);
+    ok("the task that was open is open again", await until(async () => (await active()) === "s1"), await active());
   }),
 
   test("order-tall", {}, async (t) => {
@@ -829,9 +830,11 @@ await Promise.all([
     await box.fill("");
     await page.keyboard.press("ArrowDown");
     ok("an arrow goes to it", await until(() => card.evaluate((c) => c === document.activeElement)));
+    ok("and marks the first one at once", (await card.locator("button.bg-zinc-700").innerText().catch(() => "")).includes("Yes"));
+    await page.keyboard.type("hm");
     await page.keyboard.press("Enter");
     await page.waitForTimeout(400);
-    ok("Enter does nothing before one is marked", (await keys()) === "", await keys());
+    ok("Enter after other words does nothing", (await keys()) === "", await keys());
     await page.keyboard.press("ArrowUp");
     ok("the last one is marked", (await card.locator("button.bg-zinc-700").innerText().catch(() => "")).includes("No"));
     await t.look?.("question-keys");
@@ -1390,6 +1393,41 @@ await Promise.all([
     ok("dragged with the mouse", (await page.evaluate(() => window.__copied)) === "3. first `code`\n4. **second**\n   - inner\n   - other\n5. third", await page.evaluate(() => window.__copied ?? null));
   }),
 
+  // Pressing a line again and again selects it up to the start of what comes next, outside of the code.
+  test("copy-line", { setup: `window.__demo.talk = [{ prompt: "How?", reply: ${JSON.stringify("Run this:\n\n```sh\ncd shop\nnpm install\nnpm run remove --yes\n```\n\nThen this one:\n\n```sh\nnpm test\n```\n\nDone. See `a.ts` for more.\n\n```sh\nls the-end\n```")}, at: "2026-09-23T10:10:00Z", from: 0, steps: [], more_steps: 0, helpers: [] }];` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    if (!(await page.locator(".reynr-chat").isVisible().catch(() => false))) await t.button("Chat").click();
+    await page.locator(".reynr-prose pre code").first().waitFor();
+    await page.evaluate(() => window.addEventListener("copy", (e) => (window.__copied = e.clipboardData?.getData("text/plain"))));
+    for (const [line, times] of [["cd shop", 3], ["npm install", 3], ["npm run remove --yes", 3], ["npm test", 3], ["ls the-end", 3], ["Done. See", 3]]) {
+      const at = await page.evaluate((words) => {
+        const walk = document.createTreeWalker(document.querySelector(".reynr-chat"), NodeFilter.SHOW_TEXT);
+        const all = [...document.querySelectorAll(".reynr-prose pre code, .reynr-prose p")].find((e) => e.textContent.includes(words));
+        let seen = 0;
+        const from = all.textContent.indexOf(words) + 1;
+        walk.currentNode = all;
+        while (walk.nextNode()) {
+          const n = walk.currentNode;
+          if (from < seen + n.length) {
+            const r = document.createRange();
+            r.setStart(n, from - seen);
+            r.setEnd(n, from - seen + 1);
+            r.startContainer.parentElement.scrollIntoView({ block: "center" });
+            const b = r.getBoundingClientRect();
+            return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+          }
+          seen += n.length;
+        }
+      }, line);
+      await page.evaluate(() => (window.__copied = undefined));
+      await page.mouse.click(at.x, at.y, { clickCount: times });
+      await page.keyboard.press("ControlOrMeta+c");
+      await until(() => page.evaluate(() => window.__copied !== undefined), 2);
+      const got = await page.evaluate(() => window.__copied);
+      ok(`only the line "${line}"`, got === (line === "Done. See" ? "Done. See `a.ts` for more." : line), got);
+    }
+  }),
   // The copy button gives the source. Dragging over the whole answer must give the very same text.
   test("copy-same", { setup: `window.__demo.talk = ${JSON.stringify(WRITTEN.map((reply, i) => ({ prompt: `Q${i}`, reply, at: `2026-09-23T10:${10 + i}:00Z`, from: i * 10, steps: [], more_steps: 0 })))}; const write = (text) => (window.__clip = text, Promise.resolve()); Object.defineProperty(navigator, "clipboard", { value: { writeText: write, readText: async () => window.__clip } });` }, async (t) => {
     const { page, ok } = t;

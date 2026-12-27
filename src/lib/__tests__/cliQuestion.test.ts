@@ -218,7 +218,28 @@ describe("fields to fill in", () => {
     expect(read("omp-select")).toMatchObject({ ask: "어떤 언어인가요?", choice: { field: { value: "TypeScript", list: "1/4" } } });
     expect(read("omp-number")).toMatchObject({ choice: { field: { value: "3", list: null } } });
     expect(read("omp-lone")).toMatchObject({ options: ["테스트도 돌릴까요?"], choice: { checked: [false], optional: true } });
-    expect(read("omp-deck")).toBeNull();
+  });
+
+  it("reads omp's cards, which are answered with one key each", async () => {
+    const card = read("omp-deck-card")!;
+    expect(card).toMatchObject({ ask: "Which findings should I fix? (1/3)", options: ["Fix", "Ignore", "Skip", "Note"], choice: { keys: ["right", "left", "skip", "up"] } });
+    expect(card.subject).toBe("N+1 queries in /orders make the page slow when\na customer has many orders, and the fix needs\na new index on the table\n주문이 많은 고객에게서 느려집니다. 색인을 하나\n더 만들어야 합니다.");
+    expect(read("omp-deck")).toMatchObject({ ask: "어느 것을 고칠까요? (1/2)", subject: "느린 조회", options: ["고침", "넘김", "Skip", "Note"] });
+    expect(read("omp-deck-next")).toMatchObject({ ask: expect.stringContaining("(2/3)"), subject: "배지 숫자가 로그아웃 뒤에도 남습니다", options: ["Fix", "Ignore", "Skip", "Note", "Back"] });
+    expect(read("omp-deck-note")).toMatchObject({ options: [""], choice: { note: true, field: { value: "" } } });
+    expect(read("omp-deck-written")).toMatchObject({ choice: { note: true, field: { value: "메모입니다" } } });
+    expect(read("omp-deck-noted")!.subject).toMatch(/\n✎ 메모입니다$/);
+    expect(read("omp-deck-end")).toMatchObject({ subject: "3 Fix", options: ["Send", "Back"], choice: { review: true, keys: ["enter", "down"] } });
+    const long = read("omp-deck-long")!;
+    expect(long.ask).toBe("어떤 것을 고칠까요? 카드마다 하나씩 정해 주세요. 급하지 않은 것은 건너뛰어도 됩니다. 나중에 다시 물어보겠습니다. (1/2)");
+    expect(long.subject).toMatch(/^\.env 파일이 커밋됨\n주문이 .*\nconst a = 1;\nif \(a - 1 === 0\) \{\nrun\(\);\n\}$/s);
+    // What does not fit is not left out unseen.
+    expect(read("omp-deck-back")!.subject).toMatch(/^\.env 파일이 커밋됨\n.*\n…$/s);
+    const keys: string[] = [];
+    const press = async (key: string) => void keys.push(key);
+    expect(await chooseOption(card, 1, { read: () => card, press }, async () => {})).toBe(true);
+    expect(await chooseOption(card, 0, { read: () => read("omp-deck-next"), press }, async () => {})).toBe(false);
+    expect(keys).toEqual(["left"]);
   });
 
   it("reads forms as agents write them: with words above a field, and more than fits", () => {

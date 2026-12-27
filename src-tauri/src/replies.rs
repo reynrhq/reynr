@@ -977,14 +977,24 @@ fn conversation_id(path: &Path) -> Option<String> {
 /// The conversation shown in this terminal. Several can share a folder, so the one whose end is
 /// on screen is used; `known` is what was found before, for when that text has scrolled away.
 /// `quick` only reads that one again.
+///
+/// The same message can have been sent before, in another task of this folder. A conversation whose
+/// last message is older than this task is only right when it was opened again here, so any other one
+/// goes before it, and while the agent `works` it can't be the one that was not shown until now.
+/// The same goes for one that another task shows.
 fn pick(
     files: Vec<PathBuf>,
     parse: fn(&Value) -> Vec<Entry>,
     screen: &str,
     known: Option<&str>,
     quick: bool,
+    began: Began,
 ) -> Option<Replies> {
     let screen = letters(screen);
+    let older = |r: &Replies| {
+        let last = r.turns.last().and_then(|t| millis_of(t.at.as_deref()?));
+        began.at.is_some_and(|began| last.is_some_and(|last| last < began))
+    };
     let load = |path: &Path| {
         let id = conversation_id(path)?;
         Some(read_replies_in(id, path, parse))
@@ -994,18 +1004,63 @@ fn pick(
         .find(|p| known.is_some() && conversation_id(p).as_deref() == known)
         .cloned();
     let fallback = known.as_deref().and_then(load);
-    if fallback.as_ref().is_some_and(|r| quick || on_screen(&r.turns, &screen) >= ON_SCREEN) {
+    let taken = |r: &Replies| began.taken.contains(&r.id);
+    // All of the last message, which a similar one of another task has not.
+    let asked = |r: &Replies| {
+        let words: Vec<_> = r.turns.last().map(|t| t.prompt.split_whitespace().map(letters).collect()).unwrap_or_default();
+        !words.is_empty() && words.iter().all(|w| screen.contains(w.as_str()))
+    };
+    let known_score = fallback.as_ref().map_or(0.0, |r| on_screen(&r.turns, &screen));
+    let shown = fallback.is_some() && (quick || known_score >= ON_SCREEN);
+    // Shown rightly so far, unless the last message on the screen is that of another one.
+    let sure = shown && !fallback.as_ref().is_some_and(older);
+    if sure && (quick || fallback.as_ref().is_some_and(|r| asked(r) || r.turns.is_empty())) {
         return fallback;
     }
-    let mut best: Option<(f32, Replies)> = None;
+    let mut best: Option<((bool, bool, bool, f32), Replies)> = None;
     for path in files.into_iter().filter(|p| Some(p) != known.as_ref()) {
         let Some(replies) = load(&path) else { continue };
         let score = on_screen(&replies.turns, &screen);
-        if score >= ON_SCREEN && best.as_ref().is_none_or(|(s, _)| score > *s) {
-            best = Some((score, replies));
+        let (older, taken, asked) = (older(&replies), taken(&replies), asked(&replies));
+        // Two tasks can each have taken the other's. A few words that are on the screen don't show that.
+        let clear = asked && score > known_score && (!taken || replies.turns.last().is_some_and(|t| t.prompt.split_whitespace().count() >= 4));
+        if score < ON_SCREEN || (older && (shown || began.works)) || (taken && began.works && !shown) || (sure && !clear) {
+            continue;
+        }
+        let rank = (!older, asked, !taken, score);
+        if best.as_ref().is_none_or(|(b, _)| rank > *b) {
+            best = Some((rank, replies));
         }
     }
     best.map(|(_, r)| r).or(fallback)
+}
+
+/// When a task was started, and whether its agent works now.
+#[derive(Debug, Clone, Copy, Default)]
+struct Began<'a> {
+    at: Option<i64>,
+    works: bool,
+    /// Conversations that other tasks show.
+    taken: &'a [String],
+}
+
+/// The time is in the name of a task: sess-1798117685278-ab1.
+fn began_at(task: &str) -> Option<i64> {
+    task.split('-').find(|p| p.len() == 13 && p.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()
+}
+
+/// Milliseconds of a time such as 2026-12-22T00:00:00.123Z.
+fn millis_of(time: &str) -> Option<i64> {
+    let (date, clock) = time.strip_suffix('Z')?.split_once('T')?;
+    let parts = |s: &str, by: char| s.split(by).map(|n| n.parse::<i64>().ok()).collect::<Option<Vec<_>>>();
+    let [year, month, day] = parts(date, '-')?[..] else { return None };
+    let (clock, fraction) = clock.split_once('.').unwrap_or((clock, "0"));
+    let [hour, minute, second] = parts(clock, ':')?[..] else { return None };
+    let millis: i64 = format!("{fraction:0<3}").get(..3)?.parse().ok()?;
+    // Days since 1970, with years that begin in March.
+    let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 1 - 719_468;
+    Some((((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + millis)
 }
 
 fn cli_home(var: &str, default: &str) -> Option<PathBuf> {
@@ -1062,9 +1117,10 @@ fn find_replies(
     screen: &str,
     known: Option<&str>,
     quick: bool,
+    began: Began,
 ) -> Option<Replies> {
     let (root, files, parse) = conversations(command, cwd, known)?;
-    let mut replies = pick(files.clone(), parse, screen, known, quick)?;
+    let mut replies = pick(files.clone(), parse, screen, known, quick, began)?;
     let path = files.iter().find(|p| conversation_id(p).as_deref() == Some(&replies.id))?;
     add_helpers(command, &root, path, &mut replies);
     Some(replies)
@@ -1111,7 +1167,7 @@ fn replies_of_known(command: &str, cwd: &str, screen: &str, id: String, moved: O
         }
         return Some(Replies { id, turns: Vec::new(), more: false, end: 0 });
     }
-    find_replies(command, cwd, screen, Some(&id), true).filter(|r| r.id == id)
+    find_replies(command, cwd, screen, Some(&id), true, Began::default()).filter(|r| r.id == id)
 }
 
 /// The conversation that a task brought from another folder. Claude Code gives it a new id at once and
@@ -1121,7 +1177,7 @@ fn moved_here(command: &str, cwd: &str, screen: &str, id: &str) -> Option<Replie
     if here.iter().any(|p| conversation_id(p).as_deref() == Some(id)) {
         return None;
     }
-    find_replies(command, cwd, screen, Some(id), true)
+    find_replies(command, cwd, screen, Some(id), true, Began::default())
         .filter(|r| r.id == id && on_screen(&r.turns, &letters(screen)) >= ON_SCREEN)
 }
 
@@ -1133,13 +1189,15 @@ pub fn replies_of_task(
     screen: &str,
     known: Option<&str>,
     quick: bool,
+    works: bool,
+    taken: &[String],
 ) -> Option<Replies> {
     if command == "claude" {
         if let Some(id) = crate::usage::shown_conversation(task) {
             return replies_of_known(command, cwd, screen, id, known);
         }
     }
-    find_replies(command, cwd, screen, known, quick)
+    find_replies(command, cwd, screen, known, quick, Began { at: began_at(task), works, taken })
 }
 
 #[tauri::command]
@@ -1150,9 +1208,11 @@ pub async fn read_replies(
     screen: String,
     known: Option<String>,
     quick: bool,
+    works: bool,
+    taken: Vec<String>,
 ) -> Result<Option<Replies>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        replies_of_task(&task, &command, &cwd, &screen, known.as_deref(), quick)
+        replies_of_task(&task, &command, &cwd, &screen, known.as_deref(), quick, works, &taken)
     })
     .await
     .map_err(|e| format!("Task join error: {e}"))
@@ -1248,7 +1308,7 @@ mod tests {
         );
 
         let find = |screen: &str, known| {
-            pick(claude_files(&root, cwd), claude_entries, screen, known, false)
+            pick(claude_files(&root, cwd), claude_entries, screen, known, false, Began::default())
         };
         let found = find("> 쿠폰 순서를\n  고쳐줘\n● 결론: coupon.ts 순서를 바\n  꿨습니다.", None).unwrap();
         assert_eq!(found.id, "one");
@@ -1300,7 +1360,7 @@ mod tests {
         }
         let files = codex_files(&root, Path::new("/work/app"));
         assert_eq!(files.len(), 1);
-        let found = pick(files, codex_entries, "테스트 추가해줘 테스트를 추가했습니다.", None, false).unwrap();
+        let found = pick(files, codex_entries, "테스트 추가해줘 테스트를 추가했습니다.", None, false, Began::default()).unwrap();
         assert_eq!(found.id, "rollout-a");
         assert_eq!(found.turns.len(), 1);
         assert_eq!(found.turns[0].reply, "테스트를 추가했습니다.");
@@ -1353,7 +1413,7 @@ mod tests {
         let files = copilot_files(&root, Path::new("/work/app"));
         assert_eq!(files.len(), 1);
         let screen = "파일을 만들어줘 파일을 만들었습니다.";
-        let found = pick(files, copilot_entries, screen, None, false).unwrap();
+        let found = pick(files, copilot_entries, screen, None, false, Began::default()).unwrap();
         assert_eq!(found.id, "a1");
         assert_eq!(found.turns.len(), 1);
         assert_eq!(found.turns[0].reply, "파일을 만들었습니다.");
@@ -1541,7 +1601,7 @@ mod tests {
         let files = omp_files(&root, Path::new("/w/app"), Some(Path::new("/Users/me")));
         assert_eq!(files.len(), 1);
         let screen = "> 쿠폰 할인을 먼저 빼 줘 할인을 먼저 빼도록 고쳤습니다.";
-        let found = pick(files, omp_entries, screen, None, false).unwrap();
+        let found = pick(files, omp_entries, screen, None, false, Began::default()).unwrap();
         assert_eq!(found.id, "2026-12-24T08-03-15-231Z_a");
         assert_eq!(found.turns.len(), 1);
         let turn = &found.turns[0];
@@ -1652,5 +1712,71 @@ mod tests {
             reader.add(&serde_json::from_str(line).unwrap(), claude_entries);
         }
         assert_eq!(reader.finish().iter().map(|t| t.cut).collect::<Vec<_>>(), [false, true, false]);
+    }
+
+    #[test]
+    fn the_same_message_in_a_new_task_is_another_conversation() {
+        let dir = std::env::temp_dir().join(format!("reynr-again-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let said = |at: &str| json!({"type":"message","timestamp":at,"message":{"role":"user","content":[{"type":"text","text":"ask me two things at once please"}]}});
+        let answer = |at: &str, stop: &str, text: &str| json!({"type":"message","timestamp":at,"message":{"role":"assistant","stopReason":stop,"content":[{"type":"text","text":text}]}});
+        let (old, new) = (dir.join("old.jsonl"), dir.join("new.jsonl"));
+        let began = Began { at: millis_of("2026-12-27T14:43:05.000Z"), works: true, taken: &[] };
+        let look = |screen: &str, known: Option<&str>, quick: bool, began: Began| {
+            pick(newest_first(jsonl_in(&dir)), omp_entries, screen, known, quick, began).map(|r| r.id)
+        };
+        let asked = "ask me two things at once please";
+        write(&old, &[said("2026-12-27T14:21:02.895Z"), answer("2026-12-27T14:43:04.842Z", "aborted", "")]);
+        // The new one is not written yet.
+        assert_eq!(look(asked, None, false, began), None);
+        write(&new, &[said("2026-12-27T14:43:18.075Z"), answer("2026-12-27T14:43:55.945Z", "stop", "Both are answered")]);
+        // Something is still written to the old one.
+        write(&old, &[said("2026-12-27T14:21:02.895Z"), answer("2026-12-27T14:44:04.842Z", "aborted", "")]);
+        let done = format!("{asked} Both are answered");
+        for known in [None, Some("old"), Some("new")] {
+            for quick in [false, true] {
+                assert_eq!(look(&done, known, quick, began).as_deref(), Some("new"), "{known:?} {quick}");
+            }
+        }
+        // Opened again in a new task, the old one is right until something else is said.
+        fs::remove_file(&new).unwrap();
+        let idle = Began { works: false, ..began };
+        assert_eq!(look(asked, None, false, idle).as_deref(), Some("old"));
+        assert_eq!(look("compacting", Some("old"), true, began).as_deref(), Some("old"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_tasks_with_similar_messages_keep_their_own() {
+        let dir = std::env::temp_dir().join(format!("reynr-similar-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let said = |what: &str| json!({"type":"message","timestamp":"2026-12-27T14:43:18.075Z","message":{"role":"user","content":[{"type":"text","text":format!("compare the two ways of doing it for me in {what}")}]}});
+        write(&dir.join("a.jsonl"), &[said("alpha")]);
+        let a = ["a".to_string()];
+        let began = Began { at: Some(1), works: true, taken: &[] };
+        let look = |known: Option<&str>, quick: bool, began: Began| {
+            pick(newest_first(jsonl_in(&dir)), omp_entries, "compare the two ways of doing it for me in beta", known, quick, began).map(|r| r.id)
+        };
+        assert_eq!(look(None, false, Began { taken: &a, ..began }), None);
+        write(&dir.join("b.jsonl"), &[said("beta")]);
+        assert_eq!(look(None, false, Began { taken: &a, ..began }).as_deref(), Some("b"));
+        // Taken for its own before the right one was written.
+        assert_eq!(look(Some("a"), false, began).as_deref(), Some("b"));
+        assert_eq!(look(Some("b"), false, began).as_deref(), Some("b"));
+        // Each has the other's.
+        let b = ["b".to_string()];
+        assert_eq!(look(Some("a"), false, Began { taken: &b, ..began }).as_deref(), Some("b"));
+        assert_eq!(look(None, false, Began { taken: &b, works: false, ..began }).as_deref(), Some("b"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn times_are_read() {
+        assert_eq!(millis_of("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(millis_of("2026-12-27T14:43:18.075Z"), Some(1_798_382_598_075));
+        assert_eq!(millis_of("2028-02-29T00:00:00.5Z"), Some(1_835_395_200_500));
+        assert_eq!(millis_of("yesterday"), None);
+        assert_eq!(began_at("sess-qc-1798117685278-di1"), Some(1_798_117_685_278));
+        assert_eq!(began_at("other"), None);
     }
 }
