@@ -1425,6 +1425,16 @@ await Promise.all([
       await page.keyboard.press("ControlOrMeta+c");
       await until(() => page.evaluate(() => window.__copied !== undefined), 2);
       const got = await page.evaluate(() => window.__copied);
+      if (line !== "Done. See") {
+        const drawn = await page.evaluate(() => {
+          const range = getSelection().getRangeAt(0);
+          const box = range.getBoundingClientRect();
+          const code = document.querySelector(".reynr-prose pre code").getBoundingClientRect();
+          return { text: getSelection().toString(), wide: box.width / code.width, high: box.height };
+        });
+        ok(`only its letters are marked: "${line}"`, drawn.text === line && drawn.wide < 0.6 && drawn.high < 26, drawn);
+      }
+      if (line === "npm run remove --yes") await t.look?.("copy-line");
       ok(`only the line "${line}"`, got === (line === "Done. See" ? "Done. See `a.ts` for more." : line), got);
     }
   }),

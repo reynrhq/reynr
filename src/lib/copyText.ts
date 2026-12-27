@@ -231,6 +231,48 @@ const selected = (): Range | null => {
   return element?.closest(".reynr-chat, .reynr-prose") || element?.querySelector(".reynr-prose") ? insideCode(range) : null;
 };
 
+/**
+ * Pressing a line of code three times selects its letters. The browser would also take the end of the
+ * line and the space below the code, and paint all of it.
+ */
+export function selectLine(event: { button: number; detail: number; clientX: number; clientY: number; currentTarget: Element; preventDefault: () => void }): void {
+  if (event.button !== 0 || event.detail < 3) return;
+  const code = event.currentTarget;
+  const at = document.caretRangeFromPoint(event.clientX, event.clientY);
+  if (!at || !code.contains(at.startContainer)) return;
+  const before = document.createRange();
+  before.selectNodeContents(code);
+  before.setEnd(at.startContainer, at.startOffset);
+  const text = code.textContent ?? "";
+  const offset = before.toString().length;
+  const from = text.lastIndexOf("\n", offset - 1) + 1;
+  const end = text.indexOf("\n", offset);
+  const to = end < 0 ? text.length : end;
+  // An empty line has nothing to select.
+  if (from >= to) return;
+  const line = document.createRange();
+  const walk = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+  let seen = 0;
+  let started = false;
+  while (walk.nextNode()) {
+    const node = walk.currentNode;
+    const length = node.nodeValue!.length;
+    if (!started && from < seen + length) {
+      line.setStart(node, from - seen);
+      started = true;
+    }
+    if (to <= seen + length) {
+      line.setEnd(node, to - seen);
+      break;
+    }
+    seen += length;
+  }
+  event.preventDefault();
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(line);
+}
+
 /** What the user selected, as it should be copied. */
 export function selectedText(): string {
   const range = selected();

@@ -6,7 +6,7 @@ import type { Token, Tokens } from "marked";
 import { LineIcon, type LineIconName } from "./Icons";
 import { tr } from "../lib/i18n";
 import { readMarkdown, withLooks, withoutGroups } from "../lib/markdown";
-import { drawnFrom } from "../lib/copyText";
+import { drawnFrom, selectLine } from "../lib/copyText";
 import type { UiLanguage } from "../lib/settings";
 import { lookUp, namedIn, openPlaceMenu, placeMenu, readPlace, urlMenu, type OpenFile } from "../lib/places";
 import type { FoundPlace } from "../lib/tauri";
@@ -72,7 +72,7 @@ function CodeBlock({ code, info, lang }: { code: string; info: string; lang: UiL
       <pre>
         {/* As high as its lines even while the colored text takes the place of the plain one. WebKit
             would scroll the chat up for that moment. The line height is that of .reynr-code pre. */}
-        <code className="block" style={{ minHeight: `${code.split("\n").length * 1.7}em` }}>
+        <code className="block" onMouseDown={selectLine} style={{ minHeight: `${code.split("\n").length * 1.7}em` }}>
           {colored ?? code}
         </code>
       </pre>
