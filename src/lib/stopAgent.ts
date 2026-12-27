@@ -56,9 +56,10 @@ function putBack(sessionId: string, cli: ReplyCli, asked: string[]): string | un
 export async function clearPutBack(sessionId: string, cli: ReplyCli, asked: string[]): Promise<string | null> {
   if (boxIsEmpty(sessionId, cli)) return null;
   let back = putBack(sessionId, cli, asked);
-  // One that was sent just now is still on its way into the CLI, not back from it.
-  const sentAt = sentTo(sessionId).find((m) => plain(m.text) === plain(back ?? ""))?.at ?? 0;
-  while (back !== undefined && Date.now() - sentAt < ON_ITS_WAY_MS) {
+  // One that the CLI has not written down yet may still be on its way into it, not back from it. It can
+  // have waited long behind a question, so it counts how long the text stays in the box from now on.
+  const began = Date.now();
+  while (back !== undefined && sentTo(sessionId).some((m) => plain(m.text) === plain(back ?? "")) && Date.now() - began < ON_ITS_WAY_MS) {
     await wait(100);
     back = putBack(sessionId, cli, asked);
   }
