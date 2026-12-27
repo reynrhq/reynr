@@ -104,7 +104,8 @@ export async function watchCommand(
 ) {
   const isOpen = () => listIsOpen(terminalText(sessionId));
   let opened = false;
-  for (const end = Date.now() + OPENS_MS; !opened && Date.now() < end; ) {
+  // Counted in looks, for the page can stand still while the list is on its way.
+  for (let looks = OPENS_MS / 150; !opened && looks > 0; looks--) {
     await wait(150);
     if (cli !== "claude" && works()) return;
     opened = isOpen();

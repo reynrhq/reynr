@@ -693,6 +693,23 @@ await Promise.all([
     if (pictures) await page.screenshot({ path: join(pictures, "places-quick.png") });
   }),
 
+  // A busy computer stops the page for a moment. That is not the end of the list.
+  test("slash-stalls", { setup: `const line = "─".repeat(60), all = Array.from({ length: 30 }, (_, i) => "cmd-" + (i + 1)).concat("model", "compact"); let text = "", at = 0;
+    const draw = () => { const q = text.slice(1), list = text.startsWith("/") ? all.filter((c) => c.startsWith(q)) : []; at = Math.min(at, Math.max(0, list.length - 1)); const from = Math.max(0, Math.min(at - 4, list.length - 8)); const left = list.length - from - 8;
+      return "\\x1b[2J\\x1b[H\\r\\n" + line + "\\r\\n❯ " + (text || "\\x1b[2mTry it\\x1b[0m") + "\\r\\n" + line + "\\r\\n" + list.slice(from, from + 8).map((c, i) => (from + i === at ? "  ❯ /" : "    /") + c.padEnd(20) + "About " + c).join("\\r\\n") + (left > 0 ? "\\r\\n    ↓ " + left + " more" : ""); };
+    window.__demo.screens.s3 = draw(); window.__typed = () => text; window.__keys = "";
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys += a.data; if (a.data === "\\x1b") return null; for (const k of a.data.match(/\\x1b[[O]./g) ? a.data.match(/\\x1b[[O]./g) : a.data) { if (k.length > 1) at += /B/.test(k) ? 1 : 0; else { text = k === "\\x7f" ? text.slice(0, -1) : text + k; at = 0; } } setTimeout(() => window.__demo.out("s3", draw()), 20); if (a.data.includes("B")) for (const end = Date.now() + 750; Date.now() < end; ); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    const options = async () => (await page.getByRole("option").allInnerTexts()).map((o) => o.trim().split("\n")[0]);
+    await box.click();
+    await box.press("/");
+    ok("lists what the CLI lists", await until(async () => (await options())[0] === "/cmd-1"), await options());
+    for (let i = 0; i < 25; i++) { await box.press("ArrowDown"); await page.waitForTimeout(40); }
+    ok("goes on to the last one though the page stands still now and then", await until(async () => { await box.press("ArrowDown"); return (await options()).length === 32; }, 8), await options());
+  }),
+
   // After a slash the chat shows the list the CLI itself draws, here by a stand-in for Claude Code.
   test("slash", { setup: `const line = "─".repeat(60), all = Array.from({ length: 30 }, (_, i) => "cmd-" + (i + 1)).concat("model", "compact"); let text = "", at = 0;
     const draw = () => { const q = text.slice(1), list = text.startsWith("/") ? all.filter((c) => c.startsWith(q)) : []; at = Math.min(at, Math.max(0, list.length - 1)); const from = Math.max(0, Math.min(at - 4, list.length - 8)); const left = list.length - from - 8;
@@ -723,7 +740,8 @@ await Promise.all([
     await box.press("Enter");
     ok("written in full it is sent", await until(async () => (await t.calls("prompt_session")).at(-1)?.text === "/model"), await t.calls("prompt_session"));
     await page.waitForTimeout(200);
-    await page.evaluate(() => window.__demo.out("s3", "\x1b[2J\x1b[H Select a model\r\n 1. One\r\n\r\n Enter to confirm · Esc to cancel"));
+    // In the time of the page, so that it comes after what the stand-in still has to draw.
+    await page.evaluate(() => setTimeout(() => window.__demo.out("s3", "\x1b[2J\x1b[H Select a model\r\n 1. One\r\n\r\n Enter to confirm · Esc to cancel"), 60));
     const open = page.getByRole("status").filter({ hasText: "The list of /model is open in the terminal" });
     ok("tells about the list that it opened", await until(() => open.isVisible(), 4));
     ok("and stays in the chat", (await t.button("Chat").getAttribute("aria-pressed")) === "true" && (await box.isVisible()));
