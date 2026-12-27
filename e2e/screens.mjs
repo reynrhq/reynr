@@ -1115,6 +1115,33 @@ await Promise.all([
     ok("further up nothing moves", Math.abs((await y()) - before) <= 2, [before, await y()]);
   }),
 
+  // Too narrow for side by side, a split to the right is drawn below. It says so, once.
+  test("split-narrow", { width: 900 }, async (t) => {
+    const { page, ok } = t;
+    const said = page.getByText("Split below, as there is little room");
+    const apart = () => page.evaluate(() => { const [a, b] = [...document.querySelectorAll("[data-session-pane]")].filter((e) => e.checkVisibility() && e.getBoundingClientRect().width > 0).map((e) => e.getBoundingClientRect()); return a && b ? (Math.abs(a.top - b.top) < 3 ? "right" : "below") : "one"; });
+    await t.row("s1").click();
+    await t.row("s2").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Open on the right" }).click();
+    ok("it is below", await until(async () => (await apart()) === "below"), await apart());
+    ok("and that is said", await until(async () => (await said.count()) === 1), await said.count());
+    await page.setViewportSize({ width: 1500, height: 780 });
+    ok("with more room it is on the right", await until(async () => (await apart()) === "right"), await apart());
+    await said.waitFor({ state: "detached", timeout: 12000 });
+    await page.setViewportSize({ width: 900, height: 780 });
+    await until(async () => (await apart()) === "below");
+    await page.waitForTimeout(500);
+    ok("it is not said again for the same split", (await said.count()) === 0);
+  }),
+
+  test("split-wide", { width: 1500 }, async (t) => {
+    await t.row("s1").click();
+    await t.row("s2").click({ button: "right" });
+    await t.page.getByRole("menuitem", { name: "Open on the right" }).click();
+    await t.page.waitForTimeout(800);
+    t.ok("nothing is said with enough room", (await t.page.getByText("Split below").count()) === 0);
+  }),
+
   // Two tasks side by side stay so, whichever is pressed after a look at another project.
   test("split-comes-back", { setup: `window.__demo.metas.push({ ...window.__demo.metas[0], session_id: "s9", project_id: "p2", title: "Elsewhere", cwd: "/Users/me/projects/docs" });` }, async (t) => {
     const { page, ok } = t;

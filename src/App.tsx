@@ -54,6 +54,7 @@ import { loadFirstRun, saveFirstRun, type FirstRun } from "./lib/firstRun";
 import { t, tr } from "./lib/i18n";
 import { closeMenu, openMenu, openMenuBelow, type MenuEntry } from "./lib/contextMenu";
 import { clampRatio, loadRatio, saveRatio, type SplitSide } from "./lib/split";
+import { useStackedSplit } from "./lib/useStackedSplit";
 import { saveTaskName, taskLabel, taskName, folderLabel, shortPath } from "./lib/taskNames";
 import { saveMovedConversation } from "./lib/knownConversations";
 import { copyAsShown, selectedText } from "./lib/copyText";
@@ -1286,14 +1287,23 @@ export default function App() {
     setRightTab(tab);
     setRightOpen(!(rightOpen && rightTab === tab));
   };
+  const splitAreaRef = useRef<HTMLElement | null>(null);
+  const newSplit = useStackedSplit(splitAreaRef, split === "right" ? activeWorkspaceId : null, () =>
+    showNotice(
+      tr(settings.language, "너비가 좁아 아래에 나눴습니다", "Split below, as there is little room"),
+      tr(settings.language, "넓히면 오른쪽으로 옮겨집니다", "It moves to the right when there is more")
+    )
+  );
   const setSplit = (side: SplitSide | null) => {
     if (!activeWorkspaceId || !activeSessionId) return;
+    newSplit(activeWorkspaceId);
     setSplitByProject((prev) => ({ ...prev, [activeWorkspaceId]: side }));
     showTerminal();
   };
   const toggleSplit = (side: SplitSide) => setSplit(split === side ? null : side);
   /** Show a task next to the one in front of its project. */
   const openBeside = (s: TerminalSession, side: SplitSide) => {
+    if (splitByProject[s.projectId] !== side) newSplit(s.projectId);
     setActiveProjectId(s.projectId);
     setSecondarySessionByProject((prev) => ({ ...prev, [s.projectId]: s.id }));
     setSplitByProject((prev) => ({ ...prev, [s.projectId]: side }));
@@ -1680,7 +1690,7 @@ export default function App() {
               onClose={fileTabs.close}
             />
           )}
-          <main className={`flex-1 flex min-w-0 min-h-0 relative ${split === "down" ? "flex-col" : split ? "@max-[560px]:flex-col" : ""}`}>
+          <main ref={splitAreaRef} className={`flex-1 flex min-w-0 min-h-0 relative ${split === "down" ? "flex-col" : split ? "@max-[560px]:flex-col" : ""}`}>
           {!activeWorkspaceId ? (
             <div className="reynr-glow flex-1 flex items-center justify-center p-6 text-zinc-100">
               <div className="max-w-md w-full space-y-5">
