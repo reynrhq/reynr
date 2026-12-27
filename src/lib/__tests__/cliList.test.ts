@@ -178,6 +178,29 @@ it("offers the Tab key only where the page names it", () => {
   expect(usesTab("│ ⏎/␣ to change · ⇥ to jump sections · ⎋ to close │")).toBe(true);
 });
 
+describe("in a narrow terminal", () => {
+  test("the pages of omp are open though their last keys are cut off", () => {
+    for (const page of ["omp narrow /model", "omp narrow /resume", "omp narrow /settings"] as const) expect(listIsOpen(screens[page]), page).toBe(true);
+    expect(read("omp narrow /model")).toMatchObject({ kind: "list", title: "Models", current: 1, keys: { enter: true } });
+    expect(read("omp narrow /resume")?.kind).toBe("other");
+  });
+  test("a moved edge of omp is no sign that there is more above", () => {
+    const right = screens["omp models"].replace("❯ ⬢", "  ⬢").replace("│   fake/fake-1", "│ ❯ fake/fake-1").split("\n");
+    const moved = right.map((l) => (/fake\/fake-1/.test(l) ? l.replace(/█ │$/, "█ ││") : l)).join("\n");
+    expect(moved).not.toBe(right.join("\n"));
+    expect(readList(moved, "omp")).toMatchObject({ above: false, below: true });
+  });
+  test("a box of omp in the conversation is no page", () => {
+    expect(listIsOpen("│ ⏎ something · that goes on… │\n╰──────────╯\n\n π > ⬢ Fake > app ▶─0.0%─╎┃200K─\n╰─ hello")).toBe(false);
+  });
+  test("the question before the start can take two lines, and so can its answers", () => {
+    const list = read("claude narrow start")!;
+    expect(list.title).toBe("Make auto mode your default permission mode?");
+    expect(labels(list)).toEqual(["Yes, set auto mode as my default permission mode", "No, keep manual mode"]);
+    expect(list).toMatchObject({ kind: "list", current: 0 });
+  });
+});
+
 it("reads all models of omp whichever is marked, with the line it draws below the first", () => {
   const screen = (marked: number) => {
     const row = (left: string, right: string) => `│ ${left.padEnd(27)}│ ${right.padEnd(52)}│`;

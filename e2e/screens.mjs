@@ -950,6 +950,58 @@ await Promise.all([
     ok("the box is empty then", (await box.inputValue()) === "");
   }),
 
+  // omp shows its box a while before it takes anything. What the list of commands wrote into the box
+  // while a command waited there was in the way of that command, which was then never sent.
+  test("command-waits", { setup: `const quick = window.__TAURI_INTERNALS__.invoke; window.__box = ""; window.__sent = []; window.__late = ""; let sid, ready = false, waiting = false; const draw = () => window.__demo.out(sid, "\\x1b[2J\\x1b[H π > ⬢ Fake > app ─0.0%─\\r\\n╰─ " + window.__box); window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "read_replies") return null; if (c === "spawn_session") { sid = JSON.stringify(a).match(/sess-[a-z0-9-]+/)[0]; setTimeout(() => { ready = true; draw(); }, 2500); return null; } if (a?.sessionId && a.sessionId === sid) { if (c === "write_session") { if (waiting && /[^\\x7f]/.test(a.data)) window.__late += a.data; for (const ch of a.data) window.__box = ch === "\\x7f" ? window.__box.slice(0, -1) : window.__box + ch; if (ready) draw(); return null; } if (c === "prompt_session") { if (window.__box) throw "reynr:prompt-draft"; window.__sent.push(a.text); return null; } } return quick(c, a, ...r); }; window.__waiting = () => (waiting = true);` }, async (t) => {
+    const { page, ok } = t;
+    await page.locator("aside").first().getByRole("button", { name: /New task/i }).first().click();
+    const dialog = page.locator(".reynr-overlay .reynr-dialog");
+    await dialog.getByRole("radio", { name: /omp/i }).click();
+    await dialog.locator(".reynr-btn-primary").last().click();
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    await until(() => box.isVisible());
+    await box.pressSequentially("/model", { delay: 20 });
+    await box.press("Enter");
+    await page.waitForTimeout(100);
+    await page.evaluate(() => window.__waiting());
+    ok("it is sent once omp is ready", await until(async () => (await page.evaluate(() => window.__sent.join())) === "/model", 9), await page.evaluate(() => [window.__sent, window.__box]));
+    ok("nothing was written into its box meanwhile", (await page.evaluate(() => window.__late)) === "", await page.evaluate(() => window.__late));
+  }),
+
+  // In a narrow pane a CLI cuts off its keys and names, so a command has the terminal behind the chat
+  // take its usual size until its list is closed.
+  test("list-has-room", { width: 900, setup: `const quick = window.__TAURI_INTERNALS__.invoke; window.__sizes = []; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "resize_session" && a.sessionId === "s3") window.__sizes.push([a.cols, a.rows]); if (c === "prompt_session") { setTimeout(() => window.__demo.out("s3", "\\x1b[2J\\x1b[H Select a model\\r\\n ❯ 1. One\\r\\n   2. Two\\r\\n\\r\\n Enter to confirm · Esc to cancel"), 200); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await page.getByRole("button", { name: EN.chat, exact: true }).filter({ visible: true }).first().click();
+    const size = () => page.evaluate(() => window.__sizes[window.__sizes.length - 1] ?? [0, 0]);
+    await page.waitForTimeout(700);
+    const [narrow] = await size();
+    ok("the terminal is narrow at first", narrow > 0 && narrow < 60, await size());
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    await box.fill("/model x");
+    await box.press("Enter");
+    ok("it has room while the list is open", await until(async () => { const [c, r] = await size(); return c >= 80 && r >= 28; }), await size());
+    await page.waitForTimeout(800);
+    await page.evaluate(() => window.__demo.out("s3", "\x1b[2J\x1b[H❯ hello\r\n\r\n⏺ Hi\r\n\r\n" + "─".repeat(40) + "\r\n❯ \r\n" + "─".repeat(40) + "\r\n  auto mode on"));
+    ok("and is as before once it is closed", await until(async () => (await size())[0] === narrow, 6), await size());
+  }),
+
+  // A shell that was left can't be used again, so it goes. An agent stays, with its conversation.
+  test("shell-exit", { setup: `for (const [i, c] of [[0, null], [1, "claude"]]) { const q = structuredClone(window.__demo.metas[2]); q.session_id = "q" + i; q.project_id = "__kitdeck_quick_chat__"; q.title = c ? "Claude Code" : "Shell"; q.command = c; q.status.status = "idle"; window.__demo.metas.push(q); }` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("q0").click();
+    await page.waitForTimeout(600);
+    const exit = (id) => page.evaluate((id) => window.__demo.emit("pty-exit", { session_id: id, code: 0 }), id);
+    await exit("q0");
+    ok("the shell is gone from the list", await until(async () => (await t.row("q0").count()) === 0));
+    await t.row("q1").click();
+    await page.waitForTimeout(600);
+    await exit("q1");
+    await page.waitForTimeout(500);
+    ok("an agent stays", (await t.row("q1").count()) === 1);
+  }),
+
   // A list that a command opens is no question before the start, though it looks like one.
   // A task that was moved or opened again has its conversation at once, but its CLI is still starting.
   test("reopened", { setup: `const quick = window.__TAURI_INTERNALS__.invoke; window.__tries = 0; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "spawn_session") { window.__sid = JSON.stringify(a).match(/sess-[a-z0-9-]+/)[0]; return null; } if (c === "prompt_session") { if (++window.__tries < 4) throw "reynr:prompt-shell"; window.__sent = a.text; return null; } return quick(c, a, ...r); };` }, async (t) => {

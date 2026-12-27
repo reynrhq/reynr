@@ -1,3 +1,4 @@
+import { useNeedsRoom } from "../lib/commandNotes";
 import { enterPressed } from "../lib/backToChat";
 import { useEffect, useRef, useState } from "react";
 import { LineIcon } from "./Icons";
@@ -60,7 +61,10 @@ export interface TerminalPaneProps {
   focusRequest?: number | null;
   onStatusChange?: (update: StatusUpdate) => void;
   onUrlDetected?: (url: string) => void;
-  onExit?: (code: number | null) => void;
+  /** The chat covers it. */
+  behindChat?: boolean;
+  /** `early`: it ended right after its start, so what it says matters. */
+  onExit?: (early: boolean) => void;
   /** Opens a file of the project that was pressed in the terminal. */
   onOpenFile?: OpenFile;
   /** Rows of the right-click menu below those of the terminal itself. */
@@ -68,6 +72,8 @@ export interface TerminalPaneProps {
 }
 
 // 밝은 테마에서는 배경 대비가 낮아 잘 안 보이므로 xterm 이 글자색을 대비 4.5:1 이상으로 보정한다.
+/** A program that ends sooner than this did not start properly. */
+const EARLY_MS = 2000;
 const MIN_CONTRAST = { dark: 3, light: 4.5 } as const;
 
 const DEFAULT_FONT_FAMILY =
@@ -104,9 +110,11 @@ export function TerminalPane({
   onStatusChange,
   onUrlDetected,
   onExit,
+  behindChat = false,
   onOpenFile,
   menu,
 }: TerminalPaneProps) {
+  const roomy = useNeedsRoom(sessionId) && behindChat;
   // Only what it is started with matters here. What runs later must not start it again.
   const command = useRef(runsNow).current;
   const colorNoticeRef = useRef<ReturnType<typeof attachColorNotice> | null>(null);
@@ -294,6 +302,7 @@ export function TerminalPane({
     });
 
     let disposed = false;
+    const openedAt = Date.now();
     let oscSupported = false;
     let heuristicState: "idle" | "working" | "blocked" = "idle";
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -448,7 +457,7 @@ export function TerminalPane({
           term.writeln(
             `\r\n\x1b[90m[${tr(langRef.current, "프로세스가 종료되었습니다", "Process exited")}${payload.code !== null ? ` (exit ${payload.code})` : ""}]\x1b[0m`
           );
-          onExitRef.current?.(payload.code);
+          onExitRef.current?.(!reattached && Date.now() - openedAt < EARLY_MS);
         }
       });
 
@@ -718,13 +727,18 @@ export function TerminalPane({
 
       {/* Keep padding on outer wrapper so FitAddon measures containerRef's exact inner height without clipping the bottom row */}
       <div
-        className="flex-1 min-h-0 min-w-0 pl-5 pr-3 pt-4 pb-2 flex flex-col"
+        className={`flex-1 min-h-0 min-w-0 pl-5 pr-3 pt-4 pb-2 flex flex-col ${roomy ? "overflow-hidden" : ""}`}
         onClick={() => termRef.current?.focus()}
         onMouseDownCapture={(e) => isMenuClick(e) && e.stopPropagation()}
         onContextMenuCapture={openTerminalMenu}
       >
         <div className="relative flex-1 min-h-0 min-w-0 flex flex-col">
-          <div ref={containerRef} className="flex-1 min-h-0 min-w-0 overflow-hidden" />
+          <div
+            ref={containerRef}
+            className="flex-1 min-h-0 min-w-0 overflow-hidden"
+            // At least about 80 letters and 30 lines, whatever the pane has. The chat covers it.
+            style={roomy ? { minWidth: fontSize * 47, minHeight: fontSize * 37 } : undefined}
+          />
           {koreanAt && (
             <p
               role="status"

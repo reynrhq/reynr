@@ -87,6 +87,22 @@ export function resultOf(lines: string[], before: string[], cli: ReplyCli, comma
   return rest.length >= LONGEST ? null : [first, ...rest].join(" ");
 }
 
+/** Tasks whose command may have a list or a page open that is shown in the chat. */
+const roomy = new Set<string>();
+/**
+ * Whether the terminal behind the chat needs its usual size at least. In a smaller one the CLIs cut off
+ * keys, so that a list is not known to be open, and names, so that one can't be told from another.
+ */
+export const useNeedsRoom = (sessionId: string): boolean => useSyncExternalStore(subscribe, () => roomy.has(sessionId));
+function giveRoom(sessionId: string, on: boolean) {
+  if (on === roomy.has(sessionId)) return;
+  if (on) roomy.add(sessionId);
+  else roomy.delete(sessionId);
+  listeners.forEach((notify) => notify());
+}
+
+/** A command that makes the agent work has said so by then. */
+const WORKS_MS = 600;
 const OPENS_MS = 3000;
 /** How long what was typed may take to be drawn. */
 const ECHO_MS = 300;
@@ -107,12 +123,14 @@ export async function watchCommand(
   // Counted in looks, for the page can stand still while the list is on its way.
   for (let looks = OPENS_MS / 150; !opened && looks > 0; looks--) {
     await wait(150);
-    if (cli !== "claude" && works()) return;
+    if (cli !== "claude" && works()) return giveRoom(sessionId, false);
     opened = isOpen();
+    if (opened || (!works() && looks * 150 <= OPENS_MS - WORKS_MS)) giveRoom(sessionId, true);
   }
   const note: CommandNote = { command, after, open: opened, result: null };
   if (opened) await untilClosed(sessionId, note);
   const result = cli !== "claude" && works() ? null : resultOf(screenLines(sessionId), before, cli, command);
+  giveRoom(sessionId, false);
   if (opened || result) put(sessionId, note, { ...note, open: false, result });
 }
 

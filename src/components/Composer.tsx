@@ -142,7 +142,8 @@ export function Composer({
     setPicked(0);
     if (query === null) setClosed(false);
   }, [query]);
-  const asks = query !== null && !closed && focusRequest !== null && status !== "blocked";
+  // While the message waits to be sent nothing else may go into the box of the CLI, or it would be in its way.
+  const asks = query !== null && !closed && !sending && focusRequest !== null && status !== "blocked";
   const { menu, why, loadMore, takeBack } = useSlashMenu(sessionId, cli, asks ? query : null, status === "working");
   const count = menu?.items.length ?? 0;
   useEffect(() => {

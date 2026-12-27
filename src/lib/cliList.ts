@@ -65,7 +65,14 @@ function startOf(lines: string[], footer: number, cli: ReplyCli): { start: numbe
     if (top >= 0) return lines.slice(top + 1, footer + 1).some((l) => /^─{20,}$/.test(l.trim())) ? null : { start: top + 1, title: "" };
     const rule = lastIndex(lines, footer, (l) => /^─{20,}$/.test(l.trim()));
     // The questions before the start have another line above them, as those for permission do.
-    if (rule >= 0 && START_QUESTION.test(lines[rule + 1]?.trim() ?? "")) return { start: rule + 1, title: "" };
+    // In a narrow terminal the question takes two lines.
+    let end = rule + 1;
+    while (end <= footer && lines[end].trim()) end++;
+    const asked = lines.slice(rule + 1, end).map((l) => l.trim());
+    for (let n = 1; rule >= 0 && n <= Math.min(3, asked.length); n++) {
+      const title = asked.slice(0, n).join(" ");
+      if (START_QUESTION.test(title)) return n === 1 ? { start: rule + 1, title: "" } : { start: rule + 1 + n, title };
+    }
     return /^\s+Settings\s{2,}/.test(lines[0] ?? "") ? { start: 0, title: "" } : null;
   }
   const frame = lastIndex(lines, footer, (l) => /^\s?╭─.*─╮$/.test(l.trim()));
@@ -152,8 +159,9 @@ export function readList(screen: string, cli: ReplyCli): CliList | null {
     rows = rows.filter((l) => !/^├/.test(l));
     const side = rows.some((l) => /^\s*❯/.test(l.slice(middle + 1))) ? 1 : 0;
     right = side === 1;
-    if (side) bar = rows.map((l) => /([█│])\s*│$/.exec(l.slice(middle + 1))?.[1] ?? " ").join("").trim();
-    rows = rows.map((l) => (side ? l.slice(middle + 1).replace(/\s*[█│]?\s*│$/, "") : l.slice(1, middle)).trimEnd());
+    // The icons of omp can move the edge by one, so that two lines stand there.
+    if (side) bar = rows.map((l) => /([█│])\s*│+$/.exec(l.slice(middle + 1))?.[1] ?? " ").join("").trim();
+    rows = rows.map((l) => (side ? l.slice(middle + 1).replace(/\s*[█│]?\s*│+$/, "") : l.slice(1, middle)).trimEnd());
   }
   const body = rows.map(bare).map((l) => (/^\s*─{10,}$/.test(l) ? LINE : RULE.test(l) ? "" : l));
   while (body.length && body[0] === LINE) body.shift();
@@ -223,7 +231,8 @@ export function readList(screen: string, cli: ReplyCli): CliList | null {
   }
   if ((!list.keys.enter && !list.keys.space) || marked.length !== 1) {
     // Only a page without any key but the one that closes it is there to be read.
-    list.kind = /\b(?:select|toggle|search|enter|edit|adjust|submit|confirm|navigate)\b|⏎/i.test(keys) ? "other" : "read";
+    // Of keys that are cut off not all are known.
+    list.kind = /\b(?:select|toggle|search|enter|edit|adjust|submit|confirm|navigate)\b|⏎|…$/i.test(keys) ? "other" : "read";
     list.keys = { enter: false, space: false, session: false, save: false, escSaves: false };
     if (goesOn || (marked.length === 0 && body.some((l) => /^\s*No sessions\b/.test(l)))) list.kind = "read";
     list.below = goesOn;
@@ -264,6 +273,11 @@ export function readList(screen: string, cli: ReplyCli): CliList | null {
     if (!isItem(line) || (pairs && i > first && body[i - 1] !== "")) {
       const item = list.items[list.items.length - 1];
       item.note = `${item.note} ${line.trim()}`.trim();
+      continue;
+    }
+    // An answer of those before the start that goes on in the next line, at the same place.
+    if (i > first && cli === "claude" && START_QUESTION.test(list.title) && /^\p{Ll}/u.test(line.slice(column))) {
+      list.items[list.items.length - 1].label += ` ${line.trim()}`;
       continue;
     }
     if (i === marked[0]) list.current = list.items.length;

@@ -2081,6 +2081,11 @@ export default function App() {
                   onStatusChange={(u) => handleStatusChange(s.id, u)}
                   onUrlDetected={(url) => handleUrlDetected(s.id, url)}
                   menu={() => paneMenu(s)}
+                  behindChat={answers}
+                  onExit={(early) => {
+                    // A shell that was left can't be used again. One that failed to start says why.
+                    if (!s.command && !early) closeSession(s.id);
+                  }}
                 />
                 {cli && starting.has(s.id) && (
                   <StartWatch
