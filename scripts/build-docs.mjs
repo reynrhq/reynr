@@ -172,7 +172,7 @@ const GROUPS = [
         h("move", "빠른 질문을 프로젝트로 옮기기", "Move a quick question to a project") +
         p("프로젝트 없이 물어보다가 바로 작업하고 싶어지면 작업 위의 <b>프로젝트로 옮기기</b>를 누르거나, 왼쪽 목록에서 우클릭해 고르세요. AI가 그 프로젝트 폴더에서 다시 열리고 대화는 이어집니다. 일하는 중이거나 확인을 기다릴 때는 옮길 수 없습니다.", "When a question without a project turns into work, press <b>Move to a project</b> above the task, or right-click it on the left. The agent opens again in that project's folder and the conversation goes on. It can't be moved while it is working or waiting for you.") +
         h("split", "두 작업 함께 보기", "See two at once") +
-        p("터미널 위 오른쪽 끝의 나누기 버튼을 누르거나 터미널을 우클릭하고 <b>오른쪽에 나누기</b>나 <b>아래에 나누기</b>를 고릅니다. 새 칸에서 열려 있는 작업을 고르거나 새 작업을 시작합니다. 가운데 선을 끌면 크기가 바뀌고, 두 번 누르면 반반이 됩니다.", "Press the split button at the right end above the terminal, or right-click the terminal and choose <b>Split right</b> or <b>Split down</b>. In the new pane, pick an open task or start a new one. Drag the line between them to resize, or double-click it for equal halves.") +
+        p("작업 위 오른쪽 끝의 나누기 버튼을 누르거나 터미널을 우클릭하고 <b>오른쪽에 나누기</b>나 <b>아래에 나누기</b>를 고릅니다. 새 칸에서 열려 있는 작업을 고르거나 새 작업을 시작합니다. 가운데 선을 끌면 크기가 바뀌고, 두 번 누르면 반반이 됩니다.", "Press the split button at the right end above a task, or right-click the terminal and choose <b>Split right</b> or <b>Split down</b>. In the new pane, pick an open task or start a new one. Drag the line between them to resize, or double-click it for equal halves.") +
         h("order", "순서 바꾸기", "Change the order") +
         p("왼쪽 목록의 프로젝트와 작업을 끌어서 옮깁니다. 우클릭해 <b>위로</b>나 <b>아래로</b>를 골라도 됩니다. 작업은 자기 프로젝트 안에서만 옮길 수 있습니다. 빠른 질문은 프로젝트 위로 끌어다 놓으면 그 프로젝트로 옮깁니다.", "Drag projects and tasks in the left list, or right-click one and choose <b>Move up</b> or <b>Move down</b>. A task stays within its project. Drop a quick question on a project to move it there.") +
         h("menus", "우클릭 메뉴", "Right-click menus") +
@@ -182,15 +182,15 @@ const GROUPS = [
           ["<b>오른쪽의 파일</b>: 경로를 터미널에 넣기, 경로 복사, 폴더에서 보기", "<b>A file on the right</b>: insert its path in the terminal, copy it, show it in its folder"]) +
         h("isolated", "독립 작업 공간", "Isolated workspaces") +
         p("두 AI가 같은 파일을 고치면 서로 덮어쓸 수 있습니다. 새 작업에서 <b>독립 작업 공간에서 시작</b>을 켜면 별도 브랜치와 폴더에서 일합니다. 마지막 커밋에서 시작하므로 커밋하지 않은 변경은 보이지 않습니다.", "Two agents editing the same file can overwrite each other. Turn on <b>Start in an isolated workspace</b> for a new task and it gets its own branch and folder. It starts from the last commit, so uncommitted changes are not there.") +
-        p("끝나면 터미널 위에서 <b>병합하기</b>로 합치거나 <b>정리</b>로 지웁니다. 병합하기 전과 지우기 전에 내용을 백업합니다.", "When it is done, press <b>Merge</b> above the terminal to bring it in, or <b>Discard</b> to delete it. Both back up first.") +
+        p("끝나면 작업 위에서 <b>병합하기</b>로 합치거나 <b>정리</b>로 지웁니다. 병합하기 전과 지우기 전에 내용을 백업합니다.", "When it is done, press <b>Merge</b> above the task to bring it in, or <b>Discard</b> to delete it. Both back up first.") +
         h("presets", "자주 쓰는 조합 저장", "Save a combination") +
         p("AI와 개발 서버처럼 늘 함께 여는 것은 새 작업 창의 <b>+ 내 조합 저장</b>으로 묶어 두세요.", "If you always open the same pair, such as an agent and a dev server, save it as a preset in the new task window.") },
     { slug: "hand-over", ko: "다른 AI에게 맡기기", en: "Hand work to another AI",
       dko: "한 AI가 한 일을 다른 AI에게 검토시킵니다.", den: "Have one agent review what another one did.",
       body: () =>
-        image("team", 728, 980, "맡긴 일과 답변이 모이는 협업 탭", "The Team tab, where handed-over work and answers gather", true) +
+        image("team", 720, 980, "맡긴 일과 답변이 모이는 협업 탭", "The Team tab, where handed-over work and answers gather", true) +
         h("send", "맡기기", "Hand over") +
-        steps(["터미널 위의 화살표 버튼 <b>다른 작업에 맡기기</b>를 누릅니다.", "Press the arrow button above the terminal, <b>Hand over to another task</b>."],
+        steps(["작업 위의 화살표 버튼 <b>다른 작업에 맡기기</b>를 누릅니다.", "Press the arrow button above the task, <b>Hand over to another task</b>."],
           ["받을 AI를 고르고 할 일을 적습니다. 마지막 답변도 함께 보낼 수 있습니다.", "Choose who gets it and write what to do. You can include the last answer."],
           ["끝나면 답변이 원래 작업으로 돌아옵니다.", "When it is done, the answer comes back to the original task."]) +
         p("바뀐 코드를 검토만 시키려면 <b>변경</b> 탭의 <b>교차 리뷰</b>가 더 빠릅니다.", "To have changes reviewed, <b>Second opinion</b> in the <b>Changes</b> tab is quicker.") +
@@ -219,7 +219,7 @@ const GROUPS = [
         code("brew update\nbrew upgrade --cask reynr") +
         p("앱을 껐다 켠 뒤 왼쪽 아래에 <b>업데이트가 아직 끝나지 않았습니다</b>가 보이면, 하던 작업이 끝났을 때 <b>작업 다시 열기</b>를 누르세요. 대화는 이어집니다. 터미널에 쓰다 만 글은 사라지고, 돌리던 서버는 다시 실행해야 합니다.", "Quit and reopen the app. If <b>The update is not finished</b> appears at the bottom left, press <b>Reopen tasks</b> when your tasks are done. The conversations continue. Unsent text is lost, and servers need to be started again.") +
         h("remote", "다른 기기에서 이어 하기", "Continue on another device") +
-        p("Claude Code와 Copilot 작업은 터미널 위의 <b>다른 기기에서 이어 하기</b>로 휴대폰에서도 볼 수 있습니다. 각 회사의 원격 기능을 켜는 것이라 대화가 Anthropic이나 GitHub 서버를 거칩니다. 컴퓨터는 켜져 있어야 합니다.", "Claude Code and Copilot tasks can be opened on your phone with <b>Continue on another device</b> above the terminal. It turns on each company's own remote feature, so the conversation goes through Anthropic or GitHub. Your computer has to stay on.") },
+        p("Claude Code와 Copilot 작업은 작업 위의 <b>다른 기기에서 이어 하기</b>로 휴대폰에서도 볼 수 있습니다. 각 회사의 원격 기능을 켜는 것이라 대화가 Anthropic이나 GitHub 서버를 거칩니다. 컴퓨터는 켜져 있어야 합니다.", "Claude Code and Copilot tasks can be opened on your phone with <b>Continue on another device</b> above the terminal. It turns on each company's own remote feature, so the conversation goes through Anthropic or GitHub. Your computer has to stay on.") },
     { slug: "shortcuts", ko: "단축키", en: "Shortcuts",
       dko: "외우지 않아도 되지만, 알면 빠릅니다.", den: "You never need them, but they are quicker.",
       body: () => p("<b>설정</b> → <b>단축키</b>에서 원하는 키로 바꿀 수 있습니다.", "Change most of them in <b>Settings</b> → <b>Keyboard shortcuts</b>.") + shortcutTables() +
