@@ -16,7 +16,7 @@ import { isPage, isShown, useCliList } from "../lib/useCliList";
 import { ScreenCard } from "./ScreenCard";
 import { forgetPlace, keepPlace, wayBack } from "../lib/chatPlace";
 import { sendNow } from "../lib/sendNow";
-import { resultText, useCommandNotes, watchCommand, type CommandNote } from "../lib/commandNotes";
+import { placed, resultText, useCommandNotes, watchCommand, type CommandNote } from "../lib/commandNotes";
 import { isEmpty } from "../lib/renew";
 import { noteTakenBack, withoutTakenBack } from "../lib/takenBack";
 import { answerOf, partsOf, wentOnWith } from "../lib/turns";
@@ -200,7 +200,8 @@ export default function ChatPane({
     [sessionId]
   );
   const pending = stillPending(sent, turns);
-  const notes = useCommandNotes(sessionId);
+  const noted = useCommandNotes(sessionId);
+  const notes = useMemo(() => placed(noted, turns), [noted, turns]);
   const openCommand = notes.find((n) => n.open)?.command ?? null;
   // A command that was dealt with is not waited for.
   useEffect(() => {

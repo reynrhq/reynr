@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from "react";
+import { readQuestion } from "./cliQuestion";
 import { tr } from "./i18n";
 import type { UiLanguage } from "./settings";
-import { writeSession } from "./tauri";
+import { commandAtEnter } from "./slashMenu";
+import { writeSession, type ReplyTurn } from "./tauri";
 import { listIsOpen, screenLines, terminalText, type ReplyCli } from "./terminalText";
 
 /** What became of a command that gets no answer, such as /model. Kept until the app is closed. */
@@ -9,6 +11,8 @@ export interface CommandNote {
   command: string;
   /** The last turn when it was sent (`ReplyTurn.at`). */
   after: string | null;
+  /** When it was written in the terminal, where the last turn is not known. `placed` finds `after`. */
+  typedAt?: number;
   /** Its list waits in the terminal for the user to choose. */
   open: boolean;
   /** What the CLI wrote about it, in its own words. Null when it wrote nothing that can be read. */
@@ -29,6 +33,16 @@ const put = (sessionId: string, note: CommandNote, next: CommandNote | null) => 
 };
 export const useCommandNotes = (sessionId: string): CommandNote[] =>
   useSyncExternalStore(subscribe, () => notes.get(sessionId) ?? NONE);
+
+/** The notes with the turn they belong below, also those of commands written in the terminal. */
+export function placed(all: CommandNote[], turns: Pick<ReplyTurn, "at">[]): CommandNote[] {
+  if (all.every((n) => n.typedAt === undefined)) return all;
+  return all.map((n) => {
+    const { typedAt } = n;
+    if (typedAt === undefined) return n;
+    return { ...n, after: turns.filter((t) => t.at && Date.parse(t.at) <= typedAt).pop()?.at ?? null };
+  });
+}
 
 const LONGEST = 3;
 /** Where the line of a result begins. omp draws its own frame and what was said with other indents. */
@@ -74,6 +88,8 @@ export function resultOf(lines: string[], before: string[], cli: ReplyCli, comma
 }
 
 const OPENS_MS = 3000;
+/** How long what was typed may take to be drawn. */
+const ECHO_MS = 300;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Follows a command in the terminal, also while the chat is not shown. `before` is the screen before it. */
@@ -94,13 +110,45 @@ export async function watchCommand(
     opened = isOpen();
   }
   const note: CommandNote = { command, after, open: opened, result: null };
-  if (opened) {
-    put(sessionId, note, note);
-    // One list can follow another, such as how much to think after the model.
-    for (let closed = 0; closed < 3; closed = isOpen() ? 0 : closed + 1) await wait(300);
-  }
+  if (opened) await untilClosed(sessionId, note);
   const result = cli !== "claude" && works() ? null : resultOf(screenLines(sessionId), before, cli, command);
   if (opened || result) put(sessionId, note, { ...note, open: false, result });
+}
+
+/** Shows that the list of `note` is open, until it has been closed. */
+async function untilClosed(sessionId: string, note: CommandNote) {
+  put(sessionId, note, note);
+  // One list can follow another, such as how much to think after the model.
+  for (let closed = 0; closed < 3; closed = listIsOpen(terminalText(sessionId)) ? 0 : closed + 1) await wait(300);
+}
+
+const typing = new Map<string, object>();
+
+/**
+ * Enter was pressed in the terminal of an agent. A command that opens a list or a page there is noted
+ * as one from the chat is. Anything else that is written in the terminal is not.
+ */
+export async function watchTyped(sessionId: string, cli: ReplyCli, works: () => boolean) {
+  const turn = {};
+  typing.set(sessionId, turn);
+  const typedAt = Date.now();
+  const before = screenLines(sessionId);
+  let command = commandAtEnter(before, cli);
+  let opened = false;
+  // The last letters may not be on the screen yet.
+  for (const end = typedAt + OPENS_MS; !opened && Date.now() < end; ) {
+    await wait(30);
+    if (typing.get(sessionId) !== turn) return;
+    const screen = terminalText(sessionId);
+    opened = listIsOpen(screen) && readQuestion(screen, cli) === null;
+    if (!opened && Date.now() < typedAt + ECHO_MS) command = commandAtEnter(screenLines(sessionId), cli) ?? command;
+  }
+  // An open one is followed already, such as one from the chat.
+  if (!opened || !command || (notes.get(sessionId) ?? NONE).some((n) => n.open)) return;
+  const note: CommandNote = { command, after: null, typedAt, open: true, result: null };
+  await untilClosed(sessionId, note);
+  const result = cli !== "claude" && works() ? null : resultOf(screenLines(sessionId), before, cli, command);
+  put(sessionId, note, { ...note, open: false, result });
 }
 
 /** Leaves the list without choosing, as the CLI itself says at its end. */

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { resultOf, resultText } from "../commandNotes";
+import { placed, resultOf, resultText } from "../commandNotes";
+import { commandAtEnter } from "../slashMenu";
 
 describe("the result of a command", () => {
   const claude = (lines: string[]) => resultOf(lines, [], "claude", "/model");
@@ -59,5 +60,33 @@ describe("its words", () => {
     expect(ko("Something new")).toBe("Something new");
     expect(ko("Set model to X", "/other")).toBe("Set model to X");
     expect(resultText("en", { command: "/model", result: "Set model to X" })).toBe("Set model to X");
+  });
+});
+
+describe("a command written in the terminal", () => {
+  const rule = "─".repeat(40);
+  const claude = (text: string, ...menu: string[]) => [...menu, rule, `❯ ${text}`, rule, "  ⏸ manual mode on"];
+  it("is the one marked in the list, also when only its beginning was written", () => {
+    const menu = ["    /model          Switch model", "  ❯ /memory         Edit memory", "    /mobile         Show a code"];
+    expect(commandAtEnter(claude("/m", ...menu), "claude")).toBe("/memory");
+    expect(commandAtEnter(["› /model  choose the model", "", "› /mo", "  m default · ~/app"], "codex")).toBe("/model");
+    expect(commandAtEnter(["┃ ❯ /model", "┃   /model plan  Set it", "╻▄▄▄▄", "┃ /mo", "╹▀▀▀▀"], "copilot")).toBe("/model");
+    expect(commandAtEnter([" π > ⬢ Fake > ~/app ──", "╰─ /mo", "❯ ⬢  model         Model: a", "  ⬢  modelpreset   Presets"], "omp")).toBe("/model");
+  });
+  it("is what is written when nothing is listed, or with arguments", () => {
+    expect(commandAtEnter(claude("/model"), "claude")).toBe("/model");
+    expect(commandAtEnter(claude("/model opus"), "claude")).toBe("/model opus");
+    expect(commandAtEnter(["┃ ❯ /model", "╻▄▄▄▄", "┃ /model [plan|auto|<model-id>]", "╹▀▀▀▀"], "copilot")).toBe("/model");
+  });
+  it("is nothing for text, a path, or a list without a mark", () => {
+    expect(commandAtEnter(claude("hello"), "claude")).toBeNull();
+    expect(commandAtEnter(claude("/Users/me/a.txt"), "claude")).toBeNull();
+    expect(commandAtEnter(claude("/m", "    /model          Switch model"), "claude")).toBeNull();
+  });
+  it("comes below the last turn before it", () => {
+    const note = { command: "/model", after: null, typedAt: Date.parse("2026-01-01T00:00:05Z"), open: false, result: null };
+    const turns = ["2026-01-01T00:00:01Z", "2026-01-01T00:00:09Z"].map((at) => ({ at }));
+    expect(placed([note], turns)[0].after).toBe(turns[0].at);
+    expect(placed([note], turns.slice(1))[0].after).toBeNull();
   });
 });

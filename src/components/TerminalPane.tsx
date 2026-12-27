@@ -1,3 +1,4 @@
+import { enterPressed } from "../lib/backToChat";
 import { useEffect, useRef, useState } from "react";
 import { LineIcon } from "./Icons";
 import { Terminal } from "@xterm/xterm";
@@ -326,7 +327,10 @@ export function TerminalPane({
     let replaying = false;
     const dataDisposable = term.onData((data) => {
       if (replaying) return;
-      if (data === "\r") markEntered(sessionId);
+      if (data === "\r") {
+        markEntered(sessionId);
+        enterPressed(sessionId);
+      }
       // When user answers a heuristic blocked prompt, clear blocked state back to working.
       if (!oscSupported && heuristicState === "blocked" && (data.includes("\r") || data.length > 0)) {
         heuristicState = "working";
