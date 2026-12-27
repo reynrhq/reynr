@@ -17,6 +17,8 @@ export interface CommandNote {
   open: boolean;
   /** What the CLI wrote about it, in its own words. Null when it wrote nothing that can be read. */
   result: string | null;
+  /** Not a command: subagents that were stopped after the answer. Null when the CLI does not say how many. */
+  helpers?: number | null;
 }
 
 const NONE: CommandNote[] = [];
@@ -42,6 +44,16 @@ export function placed(all: CommandNote[], turns: Pick<ReplyTurn, "at">[]): Comm
     if (typedAt === undefined) return n;
     return { ...n, after: turns.filter((t) => t.at && Date.parse(t.at) <= typedAt).pop()?.at ?? null };
   });
+}
+
+/** Leaves a line that subagents were stopped, for the answer above it may still promise their results. */
+export function noteStoppedHelpers(sessionId: string, helpers: number | null): void {
+  const note: CommandNote = { command: "", after: null, typedAt: Date.now(), open: false, result: null, helpers };
+  put(sessionId, note, note);
+}
+export function stoppedText(lang: UiLanguage, helpers: number | null): string {
+  if (helpers === null) return tr(lang, "보조 에이전트를 중단했습니다", "You stopped the subagents");
+  return tr(lang, `보조 에이전트 ${helpers}개를 중단했습니다`, `You stopped ${helpers} subagent${helpers === 1 ? "" : "s"}`);
 }
 
 const LONGEST = 3;

@@ -16,7 +16,7 @@ import { isPage, isShown, useCliList } from "../lib/useCliList";
 import { ScreenCard } from "./ScreenCard";
 import { forgetPlace, keepPlace, wayBack } from "../lib/chatPlace";
 import { sendNow } from "../lib/sendNow";
-import { placed, resultText, useCommandNotes, watchCommand, type CommandNote } from "../lib/commandNotes";
+import { placed, resultText, stoppedText, useCommandNotes, watchCommand, type CommandNote } from "../lib/commandNotes";
 import { isEmpty } from "../lib/renew";
 import { noteTakenBack, withoutTakenBack } from "../lib/takenBack";
 import { answerOf, partsOf, wentOnWith } from "../lib/turns";
@@ -775,7 +775,9 @@ function useReadingPlace(
 
 /** Commands without an answer and what became of them, drawn like the rest of the conversation. */
 function CommandNotes({ lang, notes }: { lang: UiLanguage; notes: CommandNote[] }) {
-  return notes.map((n, i) => (
+  return notes.map((n, i) => n.helpers !== undefined ? (
+    <p key={i} data-stopped className="pt-3 text-xs text-zinc-500">{stoppedText(lang, n.helpers)}</p>
+  ) : (
     <div key={i} data-command className="pt-9">
       <Asked lang={lang} text={n.command} />
       <p className="text-[13px] leading-relaxed text-zinc-400 break-words">{resultText(lang, n)}</p>

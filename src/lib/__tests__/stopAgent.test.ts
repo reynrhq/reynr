@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { claudeBox, handedBack, ompBox, ompHelpers, ompHandedBack, onlyCommandRuns, waitsForHelpers } from "../stopAgent";
+import { claudeBox, handedBack, helpersLeft, ompBox, ompHelpers, ompHandedBack, onlyCommandRuns, waitsForHelpers } from "../stopAgent";
 
 const rule = "─".repeat(60);
 
@@ -59,5 +59,21 @@ it("reads which subagents of omp work", () => {
     "╰─",
   ].join("\n");
   expect(ompHelpers(tree)).toEqual(["Helper1", "Helper2"]);
+  expect(helpersLeft(tree, "omp")).toBe(2);
   expect(ompHelpers("Subagents are useful\n  ├─ a b c")).toEqual([]);
+});
+
+it("counts the subagents that go on after the answer", () => {
+  const claude = (last: string) => `❯ go\n⏺ Started\n${last}\n${rule}\n❯\n${rule}\n  ⏸ manual mode on`;
+  expect(helpersLeft(claude("✻ Waiting for 2 background agents to finish"), "claude")).toBe(2);
+  expect(helpersLeft(claude("✻ Waiting for 1 background agent to finish"), "claude")).toBe(1);
+  expect(helpersLeft(claude("✻ Churned for 1s"), "claude")).toBe(0);
+  // The line of before stays further up.
+  const before = "✻ Waiting for 2 background agents to finish\n\n";
+  expect(helpersLeft(claude(`${before}⏺ Task "a" was stopped by the user\n⏺ Stopped\n✻ Churned for 6s`), "claude")).toBe(0);
+  expect(waitsForHelpers(claude(`${before}❯ next\n✳ Thinking… (3s)`))).toBe(false);
+  expect(waitsForHelpers(claude(`${before}✻ Churned for 6s`))).toBe(false);
+  const copilot = (last: string) => `❯ go\n ANSWER\n ~/work\n┃\n ${last}\n`;
+  expect(helpersLeft(copilot("● Waiting for background agents · 378 B ctrl+c stop agents"), "copilot")).toBeNull();
+  expect(helpersLeft(copilot("◎ Working ctrl+c interrupt"), "copilot")).toBe(0);
 });

@@ -374,6 +374,12 @@ await Promise.all([
     t.ok("asks Claude Code to stop its agents", await until(async () => (await keys()) === 1), await t.calls("write_session"));
     await t.page.evaluate(() => window.__demo.out("s3", "ctrl+x ctrl+k again to stop background agents\r\n"));
     t.ok("and says so again when asked", await until(async () => (await keys()) === 2), await t.calls("write_session"));
+    const said = t.page.locator("[data-stopped]").filter({ visible: true });
+    await t.page.waitForTimeout(700);
+    t.ok("says nothing while they still work", (await said.count()) === 0);
+    await t.page.evaluate((line) => window.__demo.out("s3", `\x1b[2J\x1b[3J\x1b[H❯ go\r\n⏺ Started\r\n✻ Churned for 9s\r\n${line}\r\n❯ \r\n${line}\r\n  ⏸ manual mode on\r\n`), "─".repeat(40));
+    t.ok("says that they were stopped", await until(async () => (await said.allInnerTexts()).join() === "You stopped 2 subagents"), await said.allInnerTexts());
+    await t.look?.("stop-helpers");
   }),
   test("stop-both", { setup: `window.__demo.metas[2].status.status = "working"; window.__demo.screens.s3 = "❯ go\\r\\n⏺ 2 background agents launched\\r\\n✳ Thinking… (3s)\\r\\n${"─".repeat(40)}\\r\\n❯ \\r\\n${"─".repeat(40)}\\r\\n  ⏸ manual mode on\\r\\n";` }, async (t) => {
     await t.row("s3").click();
