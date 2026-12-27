@@ -164,7 +164,7 @@ export function suggestedMessage(sessionId: string): string | null {
 }
 
 /** The start of the line to write in. */
-const PROMPT: Record<CliId, RegExp> = { claude: /^❯(?=\s|$)/, codex: /^›(?=\s|$)/, copilot: /^┃(?=\s|$)/, omp: /^╰─(?=\s|$)/ };
+const PROMPT: Record<CliId, RegExp> = { claude: /^❯(?=\s|$)/, codex: /^›(?=\s|$)/, copilot: /^[┃❯](?=\s|$)/, omp: /^╰─(?=\s|$)/ };
 
 /** Lines on the screen of the terminal, not those scrolled away. */
 export function screenLines(sessionId: string): string[] {
@@ -180,7 +180,8 @@ export function boxText(lines: string[], cli: CliId): { row: number; text: strin
     if (!PROMPT[cli].test(lines[row])) continue;
     // The conversation has lines that start like this too.
     if (cli === "claude" && !/^\s*(?:[─╌]{3}|[─╌]+$)/.test(lines[row - 1] ?? "")) continue;
-    if (cli === "copilot" && !/^\s*╻/.test(lines[row - 1] ?? "")) continue;
+    // On Windows it draws lines above and below instead of a bar at the side.
+    if (cli === "copilot" && !(lines[row].startsWith("❯") ? /^─{10,}/ : /^\s*╻/).test(lines[row - 1] ?? "")) continue;
     return { row, text: lines[row].replace(PROMPT[cli], "").trim() };
   }
   return null;

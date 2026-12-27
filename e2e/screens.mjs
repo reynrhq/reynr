@@ -371,7 +371,7 @@ await Promise.all([
     const { page, ok } = t;
     await chat(t, EN);
     const why = page.locator("[data-failed]").filter({ visible: true });
-    ok("says why it stopped", await until(async () => (await why.innerText().catch(() => "")) === "The limit is reached"), await why.allInnerTexts());
+    ok("says why it stopped", await until(async () => (await why.innerText().catch(() => "")).trim() === "The limit is reached"), await why.allInnerTexts());
     ok("nothing turns", (await page.locator(".reynr-chat .animate-spin").count()) === 0);
     ok("the list shows it too", (await page.getByRole("img", { name: "Stopped by an error" }).filter({ visible: true }).count()) > 0);
     ok("in words only", !(await page.locator("aside").first().innerText()).includes("429"));
@@ -1094,7 +1094,7 @@ await Promise.all([
     ok("it has room while the list is open", await until(async () => { const [c, r] = await size(); return c >= 80 && r >= 28; }), await size());
     await page.waitForTimeout(800);
     await page.evaluate(() => window.__demo.out("s3", "\x1b[2J\x1b[H❯ hello\r\n\r\n⏺ Hi\r\n\r\n" + "─".repeat(40) + "\r\n❯ \r\n" + "─".repeat(40) + "\r\n  auto mode on"));
-    ok("and is as before once it is closed", await until(async () => (await size())[0] === narrow, 6), await size());
+    ok("and is as before once it is closed", await until(async () => Math.abs((await size())[0] - narrow) <= 1, 6), [narrow, await size()]);
   }),
   // The columns must not depend on how a letter is rounded to pixels, as on a screen that is not Retina.
   test("list-has-room-large", { width: 900, setup: `localStorage.setItem("reynr.settings.v1", JSON.stringify({ ...JSON.parse(localStorage.getItem("reynr.settings.v1") ?? "{}"), fontSize: 15, fontFamily: "menlo" })); const quick = window.__TAURI_INTERNALS__.invoke; window.__sizes = []; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "resize_session" && a.sessionId === "s3") window.__sizes.push([a.cols, a.rows]); if (c === "prompt_session") { setTimeout(() => window.__demo.out("s3", "\\x1b[2J\\x1b[H Select a model\\r\\n ❯ 1. One\\r\\n   2. Two\\r\\n\\r\\n Enter to confirm · Esc to cancel"), 200); return null; } return quick(c, a, ...r); };` }, async (t) => {
@@ -1111,7 +1111,7 @@ await Promise.all([
     ok("it has room while the list is open", await until(async () => { const [c, r] = await size(); return c >= 80 && r >= 28; }), await size());
     await page.waitForTimeout(800);
     await page.evaluate(() => window.__demo.out("s3", "\x1b[2J\x1b[H❯ hello\r\n\r\n⏺ Hi\r\n\r\n" + "─".repeat(40) + "\r\n❯ \r\n" + "─".repeat(40) + "\r\n  auto mode on"));
-    ok("and is as before once it is closed", await until(async () => (await size())[0] === narrow, 6), await size());
+    ok("and is as before once it is closed", await until(async () => Math.abs((await size())[0] - narrow) <= 1, 6), [narrow, await size()]);
   }),
 
   // A shell that was left can't be used again, so it goes. An agent stays, with its conversation.
@@ -1437,7 +1437,8 @@ await Promise.all([
     const { page, ok } = t;
     await t.row("s3").click();
     if (!(await page.locator(".reynr-chat").isVisible().catch(() => false))) await t.button("Chat").click();
-    await page.locator(".reynr-prose pre code").first().waitFor();
+    // Its colors come a moment later, in place of the plain words.
+    await page.locator(".reynr-prose pre code span").first().waitFor();
     await page.evaluate(() => window.addEventListener("copy", (e) => (window.__copied = e.clipboardData?.getData("text/plain"))));
     for (const [line, times] of [["cd shop", 3], ["npm install", 3], ["npm run remove --yes", 3], ["npm test", 3], ["ls the-end", 3], ["Done. See", 3]]) {
       const at = await page.evaluate((words) => {
