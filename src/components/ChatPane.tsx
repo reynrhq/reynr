@@ -307,7 +307,8 @@ export default function ChatPane({
       requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(look, 300)));
     };
     const key = (e: KeyboardEvent) => {
-      const writes = (e.target as Element | null)?.closest?.("textarea, input");
+      // Nor do the keys of a card with choices, or the page would be left where the card made it stop.
+      const writes = (e.target as Element | null)?.closest?.("textarea, input, [data-choices], [data-screen-card]");
       if (!writes && SCROLL_KEYS.has(e.key) && inputAt.current !== Infinity) acts();
     };
     const down = (e: Event) => {
@@ -606,7 +607,7 @@ export default function ChatPane({
         <ScreenCard lang={lang} sessionId={sessionId} cli={cli} command={openCommand} onShowTerminal={onShowTerminal} onDone={() => setListDone((n) => n + 1)} />
       )}
       {status === "blocked" && !isShown(list) && !isPage(list, openCommand) && (
-        <QuestionCard lang={lang} sessionId={sessionId} cli={cli} message={statusMessage} onShowTerminal={onShowTerminal} />
+        <QuestionCard lang={lang} sessionId={sessionId} cli={cli} message={statusMessage} onShowTerminal={onShowTerminal} onDone={() => setListDone((n) => n + 1)} />
       )}
       <Composer
         lang={lang}

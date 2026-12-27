@@ -1,10 +1,11 @@
 import { waitsFor } from "../lib/sessions";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LineIcon } from "./Icons";
-import { answerInWords, chooseOption, readQuestion, sameQuestion, submitChosen, type CliQuestion } from "../lib/cliQuestion";
+import { answerField, answerInWords, chooseOption, readQuestion, sameQuestion, stepField, submitChosen, type CliQuestion } from "../lib/cliQuestion";
 import { tr } from "../lib/i18n";
 import type { UiLanguage } from "../lib/settings";
 import { writeSession } from "../lib/tauri";
+import { useChoiceKeys } from "../lib/useChoiceKeys";
 import { arrowKey, terminalText, type ReplyCli } from "../lib/terminalText";
 
 const LOOK_MS = 300;
@@ -22,12 +23,15 @@ export function QuestionCard({
   cli,
   message,
   onShowTerminal,
+  onDone,
 }: {
   lang: UiLanguage;
   sessionId: string;
   cli: ReplyCli;
   message: string | null | undefined;
   onShowTerminal: () => void;
+  /** The keyboard goes back to the message box. */
+  onDone: () => void;
 }) {
   const read = useCallback(() => readQuestion(terminalText(sessionId), cli), [sessionId, cli]);
   const [question, setQuestion] = useState<CliQuestion | null>(null);
@@ -49,18 +53,25 @@ export function QuestionCard({
   }, [read]);
   /** The user's own words, while they write them. */
   const [words, setWords] = useState<string | null>(null);
-  const asked = question && `${question.ask}\n${question.options[0]}`;
+  const field = question?.choice?.field;
+  const asked = question && `${question.ask}\n${field ? question.subject : question.options[0]}`;
   useEffect(() => setFailed(false), [question]);
   useEffect(() => setWords(null), [asked]);
 
-  const answer = async (index: number | "chosen", own?: string) => {
+  const answer = async (index: number | "chosen" | "before" | "after", own?: string) => {
     if (!question || sending || Date.now() - shownAt.current < SETTLE_MS) return;
     setSending(true);
     setFailed(false);
-    const press = (key: "up" | "down" | "enter" | "space") =>
-      writeSession(sessionId, key === "enter" ? "\r" : key === "space" ? " " : arrowKey(sessionId, key));
+    // A field may have its cursor before or after what it holds.
+    const press = (key: "up" | "down" | "left" | "right" | "enter" | "space" | "erase") =>
+      writeSession(sessionId, key === "enter" ? "\r" : key === "space" ? " " : key === "erase" ? "\x7f\x1b[3~" : arrowKey(sessionId, key));
     const type = (text: string) => writeSession(sessionId, text);
-    const sent = await (own !== undefined
+    const steps = index === "before" || index === "after";
+    const sent = await (steps
+      ? stepField(question, index === "after" ? 1 : -1, { read, press })
+      : field
+      ? answerField(question, own ?? field.value, { read, press, type })
+      : own !== undefined
       ? answerInWords(question, own, { read, press, type })
       : index === "chosen"
         ? submitChosen(question, { read, press })
@@ -70,12 +81,28 @@ export function QuestionCard({
     else {
       if (own !== undefined) setWords(null);
       // The screen changes a moment after the key. Choices of several go on at once.
-      const more = own !== undefined ? !question.choice?.wordsEnd : index !== "chosen" && typeof question.choice?.checked?.[index] === "boolean";
+      const more = steps || (own !== undefined ? !question.choice?.wordsEnd : typeof index === "number" && typeof question.choice?.checked?.[index] === "boolean");
       await new Promise((r) => setTimeout(r, more ? 150 : 1000));
     }
     setSending(false);
   };
-  const choose = (index: number) => answer(index);
+  const cardRef = useRef<HTMLElement | null>(null);
+  const isOwn = (i: number) => question?.choice?.other === i && question.options[i] === "";
+  const choose = (i: number) => (!field && isOwn(i) ? setWords("") : void answer(i));
+  const shownOptions = question?.options.map((_, i) => i).filter((i) => !(question.choice?.checked && (question.choice.checked[i] ?? null) === null)) ?? [];
+  const several = Boolean(question?.choice?.checked);
+  const keyboard = useChoiceKeys({
+    card: cardRef,
+    items: field && !field.list ? [] : shownOptions.map((i) => ({ id: i, number: field ? null : i + 1 })),
+    from: 0,
+    same: asked ?? "",
+    asks: true,
+    onEnter: (i) => (i >= 0 ? choose(i) : undefined),
+    onSide: field?.list ? (by) => void answer(by > 0 ? "after" : "before") : undefined,
+    // Several can be chosen; the button below them answers.
+    onPast: (by) => by > 0 && several && cardRef.current?.querySelector<HTMLElement>("[data-submit]")?.focus(),
+    onLeave: onDone,
+  });
 
   if (!question) {
     return (
@@ -95,13 +122,15 @@ export function QuestionCard({
   return (
     <div className="min-h-0 shrink px-7 pt-2 flex flex-col">
       <section
+        ref={cardRef}
+        {...keyboard.props}
         role="alert"
         aria-label={tr(lang, "에이전트의 확인 질문", "Question from the agent")}
-        className="w-full max-w-[720px] mx-auto p-1.5 rounded-2xl bg-zinc-800 overflow-y-auto"
+        className="outline-none focus-visible:ring-1 focus-visible:ring-blue-500 w-full max-w-[720px] mx-auto p-1.5 rounded-2xl bg-zinc-800 overflow-y-auto"
       >
         <header className="pl-2.5 pr-1 pt-1 pb-2 flex items-center gap-2.5 text-[13px]">
           <LineIcon name="warning" className="w-3.5 h-3.5 text-amber-300" />
-          <span className="flex-1 min-w-0 break-words font-medium text-zinc-100">{question.choice?.review ? tr(lang, "이대로 답할까요?", "Send these answers?") : question.ask}</span>
+          <span className="flex-1 min-w-0 break-words font-medium text-zinc-100">{question.choice?.review ? tr(lang, "이대로 답할까요?", "Send these answers?") : question.ask || tr(lang, "해당하면 고르세요", "Check it if it applies")}</span>
           <button type="button" onClick={onShowTerminal} className="reynr-btn reynr-btn-small shrink-0 text-zinc-400!">
             {tr(lang, "터미널에서 보기", "Open the terminal")}
           </button>
@@ -114,7 +143,40 @@ export function QuestionCard({
             {question.subject}
           </pre>
         )}
-        <ul>
+        {field && (
+          <div className="px-1 pb-1 flex items-center gap-2">
+            {field.list ? (
+              <span className={`flex-1 min-w-0 h-9 px-1 rounded-[10px] flex items-center gap-2 text-[13px] text-zinc-100 ${keyboard.marked === null ? "bg-zinc-950" : "bg-zinc-700"}`}>
+                <button type="button" disabled={sending} aria-label={tr(lang, "이전", "Previous")} onMouseDown={(e) => e.preventDefault()} onClick={() => void answer("before")} className="reynr-btn reynr-btn-small">‹</button>
+                <span className="flex-1 min-w-0 truncate text-center">{field.value}</span>
+                <span className="shrink-0 text-xs tabular-nums text-zinc-400">{field.list}</span>
+                <button type="button" disabled={sending} aria-label={tr(lang, "다음", "Next")} onMouseDown={(e) => e.preventDefault()} onClick={() => void answer("after")} className="reynr-btn reynr-btn-small">›</button>
+              </span>
+            ) : (
+              <input
+                data-answer
+                value={words ?? field.value}
+                disabled={sending}
+                onChange={(e) => setWords(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key === "Enter" && !e.repeat && (words ?? field.value).trim()) void answer(0, words ?? field.value);
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    onDone();
+                  }
+                }}
+                aria-label={question.ask}
+                placeholder={field.hint || tr(lang, "답을 쓰세요", "Write your answer")}
+                className="flex-1 min-w-0 h-9 px-2.5 rounded-[10px] bg-zinc-950 text-[13px] text-zinc-100 outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
+              />
+            )}
+            <button type="button" disabled={sending} onClick={() => void answer(0, words ?? field.value)} className="reynr-btn-primary reynr-btn-small shrink-0">
+              {field.list || (words ?? field.value).trim() ? tr(lang, "답하기", "Answer") : tr(lang, "비워 두고 답하기", "Leave it empty")}
+            </button>
+          </div>
+        )}
+        <ul hidden={Boolean(field)}>
           {question.options.map((option, i) => {
             const { choice } = question;
             const checked = choice?.checked?.[i] ?? null;
@@ -134,6 +196,7 @@ export function QuestionCard({
                       if (e.key === "Escape") {
                         e.stopPropagation();
                         setWords(null);
+                        cardRef.current?.focus();
                       }
                     }}
                     aria-label={tr(lang, "직접 쓴 답", "Your own answer")}
@@ -154,8 +217,10 @@ export function QuestionCard({
                   type="button"
                   disabled={sending || (written && Boolean(choice?.checked))}
                   aria-pressed={checked ?? undefined}
-                  onClick={() => (own && !written ? setWords("") : void choose(i))}
-                  className="w-full min-h-9 px-2.5 py-1.5 rounded-[10px] flex items-start gap-2.5 text-left text-[13px] leading-6 text-zinc-200 hover:bg-zinc-700 hover:text-zinc-50 transition"
+                  data-choice={i}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => choose(i)}
+                  className={`w-full min-h-9 px-2.5 py-1.5 rounded-[10px] flex items-start gap-2.5 text-left text-[13px] leading-6 text-zinc-200 hover:bg-zinc-700 hover:text-zinc-50 transition ${keyboard.marked === i ? "bg-zinc-700 text-zinc-50" : ""}`}
                 >
                   <span className={`shrink-0 w-6 h-6 rounded-md text-center text-xs leading-6 tabular-nums flex items-center justify-center ${checked ? "bg-blue-500 text-zinc-950" : "bg-zinc-900 text-zinc-400"}`}>
                     {checked ? <LineIcon name="check" className="w-3.5 h-3.5" /> : i + 1}
@@ -173,7 +238,13 @@ export function QuestionCard({
           <div className="px-1 pt-1.5 pb-0.5 flex justify-end">
             <button
               type="button"
-              disabled={sending || !question.choice.checked.some(Boolean)}
+              disabled={sending || !(question.choice.optional || question.choice.checked.some(Boolean))}
+              data-submit
+              onKeyDown={(e) => {
+                if (e.key !== "ArrowUp") return;
+                e.preventDefault();
+                cardRef.current?.focus();
+              }}
               onClick={() => void answer("chosen")}
               className="reynr-btn-primary reynr-btn-small"
             >
@@ -181,6 +252,13 @@ export function QuestionCard({
             </button>
           </div>
         )}
+        <p className="px-2.5 pt-1.5 pb-1 text-xs text-zinc-400">{field?.list
+            ? tr(lang, "← → 로 고르고 답하기를 누릅니다", "← → to choose, then Answer")
+            : field
+              ? tr(lang, "쓰고 Enter를 누릅니다", "Write, then press Enter")
+              : several
+                ? tr(lang, "↑ ↓ 로 옮기고 Enter로 고릅니다", "↑ ↓ to move, Enter to check")
+                : tr(lang, "↑ ↓ 로 고르고 Enter를 누릅니다", "↑ ↓ to choose, then Enter")}</p>
         {failed && (
           <p role="alert" className="px-2.5 pt-1 pb-1.5 text-xs text-rose-300">
             {tr(lang, "답을 전달하지 못했습니다. 터미널에서 답해 주세요.", "Your answer was not delivered. Reply in the terminal.")}

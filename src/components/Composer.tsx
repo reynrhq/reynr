@@ -1,3 +1,4 @@
+import { focusChoices } from "../lib/useChoiceKeys";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { LineIcon } from "./Icons";
 import { takePaths, writeInMessage } from "../lib/drop";
@@ -413,6 +414,8 @@ export function Composer({
                   return;
                 }
               }
+              // Nothing is written yet: the arrows go to the choices above the box.
+              if ((e.key === "ArrowUp" || e.key === "ArrowDown") && e.currentTarget.value === "" && !composing && focusChoices(e.currentTarget)) return e.preventDefault();
               if (e.key !== "Enter" || e.shiftKey || composing) return;
               e.preventDefault();
               // Not every web view breaks the line by itself. This way it can also be undone.

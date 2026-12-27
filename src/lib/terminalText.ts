@@ -256,9 +256,9 @@ export function listIsOpen(screen: string): boolean {
 }
 
 /** What an arrow key sends in the mode the program chose. */
-export function arrowKey(sessionId: string, key: "up" | "down"): string {
+export function arrowKey(sessionId: string, key: "up" | "down" | "left" | "right"): string {
   const application = terminals.get(sessionId)?.modes.applicationCursorKeysMode;
-  return `\x1b${application ? "O" : "["}${key === "up" ? "A" : "B"}`;
+  return `\x1b${application ? "O" : "["}${{ up: "A", down: "B", right: "C", left: "D" }[key]}`;
 }
 
 /** Whether a program has the whole screen, so nothing it showed before can be scrolled back to. */

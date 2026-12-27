@@ -790,6 +790,91 @@ await Promise.all([
     ok("with the command and its result", await until(async () => /\/model[\s\S]*Kept model as Opus/.test(await notes.allInnerTexts().then((x) => x.join("|")).catch(() => "")), 4), await notes.allInnerTexts().catch(() => ""));
     ok("once, and nothing else that was written", (await notes.count()) === 1, await notes.allInnerTexts().catch(() => ""));
   }),
+  // A question that comes up can't be answered by a key that was meant for the message box.
+  // A field of a form is answered in the chat, and the keys of the card don't leave the chat above its end.
+  test("question-field", { setup: `window.__demo.metas[2].status.status = "blocked"; window.__demo.metas[2].command = "omp"; window.__keys = []; let value = "", open = true; const wide = (s) => "│ " + s.padEnd(56) + " │"; const draw = () => "\\x1b[2J\\x1b[H" + (open ? ["╭─ Ask " + "─".repeat(52) + "╮", wide("❯ What should it do?"), wide("  │" + (value ? " " + value : "  for example: log in")), wide(""), wide("  Submit"), "╰" + "─".repeat(58) + "╯", "  ⎋ Working…", "╰─"].join("\\r\\n") : ""); window.__demo.screens.s3 = draw(); const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (a.data === "\\r") open = false; else if (!a.data.startsWith("\\x1b")) value += a.data; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await page.locator('[data-session-pane="s3"]').getByRole("button", { name: EN.chat, exact: true }).click();
+    const field = page.locator("[data-answer]");
+    ok("the field is in the chat", await until(() => field.isVisible(), 6));
+    ok("with what it suggests", (await field.getAttribute("placeholder")) === "for example: log in");
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    await page.waitForTimeout(700);
+    await box.click();
+    await page.keyboard.press("ArrowDown");
+    ok("an arrow goes to it", await until(() => field.evaluate((f) => f === document.activeElement)));
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(300);
+    ok("Enter sends nothing while it is empty", !(await page.evaluate(() => window.__keys.includes("\r"))));
+    await page.keyboard.type("fix it");
+    await t.look?.("question-field");
+    await page.keyboard.press("Enter");
+    ok("the answer is written and sent", await until(async () => /fix it,\r$/.test(await page.evaluate(() => window.__keys.filter((k) => !k.startsWith("\x1b[?")).join()))), await page.evaluate(() => window.__keys));
+  }),
+  test("question-keys", { setup: `window.__demo.metas[2].status.status = "blocked"; window.__keys = []; let at = 0; const names = ["Yes", "Yes, and switch to auto mode · auto mode handles these prompts for you", "No"]; const draw = () => "\\x1b[2J\\x1b[H" + "─".repeat(60) + "\\r\\n Bash command\\r\\n x\\r\\n\\r\\n" + "╌".repeat(60) + "\\r\\n touch made.txt\\r\\n" + "╌".repeat(60) + "\\r\\n\\r\\n Do you want to proceed?\\r\\n" + names.map((n, i) => (i === at ? " ❯ " : "   ") + (i + 1) + ". " + n).join("\\r\\n") + "\\r\\n\\r\\n tab to amend · esc to cancel"; window.__demo.screens.s3 = draw(); const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (/\\[B|OB/.test(a.data)) at++; else if (/\\[A|OA/.test(a.data)) at--; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    const card = page.locator("[data-choices]");
+    const keys = () => page.evaluate(() => window.__keys.filter((k) => !k.startsWith("\x1b[?")).map((k) => (/\[B|OB/.test(k) ? "down" : k === "\r" ? "enter" : k)).join());
+    ok("the question is in the chat", await until(() => card.isVisible(), 5));
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    await box.click();
+    await page.waitForTimeout(700);
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("1");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(500);
+    ok("Enter and a number in the message box don't answer it", (await keys()) === "" && (await box.inputValue()) === "1", await keys());
+    await box.fill("");
+    await page.keyboard.press("ArrowDown");
+    ok("an arrow goes to it", await until(() => card.evaluate((c) => c === document.activeElement)));
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(400);
+    ok("Enter does nothing before one is marked", (await keys()) === "", await keys());
+    await page.keyboard.press("ArrowUp");
+    ok("the last one is marked", (await card.locator("button.bg-zinc-700").innerText().catch(() => "")).includes("No"));
+    await t.look?.("question-keys");
+    await page.keyboard.press("Enter");
+    ok("and Enter takes it", await until(async () => /^(?:down,down,enter|3)$/.test(await keys())), await keys());
+  }),
+  test("list-keys", { setup: `const rule = "▔".repeat(60); let at = 0, open = true; const names = ["Default (recommended)", "Opus", "Sonnet"];
+    const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + n.padEnd(24) + (i ? "" : "✔") + "  About " + n).join("\\r\\n") + "\\r\\n\\r\\n  ◐ Medium effort (default) ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
+    window.__demo.screens.s3 = draw(); window.__keys = [];
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (/\\[B|OB/.test(a.data)) at++; else if (/\\[A|OA/.test(a.data)) at--; else if (/^(\\r|s|\\x1b)$/.test(a.data)) open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const card = page.locator("[data-list-card]");
+    const keys = () => page.evaluate(() => window.__keys.filter((k) => !k.startsWith("\x1b[?")).map((k) => (/\[B|OB/.test(k) ? "down" : /\[A|OA/.test(k) ? "up" : /\[C|OC/.test(k) ? "right" : k === "\r" ? "enter" : k)).join());
+    ok("the list is in the chat", await until(() => card.isVisible(), 5));
+    ok("and has the keyboard", await until(() => card.evaluate((c) => c === document.activeElement)));
+    await page.waitForTimeout(500);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowUp");
+    ok("the arrows mark a choice", /Opus/.test(await card.locator("button.bg-zinc-700").innerText().catch(() => "")), await card.locator("button.bg-zinc-700").allInnerTexts());
+    ok("and take nothing yet", (await keys()) === "", await keys());
+    await t.look?.("list-keys");
+    await page.keyboard.press("ArrowRight");
+    ok("left and right change how much it thinks", await until(async () => (await keys()) === "right"), await keys());
+    await page.waitForTimeout(300);
+    await page.keyboard.press("Enter");
+    ok("Enter takes the marked one", await until(async () => (await keys()) === "right,down,enter"), await keys());
+    ok("the card goes", await until(async () => (await card.count()) === 0));
+    ok("and the message box has the keyboard", await until(() => page.evaluate(() => Boolean(document.activeElement?.closest(".reynr-composer")))));
+  }),
+  test("list-number", { setup: `const rule = "▔".repeat(60); let at = 0, open = true; const names = ["Default (recommended)", "Opus", "Sonnet"];
+    const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + n.padEnd(24) + (i ? "" : "✔") + "  About " + n).join("\\r\\n") + "\\r\\n\\r\\n  ◐ Medium effort (default) ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
+    window.__demo.screens.s3 = draw(); window.__keys = [];
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (/\\[B|OB/.test(a.data)) at++; else if (/\\[A|OA/.test(a.data)) at--; else if (/^(\\r|s|\\x1b)$/.test(a.data)) open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const card = page.locator("[data-list-card]");
+    await until(() => card.isVisible(), 5);
+    await page.waitForTimeout(600);
+    await page.keyboard.press("3");
+    ok("a number takes its choice", await until(async () => (await page.evaluate(() => window.__keys.filter((k) => /\[B|OB|^\r$/.test(k)).length)) === 3), await page.evaluate(() => window.__keys));
+  }),
   test("list", { setup: `const rule = "▔".repeat(60); let at = 0, open = true; const names = ["Default (recommended)", "Opus", "Sonnet"];
     const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + n.padEnd(24) + (i ? "" : "✔") + "  About " + n).join("\\r\\n") + "\\r\\n\\r\\n  ◐ Medium effort (default) ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
     window.__demo.screens.s3 = draw(); window.__keys = [];

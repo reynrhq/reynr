@@ -6,6 +6,7 @@ import { tr } from "../lib/i18n";
 import type { UiLanguage } from "../lib/settings";
 import { writeSession } from "../lib/tauri";
 import { arrowKey, type ReplyCli } from "../lib/terminalText";
+import { useChoiceKeys } from "../lib/useChoiceKeys";
 import { isStartQuestion } from "../lib/useCliList";
 
 /** A press this soon after the list appeared was meant for what was there before. */
@@ -98,7 +99,9 @@ export function ListCard({
     // The terminal changes a moment after the key.
     await new Promise((r) => setTimeout(r, done && ends ? 700 : 100));
     setBusy(false);
-    if (done && ends) onDone();
+    // Another list can follow, such as how much to think.
+    if (done && ends && (start || !read())) onDone();
+    else if (!start && document.activeElement === document.body) cardRef.current?.focus({ preventScroll: true });
   };
   const press = (key: ListKey) => async () => {
     await terminal.press(key);
@@ -128,6 +131,38 @@ export function ListCard({
   const order = list.items.map((_, i) => i);
   // The answer that goes on comes first.
   if (start) order.sort((a, b) => Number(/^Yes\b|^Trust\b/.test(list.items[b].label)) - Number(/^Yes\b|^Trust\b/.test(list.items[a].label)));
+  const choose = (i: number) => act(() => (marks ? markItem(list, i, terminal) : takeItem(list, i, terminal)), !marks && !switches(list, i));
+  const saves = marks || list.scale !== null || list.keys.save;
+  const save = () => act(cli === "omp" && list.kind === "scale" ? assign : press("enter"), true);
+  const keyboard = useChoiceKeys({
+    card: cardRef,
+    items: order.map((id, shown) => ({ id, number: list.items[id].checked === null ? shown + 1 : null })),
+    from: list.current,
+    same: `${list.kind}\n${list.title}\n${list.items.map((i) => i.label).join("\n")}`,
+    asks: start,
+    // As in the terminal, Enter on a choice also saves it where there is a button for that.
+    onEnter: (i) =>
+      void (i < 0
+        ? saves && save()
+        : marks
+          ? act(async () => (await markItem(list, i, terminal)) && (await press("enter")()), true)
+          : list.keys.save && list.keys.space
+            ? save()
+            : choose(i)),
+    onSpace: list.keys.space ? (i) => void choose(i) : undefined,
+    onSide: list.scale
+      ? (by) => {
+          const next = list.scale!.current + by;
+          if (list.scale!.steps[next] !== undefined) void act(() => setScale(list, next, terminal), false);
+        }
+      : list.adjust
+        ? (by) => void act(press(by > 0 ? "right" : "left"), false)
+        : undefined,
+    onPast: (by) => {
+      if (by > 0 ? list.below : list.above) void act(() => moreItems(list, by > 0 ? "down" : "up", terminal), false);
+    },
+    onLeave: onDone,
+  });
   const folder = start ? trustedFolder(list) : null;
   const trust = folder !== null;
   const label = (i: number): string => {
@@ -163,7 +198,7 @@ export function ListCard({
       )
     : list.about;
   // omp goes back to its models after this, where nothing is left to do.
-  const assign = async () => {
+  async function assign() {
     // Enter on a role that this model already has would take it away.
     const now = read()?.scale;
     if (!now?.set) return false;
@@ -171,7 +206,7 @@ export function ListCard({
     await new Promise((r) => setTimeout(r, 700));
     closeList(sessionId);
     return true;
-  };
+  }
   const more = (direction: "up" | "down"): ReactNode =>
     (direction === "up" ? list.above : list.below) && (
       <button type="button" disabled={busy} onClick={() => void act(list.kind === "read" ? press(direction === "up" ? "pageUp" : "pageDown") : () => moreItems(list, direction, terminal), false)} className="reynr-btn reynr-btn-small w-full text-zinc-400!">
@@ -181,7 +216,7 @@ export function ListCard({
 
   return (
     <div className="min-h-0 shrink px-7 pt-2 flex flex-col">
-      <section ref={cardRef} aria-label={title} data-list-card className="w-full max-w-[720px] mx-auto p-1.5 rounded-2xl bg-zinc-800 overflow-y-auto">
+      <section ref={cardRef} aria-label={title} data-list-card {...keyboard.props} className="outline-none focus-visible:ring-1 focus-visible:ring-blue-500 w-full max-w-[720px] mx-auto p-1.5 rounded-2xl bg-zinc-800 overflow-y-auto">
         <header className="pl-2.5 pr-1 pt-1 pb-2 flex items-center gap-1.5 text-[13px]">
           <span className="flex-1 min-w-0 break-words font-medium text-zinc-100">
             {title}
@@ -218,8 +253,11 @@ export function ListCard({
                     type="button"
                     disabled={busy}
                     aria-pressed={item.checked ?? (marks ? i === list.current : undefined)}
-                    onClick={() => void act(() => (marks ? markItem(list, i, terminal) : takeItem(list, i, terminal)), !marks && !switches(list, i))}
-                    className="w-full min-h-9 px-2.5 py-1.5 rounded-[10px] flex items-start gap-2.5 text-left text-[13px] leading-6 text-zinc-200 hover:bg-zinc-700 hover:text-zinc-50 transition"
+                    data-choice={i}
+                    // The keyboard stays with the card.
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void choose(i)}
+                    className={`w-full min-h-9 px-2.5 py-1.5 rounded-[10px] flex items-start gap-2.5 text-left text-[13px] leading-6 text-zinc-200 hover:bg-zinc-700 hover:text-zinc-50 transition ${keyboard.marked === i ? "bg-zinc-700 text-zinc-50" : ""}`}
                   >
                     <span className={`shrink-0 w-6 h-6 rounded-md text-xs tabular-nums flex items-center justify-center ${on ? "bg-blue-500 text-zinc-950" : "bg-zinc-900 text-zinc-400"}`}>
                       {on ? <LineIcon name="check" className="w-3.5 h-3.5" /> : item.checked === null ? shown + 1 : null}
@@ -286,17 +324,24 @@ export function ListCard({
             </button>
           </form>
         )}
-        {(marks || list.scale || list.keys.save) && (
+        {saves && (
           <div className="px-1 pt-1.5 pb-0.5 flex justify-end gap-1.5">
             {list.keys.session && (
               <button type="button" disabled={busy} onClick={() => void act(press("session"), true)} className="reynr-btn reynr-btn-small">
                 {tr(lang, "이번 작업만", "Only this task")}
               </button>
             )}
-            <button type="button" disabled={busy} onClick={() => void act(roleOf === null ? press("enter") : assign, true)} className="reynr-btn-primary reynr-btn-small">
+            <button type="button" disabled={busy} onClick={() => void save()} className="reynr-btn-primary reynr-btn-small">
               {tr(lang, "저장", "Save")}
             </button>
           </div>
+        )}
+        {(list.items.length > 0 || list.scale) && (
+          <p className="px-2.5 pt-1.5 pb-1 text-xs text-zinc-400">
+            {list.scale && list.items.length === 0
+              ? tr(lang, "← → 로 고르고 Enter로 저장합니다", "← → to choose, Enter to save")
+              : tr(lang, "↑ ↓ 로 고르고 Enter를 누릅니다", "↑ ↓ to choose, then Enter")}
+          </p>
         )}
         {failed && (
           <p role="alert" className="px-2.5 pt-1 pb-1.5 text-xs text-rose-300">

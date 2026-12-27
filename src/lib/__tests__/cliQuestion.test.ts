@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerInWords, chooseOption, readQuestion, sameQuestion, submitChosen, type CliQuestion } from "../cliQuestion";
+import { answerField, answerInWords, chooseOption, readQuestion, sameQuestion, submitChosen, type CliQuestion } from "../cliQuestion";
 import type { ReplyCli } from "../terminalText";
 // Screens of the real CLIs.
 import screens from "./screens/questions.json";
@@ -206,5 +206,67 @@ describe("choices of the other CLIs", () => {
     expect(keys).toEqual(["up", "up", "up", "enter"]);
     const none = read("copilot-many")!;
     expect(await submitChosen(none, { read: () => none, press: live.press }, async () => {})).toBe(false);
+  });
+});
+
+describe("fields to fill in", () => {
+  it("reads what is asked, what the field holds and what it suggests", () => {
+    expect(read("omp-both")).toMatchObject({ ask: "어떤 작업을 할까요?", options: ["버그 고치기", "새 기능", ""] });
+    expect(read("omp-both-field")).toMatchObject({ ask: "더 알려 줄 것이 있나요?", choice: { field: { value: "", hint: "", list: null } } });
+    expect(read("omp-text")).toMatchObject({ ask: "어떤 작업을 할까요?", choice: { field: { value: "", hint: "예: 로그인 고치기" } } });
+    expect(read("omp-area")).toMatchObject({ ask: "자세히 써 주세요", choice: { field: { value: "" } } });
+    expect(read("omp-select")).toMatchObject({ ask: "어떤 언어인가요?", choice: { field: { value: "TypeScript", list: "1/4" } } });
+    expect(read("omp-number")).toMatchObject({ choice: { field: { value: "3", list: null } } });
+    expect(read("omp-lone")).toMatchObject({ options: ["테스트도 돌릴까요?"], choice: { checked: [false], optional: true } });
+    expect(read("omp-deck")).toBeNull();
+  });
+
+  it("reads them in Copilot's form too", () => {
+    expect(read("copilot-field")).toMatchObject({ ask: "더 알려 줄 것이 있나요?", subject: "답해 주세요", choice: { field: { value: "", list: null } } });
+    expect(read("copilot-text")).toMatchObject({ ask: "어떤 작업을 할까요?", choice: { field: { value: "" } } });
+    expect(read("copilot-number")).toMatchObject({ ask: "몇 개를 만들까요?", choice: { field: { value: "3" } } });
+    expect(read("copilot-field-typed")!.choice!.field!.value).toMatch(/^가나다라.* 끝$/);
+    expect(sameQuestion(read("copilot-text"), read("copilot-field-typed"))).toBe(true);
+    expect(read("copilot-lone")).toMatchObject({ ask: "테스트도 돌릴까요?", options: ["Yes", "No", ""] });
+    expect(read("copilot-text", (s) => `${s}\n\n ● Done`)).toBeNull();
+  });
+
+  const terminal = (name: keyof typeof screens, shows = (text: string) => text) => {
+    const q = structuredClone(read(name)!);
+    const keys: string[] = [];
+    const put = (v: string) => {
+      q.options[0] = v;
+      q.choice!.field!.value = v;
+    };
+    return {
+      keys,
+      read: () => structuredClone(q),
+      press: async (key: string) => {
+        keys.push(key);
+        if (key === "erase") put(q.options[0].slice(0, -1));
+      },
+      type: async (text: string) => {
+        keys.push(text);
+        put(shows(text));
+      },
+    };
+  };
+  const now = async () => {};
+
+  it("sends a field once it holds the answer", async () => {
+    const empty = terminal("omp-both-field");
+    expect(await answerField(read("omp-both-field")!, "로그인", empty, now)).toBe(true);
+    expect(empty.keys).toEqual(["로그인", "enter"]);
+    const kept = terminal("omp-number");
+    expect(await answerField(read("omp-number")!, "3", kept, now)).toBe(true);
+    expect(kept.keys).toEqual(["enter"]);
+    const other = terminal("omp-number");
+    expect(await answerField(read("omp-number")!, "12", other, now)).toBe(true);
+    expect(other.keys).toEqual(["erase", "12", "enter"]);
+    const long = terminal("omp-area", (t) => t.slice(-5));
+    expect(await answerField(read("omp-area")!, "아주 긴 답의 끝부분", long, now)).toBe(true);
+    const wrong = terminal("omp-text", () => "something");
+    expect(await answerField(read("omp-text")!, "로그인", wrong, now)).toBe(false);
+    expect(wrong.keys).not.toContain("enter");
   });
 });
