@@ -8,8 +8,8 @@ import type { CheckpointCompare } from "../lib/fileTabs";
 import { PinnedAnswer } from "./PinnedAnswer";
 import { tr } from "../lib/i18n";
 import type { UiLanguage } from "../lib/settings";
-import type { AgentStatus } from "../lib/tauri";
-import type { ReplyCli } from "../lib/terminalText";
+import { writeSession, type AgentStatus } from "../lib/tauri";
+import { terminalText, type ReplyCli } from "../lib/terminalText";
 import { ListCard } from "./ListCard";
 import { QuestionCard } from "./QuestionCard";
 import { isPage, isShown, useCliList } from "../lib/useCliList";
@@ -20,6 +20,7 @@ import { resultText, useCommandNotes, watchCommand, type CommandNote } from "../
 import { isEmpty } from "../lib/renew";
 import { noteTakenBack, withoutTakenBack } from "../lib/takenBack";
 import { answerOf, partsOf, wentOnWith } from "../lib/turns";
+import { isHeld } from "../lib/heldMessage";
 import { beginsWithin, keepSent, sentTo, stillPending, type SentMessage } from "../lib/sentMessages";
 import { usePinnedAnswer } from "../lib/pinnedAnswer";
 import { readEarlier, readEarlierUntil, useConversation } from "../lib/useConversation";
@@ -233,6 +234,21 @@ export default function ChatPane({
   }, [pending.length, starting, status, setSent, sessionId]);
   const statusRef = useRef(status);
   statusRef.current = status;
+  // A question that came just as a message was typed holds it back, and cannot be answered before it is
+  // sent. The daemon never presses Enter then, for that could approve something. Here the screen says that
+  // the box comes first, twice in a row, and holds exactly what was sent from this chat.
+  useEffect(() => {
+    if (cli !== "claude" || status !== "blocked") return;
+    let seen = 0;
+    const timer = setInterval(() => {
+      seen = isHeld(terminalText(sessionId), sentTo(sessionId)) ? seen + 1 : 0;
+      if (seen < 2) return;
+      // Once for each question. If it does not help, the user is sent to the terminal.
+      clearInterval(timer);
+      void writeSession(sessionId, "\r").catch(() => {});
+    }, 300);
+    return () => clearInterval(timer);
+  }, [cli, status, sessionId]);
   const canSendNow = status === "working";
   const takeUpNow = () => {
     const waiting = () => sentTo(sessionId).filter((m) => m.waiting).map((m) => m.text);
