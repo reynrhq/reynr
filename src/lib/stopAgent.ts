@@ -1,5 +1,6 @@
 import { readQuestion } from "./cliQuestion";
 import { noteStoppedHelpers } from "./commandNotes";
+import { sentTo } from "./sentMessages";
 import { writeSession } from "./tauri";
 import { boxIsEmpty, terminalText, type ReplyCli } from "./terminalText";
 
@@ -40,6 +41,7 @@ export function handedBack(box: string, asked: string[]): string | undefined {
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+const ON_ITS_WAY_MS = 3000;
 /** The message of these that the CLI put back into its box, if any. */
 function putBack(sessionId: string, cli: ReplyCli, asked: string[]): string | undefined {
   const screen = terminalText(sessionId);
@@ -53,7 +55,13 @@ function putBack(sessionId: string, cli: ReplyCli, asked: string[]): string | un
  */
 export async function clearPutBack(sessionId: string, cli: ReplyCli, asked: string[]): Promise<string | null> {
   if (boxIsEmpty(sessionId, cli)) return null;
-  const back = putBack(sessionId, cli, asked);
+  let back = putBack(sessionId, cli, asked);
+  // One that was sent just now is still on its way into the CLI, not back from it.
+  const sentAt = sentTo(sessionId).find((m) => plain(m.text) === plain(back ?? ""))?.at ?? 0;
+  while (back !== undefined && Date.now() - sentAt < ON_ITS_WAY_MS) {
+    await wait(100);
+    back = putBack(sessionId, cli, asked);
+  }
   if (back === undefined) return null;
   await writeSession(sessionId, "\x03");
   for (let i = 0; i < 10 && putBack(sessionId, cli, asked) !== undefined; i++) await wait(100);

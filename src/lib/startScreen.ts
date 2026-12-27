@@ -1,9 +1,12 @@
 import { useEffect, useRef } from "react";
 import { readList } from "./cliList";
+import { giveHeight } from "./commandNotes";
 import { isStartQuestion } from "./useCliList";
 import { boxText, listIsOpen, screenLines, terminalText, type ReplyCli } from "./terminalText";
 
 const LOOK_MS = 250;
+/** How long the CLI may take to draw itself anew in a larger terminal. */
+const ROOM_MS = 1500;
 /** A CLI that shows no box to write in for this long needs the user, whatever it says. */
 const LONGEST_START_MS = 20_000;
 
@@ -56,6 +59,7 @@ export function StartWatch({ sessionId, cli, working, onAsks, onReady, onDone }:
     const started = Date.now();
     let before: string | null = null;
     let wasReady = false;
+    let roomSince: number | null = null;
     const timer = setInterval(() => {
       const late = !wasReady && Date.now() - started > LONGEST_START_MS;
       const seen = startScreen(screenLines(sessionId), cli) ?? (late ? "asks" : null);
@@ -63,7 +67,12 @@ export function StartWatch({ sessionId, cli, working, onAsks, onReady, onDone }:
       if (seen && seen === before) {
         // Whether to trust the folder can be answered in the chat.
         if (seen === "asks" && isStartQuestion(readList(terminalText(sessionId), cli))) return;
-        if (seen === "asks") calls.current.onAsks();
+        if (seen === "asks") {
+          // In a small window its first lines are cut off. With more room behind the chat it may be readable.
+          if (roomSince === null) giveHeight(sessionId, true);
+          roomSince ??= Date.now();
+          if (Date.now() - roomSince > ROOM_MS) calls.current.onAsks();
+        }
         else if (!listIsOpen(terminalText(sessionId))) {
           wasReady = true;
           calls.current.onReady();
@@ -71,7 +80,10 @@ export function StartWatch({ sessionId, cli, working, onAsks, onReady, onDone }:
       }
       before = seen;
     }, LOOK_MS);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      if (roomSince !== null) giveHeight(sessionId, false);
+    };
   }, [sessionId, cli]);
   return null;
 }

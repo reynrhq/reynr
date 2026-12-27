@@ -146,6 +146,32 @@ fn typed_text(text: &str) -> Option<&str> {
     (!text.is_empty() && !added).then_some(text)
 }
 
+fn between<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let rest = text.split_once(&format!("<{tag}>"))?.1;
+    Some(rest.split_once(&format!("</{tag}>"))?.0)
+}
+
+/// The most of an output that is shown, in letters. Its end says how it went.
+const MAX_OUTPUT: usize = 8000;
+/// What a command wrote that the user ran with `!`, as a block of code.
+fn output_block(output: &str) -> Entry {
+    let output = output.trim_matches(['\n', '\r']).trim_end();
+    if output.is_empty() {
+        return Entry::Text("(no output)".to_string());
+    }
+    let cut = output.char_indices().rev().nth(MAX_OUTPUT - 1).map_or(0, |(at, _)| at);
+    let shown = &output[cut..];
+    let shown = if cut > 0 { format!("…\n{}", shown.split_once('\n').map_or(shown, |(_, rest)| rest)) } else { shown.to_string() };
+    let mut fence = "```".to_string();
+    while shown.contains(&fence) {
+        fence.push('`');
+    }
+    Entry::Text(format!("{fence}text\n{shown}\n{fence}"))
+}
+fn shell_command(command: &str) -> Entry {
+    Entry::Prompt(format!("!{}", command.trim()))
+}
+
 /// The first line of a text, short enough for one row.
 fn short(text: &str) -> String {
     let line = text.trim().lines().next().unwrap_or("").trim_end();
@@ -226,10 +252,7 @@ fn step(id: &str, name: &str, input: &Value) -> Step {
 /// What the user wrote. Claude Code puts tags around pasted text and around its own commands.
 fn claude_prompt(text: &str) -> Option<String> {
     let text = text.trim();
-    let between = |tag: &str| {
-        let rest = text.split_once(&format!("<{tag}>"))?.1;
-        Some(rest.split_once(&format!("</{tag}>"))?.0.trim())
-    };
+    let between = |tag: &str| between(text, tag).map(str::trim);
     // A skill or a command of the user's own, which gets an answer. Built-in ones like /clear
     // begin with their name instead.
     if text.starts_with("<command-message>") {
@@ -276,6 +299,15 @@ fn claude_agent_entries(line: &Value) -> Vec<Entry> {
                 Some(text) if by_user && str_at(queued, "/commandMode") == "prompt" => vec![Entry::Prompt(text)],
                 _ => Vec::new(),
             }
+        }
+        // A command the user ran with `!`, and in the next line what it wrote.
+        "user" if content.as_str().is_some_and(|t| t.starts_with("<bash-input>")) => {
+            between(content.as_str().unwrap_or(""), "bash-input").map(shell_command).into_iter().collect()
+        }
+        "user" if content.as_str().is_some_and(|t| t.starts_with("<bash-stdout>")) => {
+            let text = content.as_str().unwrap_or("");
+            let part = |tag| between(text, tag).unwrap_or("").trim_end();
+            vec![output_block(&format!("{}\n{}", part("bash-stdout"), part("bash-stderr")))]
         }
         "user" => {
             let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default();
@@ -348,6 +380,12 @@ fn codex_entries(line: &Value) -> Vec<Entry> {
     };
     let id = str_at(payload, "/call_id");
     match (str_at(payload, "/type"), str_at(payload, "/role")) {
+        ("message", "user") if texts("content", "input_text").iter().any(|t| t.starts_with("<user_shell_command>")) => {
+            let text = texts("content", "input_text").concat();
+            let result = between(&text, "result").unwrap_or("");
+            let output = result.split_once("Output:\n").map_or(result, |(_, output)| output);
+            vec![shell_command(between(&text, "command").unwrap_or("")), output_block(output), Entry::Done]
+        }
         ("message", "user") => {
             let typed: Vec<&str> = texts("content", "input_text")
                 .into_iter()
@@ -412,6 +450,13 @@ fn copilot_agent_entries(line: &Value) -> Vec<Entry> {
             entries.push(if asked { Entry::Asked } else { Entry::Done });
             entries
         }
+        "tool.user_requested" if str_at(data, "/toolName") == "local_shell" => {
+            vec![shell_command(str_at(data, "/arguments/command"))]
+        }
+        "tool.execution_complete" if data["isUserRequested"] == true => {
+            let output = data.pointer("/result/content").or(data.pointer("/error/message")).and_then(Value::as_str);
+            vec![output_block(output.unwrap_or("")), Entry::Done]
+        }
         "tool.execution_start" => {
             vec![Entry::Tool(step(id, str_at(data, "/toolName"), &data["arguments"]))]
         }
@@ -461,6 +506,9 @@ fn omp_entries(line: &Value) -> Vec<Entry> {
                 _ => entries.push(Entry::Done),
             }
             entries
+        }
+        "bashExecution" => {
+            vec![shell_command(str_at(message, "/command")), output_block(str_at(message, "/output")), Entry::Done]
         }
         "toolResult" => vec![Entry::ToolEnd {
             id: str_at(message, "/toolCallId").to_string(),
@@ -1261,6 +1309,31 @@ mod tests {
 
     fn claude_says(blocks: Value) -> Value {
         json!({"type":"assistant","message":{"role":"assistant","content":blocks}})
+    }
+
+    #[test]
+    fn shows_commands_the_user_ran_with_an_exclamation_mark() {
+        let read = |parse: fn(&Value) -> Vec<Entry>, lines: Vec<Value>| {
+            let mut reader = Reader::default();
+            lines.iter().for_each(|l| reader.add(l, parse));
+            reader.turns.iter().map(|t| (t.prompt.clone(), t.reply.clone())).collect::<Vec<_>>()
+        };
+        let want = vec![("!ls a".to_string(), "```text\nb\nc\n```".to_string())];
+        let user = |text: &str| json!({"type":"user","message":{"content":text}});
+        assert_eq!(read(claude_entries, vec![user("<bash-input> ls a</bash-input>"), user("<bash-stdout>b\nc</bash-stdout><bash-stderr></bash-stderr>")]), want);
+        let codex = "<user_shell_command>\n<command>\nls a\n</command>\n<result>\nExit code: 0\nDuration: 0.03 seconds\nOutput:\nb\nc\n\n</result>\n</user_shell_command>";
+        assert_eq!(read(codex_entries, vec![json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":codex}]}})]), want);
+        assert_eq!(
+            read(copilot_entries, vec![
+                json!({"type":"tool.user_requested","data":{"toolCallId":"1","toolName":"local_shell","arguments":{"command":"ls a"}}}),
+                json!({"type":"tool.execution_complete","data":{"toolCallId":"1","isUserRequested":true,"success":true,"result":{"content":"b\nc"}}}),
+            ]),
+            want
+        );
+        assert_eq!(read(omp_entries, vec![json!({"type":"message","message":{"role":"bashExecution","command":"ls a","output":"b\nc\n"}})]), want);
+        let Entry::Text(long) = output_block(&"줄 `````\n".repeat(9000)) else { panic!() };
+        assert!(long.starts_with("``````text\n…\n줄") && long.chars().count() < MAX_OUTPUT + 40);
+        assert!(matches!(output_block("\n"), Entry::Text(t) if t == "(no output)"));
     }
 
     #[test]

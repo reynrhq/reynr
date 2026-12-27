@@ -144,6 +144,8 @@ fn parse_program_status(payload: &str) -> Option<OscEvent> {
     }
     let status = match state {
         "working" => AgentStatus::Working,
+        // Claude Code says so too when its login has ended. Nothing is asked then, and its box is free.
+        "blocked" if message.as_deref().is_some_and(|m: &str| m.contains("API Error: ")) => AgentStatus::Failed,
         "blocked" => AgentStatus::Blocked,
         "error" => AgentStatus::Failed,
         "done" => AgentStatus::Done,
@@ -363,6 +365,11 @@ mod tests {
         assert_eq!(
             statuses("\x1b]7501;state=blocked:kind=permission:app=x\x07\x1b]7501;state=error:app=x\x07"),
             vec![(AgentStatus::Blocked, None), (AgentStatus::Failed, None)]
+        );
+        let login = base64::engine::general_purpose::STANDARD_NO_PAD.encode("Please run /login · API Error: 401 no");
+        assert_eq!(
+            statuses(&format!("\x1b]7501;state=blocked:msg={login}:app=x\x07")),
+            vec![(AgentStatus::Failed, Some("Please run /login · API Error: 401 no".into()))]
         );
         assert_eq!(
             OscScanner::default().feed("\x1b]7501;state=clear\x1b\\"),
