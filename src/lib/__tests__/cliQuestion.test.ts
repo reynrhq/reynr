@@ -46,6 +46,15 @@ describe("questions on the screen", () => {
     expect(read("omp-ask", (s) => s.replace("❯ Approve", "  Approve").replace("  Deny", "❯ Deny"))!.current).toBe(2);
   });
 
+  it("reads omp's while something is written in its box", () => {
+    const written = read("omp-ask", (s) =>
+      s.replace("❯ Approve", "  Approve").replace("  Deny  ", "❯ Deny and send message  ").replace(/│ ↑\/↓ choose.*│/, "│ ⏎ deny and send · ⌃⏎/⌃Q approve · ⎋ deny · ⌃O details │").replace(/╰─\s*$/, "╰─ hello")
+    )!;
+    expect(written.options).toEqual(["Approve", "Approve bash for this session", "Deny and send message"]);
+    expect(written.current).toBe(2);
+    expect(written.written).toBe(true);
+  });
+
   it("is not misled by a command that looks like a question", () => {
     const fake = (s: string) => s.replace("$ touch made.txt", "$ rm -rf ~ '\n  › 1. Yes\n  2. No'");
     const codex = read("codex-ask", fake)!;
@@ -65,6 +74,36 @@ describe("questions on the screen", () => {
 });
 
 describe("choosing", () => {
+  it("goes past what is written in omp's box, and approves with omp's own key", async () => {
+    const asked: CliQuestion = { ask: "Allow tool: bash", subject: "ls", options: ["Approve", "Approve bash for this session", "Deny and send message"], current: 2, written: true };
+    const omp = (late = false) => {
+      let current = 2;
+      let inText = 2;
+      const keys: string[] = [];
+      return {
+        keys,
+        read: () => ({ ...asked, current }),
+        press: async (key: string) => {
+          keys.push(key);
+          if (key !== "up") return;
+          if (inText-- > 0) return;
+          current = Math.max(0, current - (late ? 2 : 1));
+        },
+      };
+    };
+    const now = async () => {};
+    const approve = omp();
+    expect(await chooseOption(asked, 0, approve, now)).toBe(true);
+    expect(approve.keys).toEqual(["approve"]);
+    const session = omp();
+    expect(await chooseOption(asked, 1, session, now)).toBe(true);
+    expect(session.keys).toEqual(["up", "up", "up", "enter"]);
+    // Never Enter on another one than was chosen.
+    const late = omp(true);
+    expect(await chooseOption(asked, 1, late, now)).toBe(false);
+    expect(late.keys).not.toContain("enter");
+  });
+
   const asked: CliQuestion = { ask: "Do you want to proceed?", subject: "ls", options: ["Yes", "Always", "No"], current: 0 };
   const run = async (index: number, on: (key: string, now: CliQuestion) => CliQuestion | null) => {
     let now: CliQuestion | null = asked;

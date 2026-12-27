@@ -100,7 +100,7 @@ export function QuestionCard({
     setFailed(false);
     // A field may have its cursor before or after what it holds.
     const press = (key: Key) =>
-      writeSession(sessionId, key === "skip" ? "s" : key === "enter" ? "\r" : key === "space" ? " " : key === "erase" ? "\x7f\x1b[3~" : arrowKey(sessionId, key));
+      writeSession(sessionId, key === "skip" ? "s" : key === "enter" ? "\r" : key === "space" ? " " : key === "erase" ? "\x7f\x1b[3~" : key === "approve" ? "\x11" : arrowKey(sessionId, key));
     const type = (text: string) => writeSession(sessionId, text);
     const steps = index === "before" || index === "after";
     const sent = await (steps

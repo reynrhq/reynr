@@ -11,6 +11,8 @@ export interface CliQuestion {
   options: string[];
   /** The option Enter would choose now. */
   current: number;
+  /** Something is written in omp's box: arrows first go through that text. It has a key of its own to approve. */
+  written?: boolean;
   /** Set when the agent offers choices instead of asking for permission. */
   choice?: {
     /** What the agent wrote below each option. */
@@ -46,7 +48,8 @@ const FOOTERS: Record<ReplyCli, RegExp> = {
   claude: /\besc to cancel\b/i,
   codex: /^Press enter to confirm or esc to cancel$/i,
   copilot: /\benter to select · esc to cancel\b/i,
-  omp: /⏎ select .*⎋ deny/,
+  // With something in its box, omp offers to send that along with a refusal.
+  omp: /⏎ (select|deny and send) .*⎋ deny/,
 };
 const RULE = /^[─╌━╭╮╰╯├┤│┃\s]+$/;
 const MARKED = /^[❯›]\s+/;
@@ -425,7 +428,8 @@ export function readQuestion(screen: string, cli: ReplyCli): CliQuestion | null 
   const what = shown.map((l) => l.slice(indent)).join("\n").trim();
   if (!what || (cli === "omp" && what.endsWith("…"))) return null;
   const ask = cli === "omp" ? ASKS.omp.exec(asks[askAt])![1] : text[askAt];
-  return { ask, subject: what, options, current };
+  const written = cli === "omp" && /⏎ deny and send .*⌃Q approve/.test(text[footer]);
+  return { ask, subject: what, options, current, ...(written && { written }) };
 }
 
 export function sameQuestion(a: CliQuestion | null, b: CliQuestion | null): boolean {
@@ -436,7 +440,7 @@ export function sameQuestion(a: CliQuestion | null, b: CliQuestion | null): bool
   return a.subject === b.subject || Boolean(a.choice && b.choice && !a.choice.review && !b.choice.review);
 }
 
-export type Key = DeckKey | "space" | "erase";
+export type Key = DeckKey | "space" | "erase" | "approve";
 interface QuestionTerminal {
   read: () => CliQuestion | null;
   press: (key: Key) => Promise<void>;
@@ -449,6 +453,20 @@ async function moveTo(question: CliQuestion, index: number, terminal: QuestionTe
   if (!sameQuestion(question, now)) return false;
   while (now!.current !== index) {
     const next: number = now!.current + (index > now!.current ? 1 : -1);
+    // The first ones only move the cursor through what is written.
+    for (let n = 0; question.written && n < 12 && now?.current !== next; n++) {
+      await terminal.press(index > now!.current ? "down" : "up");
+      await wait(400);
+      now = terminal.read();
+      if (!sameQuestion(question, now)) return false;
+    }
+    if (question.written) {
+      // One that comes late would move it once more.
+      await wait(400);
+      now = terminal.read();
+      if (!sameQuestion(question, now) || now!.current !== next) return false;
+      continue;
+    }
     await terminal.press(index > now!.current ? "down" : "up");
     for (let i = 0; i < 40 && now?.current !== next; i++) {
       await wait(50);
@@ -471,6 +489,11 @@ export async function chooseOption(question: CliQuestion, index: number, termina
   if (key) {
     if (!sameQuestion(question, terminal.read())) return false;
     await terminal.press(key);
+    return true;
+  }
+  if (question.written && question.options[index] === "Approve") {
+    if (!sameQuestion(question, terminal.read())) return false;
+    await terminal.press("approve");
     return true;
   }
   // Space would be written into the user's own words there.
