@@ -493,12 +493,14 @@ export default function ChatPane({
                       </div>
                     );
                   })}
+                  {turn.waits && <StatusMark status="working" lang={lang} />}
                   {turn.reply
                     ? turn.cut &&
                       wentOnWith(turn, turns[i + 1]) && (
                         <p className="text-xs text-zinc-500">{tr(lang, "답변을 멈추고 아래 지시로 이어졌습니다", "Stopped here to go on with the message below")}</p>
                       )
                     : !answerOf(turn) &&
+                      !turn.waits &&
                       (last ? !!turn.stopped && !working : true) && (
                         <p className="text-xs text-zinc-500">
                           {wentOnWith(turn, turns[i + 1])
@@ -508,18 +510,18 @@ export default function ChatPane({
                               : tr(lang, "답변 없이 끝났습니다", "Ended without an answer")}
                         </p>
                       )}
-                  <TurnChanges
+                  {!turn.aside && <TurnChanges
                     lang={lang}
                     sessionId={sessionId}
                     cli={cli}
                     cwd={cwd}
                     turn={turn}
-                    near={turns.slice(Math.max(0, i - 5), i + 6)}
+                    near={turns.slice(Math.max(0, i - 5), i + 6).filter((t) => !t.aside)}
                     finished={!last || (status !== "working" && status !== "blocked")}
                     agentBusy={agentBusy}
                     onOpen={onOpenChange}
                     onChanged={onChanged}
-                  />
+                  />}
                   <CommandNotes lang={lang} notes={notes.filter((n) => !n.open && n.after === turn.at)} />
                 </article>
               );

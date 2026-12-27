@@ -90,6 +90,10 @@ pub struct ReplyTurn {
     pub earlier: Vec<Answered>,
     /// When it went on after them.
     pub since: Option<String>,
+    /// Asked beside the conversation, which goes on without it (omp's `?` and `/btw`).
+    pub aside: bool,
+    /// An `aside` that is still being answered.
+    pub waits: bool,
 }
 
 impl ReplyTurn {
@@ -737,6 +741,94 @@ fn read_earlier(id: String, path: &Path, parse: fn(&Value) -> Vec<Entry>, before
     }
 }
 
+/// A file that long is not an answer.
+const MAX_ASIDE_BYTES: u64 = 1024 * 1024;
+/// One that was not finished by then never will be.
+const ASIDE_MS: i64 = 120_000;
+
+/// What the user asked omp with `?` or `/btw`: `<conversation>/btw-history/entry-*.json`.
+fn omp_asides(conversation: &Path) -> Vec<ReplyTurn> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    let mut asides: Vec<ReplyTurn> = fs::read_dir(conversation.with_extension("").join("btw-history"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json") && fs::metadata(p).is_ok_and(|m| m.len() <= MAX_ASIDE_BYTES))
+        .filter_map(|p| {
+            let entry: Value = serde_json::from_slice(&fs::read(p).ok()?).ok()?;
+            let asked = entry["createdAt"].as_i64()?;
+            let answer = str_at(&entry, "/answer").trim().to_string();
+            Some(ReplyTurn {
+                prompt: format!("? {}", text_at(&entry, "question")?),
+                waits: answer.is_empty() && entry["status"] != "complete" && now - asked < ASIDE_MS,
+                reply: answer,
+                at: Some(time_of(asked)),
+                ended: Some(time_of(entry["updatedAt"].as_i64().unwrap_or(asked))),
+                aside: true,
+                ..ReplyTurn::default()
+            })
+        })
+        .collect();
+    asides.sort_by(|a, b| a.at.cmp(&b.at));
+    asides
+}
+
+/// Puts them where they were asked. One that was asked while the agent worked goes before that turn, which
+/// goes on and stays the last. `until`: the turns are an earlier page that ends there.
+fn put_asides(replies: &mut Replies, asides: Vec<ReplyTurn>, works: bool, until: Option<&str>) {
+    let real = std::mem::take(&mut replies.turns);
+    let begins = real.first().and_then(|t| t.at.clone());
+    let mut places: Vec<Vec<ReplyTurn>> = vec![Vec::new(); real.len() + 1];
+    for aside in asides {
+        if until.is_some_and(|until| aside.at.as_deref() >= Some(until)) || (replies.more && aside.at < begins) {
+            continue;
+        }
+        let mut place = real.iter().position(|t| aside.at < t.at || aside.at < t.ended).unwrap_or(real.len());
+        if works && place == real.len() {
+            place = place.saturating_sub(1);
+        }
+        // Earlier pages are read from the place of the first turn.
+        places[if replies.more { place.max(1) } else { place }].push(aside);
+    }
+    let mut from = 0;
+    let mut real = real.into_iter();
+    for asides in places {
+        // A line is longer than there are asides, so no two turns have the same place.
+        for mut aside in asides {
+            aside.from = from;
+            from += 1;
+            replies.turns.push(aside);
+        }
+        if let Some(turn) = real.next() {
+            from = turn.from + 1;
+            replies.turns.push(turn);
+        }
+    }
+}
+
+/// When the line at this place of the file was written.
+fn time_at(path: &Path, place: u64) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    file.seek(SeekFrom::Start(place)).ok()?;
+    let mut line = String::new();
+    BufReader::new(file.take(MAX_TAIL_BYTES)).read_line(&mut line).ok()?;
+    text_at(&serde_json::from_str(&line).ok()?, "timestamp")
+}
+
+fn with_asides(mut replies: Replies, command: &str, cwd: &str, works: bool, before: Option<u64>) -> Replies {
+    if command != "omp" {
+        return replies;
+    }
+    let path = conversations(command, cwd, Some(&replies.id))
+        .and_then(|(_, files, _)| files.into_iter().find(|p| conversation_id(p).as_deref() == Some(&replies.id)));
+    if let Some(path) = path {
+        let until = before.and_then(|place| time_at(&path, place));
+        put_asides(&mut replies, omp_asides(&path), works, until.as_deref());
+    }
+    replies
+}
+
 fn text_at(v: &Value, key: &str) -> Option<String> {
     v[key].as_str().filter(|t| !t.is_empty()).map(str::to_string)
 }
@@ -1120,6 +1212,21 @@ fn millis_of(time: &str) -> Option<i64> {
     Some((((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + millis)
 }
 
+/// The other way round.
+fn time_of(millis: i64) -> String {
+    let (days, rest) = (millis.div_euclid(86_400_000), millis.rem_euclid(86_400_000));
+    // Years that begin in March, in groups of 400.
+    let z = days + 719_468;
+    let (era, day) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let of_year = day - (365 * year + year / 4 - year / 100);
+    let m = (5 * of_year + 2) / 153;
+    let month = if m < 10 { m + 3 } else { m - 9 };
+    let year = year + era * 400 + i64::from(month <= 2);
+    let (hour, minute, second) = (rest / 3_600_000, rest / 60_000 % 60, rest / 1000 % 60);
+    format!("{year:04}-{month:02}-{:02}T{hour:02}:{minute:02}:{second:02}.{:03}Z", of_year - (153 * m + 2) / 5 + 1, rest % 1000)
+}
+
 fn cli_home(var: &str, default: &str) -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os(var).filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(dir));
@@ -1270,6 +1377,7 @@ pub async fn read_replies(
 ) -> Result<Option<Replies>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         replies_of_task(&task, &command, &cwd, &screen, known.as_deref(), quick, works, &taken)
+            .map(|replies| with_asides(replies, &command, &cwd, works, None))
     })
     .await
     .map_err(|e| format!("Task join error: {e}"))
@@ -1286,7 +1394,7 @@ pub async fn read_earlier_replies(
     tauri::async_runtime::spawn_blocking(move || {
         let (_, files, parse) = conversations(&command, &cwd, Some(&id))?;
         let path = files.iter().find(|p| conversation_id(p).as_deref() == Some(&id))?;
-        Some(read_earlier(id, path, parse, before))
+        Some(with_asides(read_earlier(id, path, parse, before), &command, &cwd, false, Some(before)))
     })
     .await
     .map_err(|e| format!("Task join error: {e}"))
@@ -1309,6 +1417,45 @@ mod tests {
 
     fn claude_says(blocks: Value) -> Value {
         json!({"type":"assistant","message":{"role":"assistant","content":blocks}})
+    }
+
+    #[test]
+    fn puts_questions_beside_the_conversation_where_they_were_asked() {
+        for time in ["2026-12-27T17:07:31.278Z", "2024-02-29T00:00:00.000Z", "2027-01-01T23:59:59.999Z", "2000-03-01T12:00:00.001Z"] {
+            assert_eq!(time_of(millis_of(time).unwrap()), time);
+        }
+        let dir = std::env::temp_dir().join(format!("reynr-asides-{}", std::process::id()));
+        let entry = |name: &str, time: &str, answer: &str, status: &str| {
+            let at = millis_of(time).unwrap();
+            fs::create_dir_all(dir.join("c/btw-history")).unwrap();
+            let entry = json!({"question":name,"answer":answer,"status":status,"createdAt":at,"updatedAt":at + 5});
+            fs::write(dir.join(format!("c/btw-history/entry-{name}.json")), entry.to_string()).unwrap();
+        };
+        entry("early", "2026-12-27T10:00:30.000Z", "a", "complete");
+        entry("meanwhile", "2026-12-27T10:01:30.000Z", "b", "complete");
+        entry("late", "2026-12-27T10:03:00.000Z", "", "running");
+        let asides = omp_asides(&dir.join("c.jsonl"));
+        fs::remove_dir_all(&dir).unwrap();
+        // It never came to an end, long ago.
+        assert!(asides.iter().all(|a| a.aside && !a.waits));
+        let turn = |prompt: &str, from: u64, at: &str, ended: &str| ReplyTurn {
+            prompt: prompt.into(),
+            from,
+            at: Some(format!("2026-12-27T{at}.000Z")),
+            ended: Some(format!("2026-12-27T{ended}.000Z")),
+            ..ReplyTurn::default()
+        };
+        let put = |works: bool, more: bool, until: Option<&str>| {
+            let turns = vec![turn("one", 100, "10:00:00", "10:00:10"), turn("two", 900, "10:01:00", "10:02:00")];
+            let mut replies = Replies { id: "c".into(), turns, more, end: 1 };
+            put_asides(&mut replies, asides.clone(), works, until);
+            let places: Vec<u64> = replies.turns.iter().map(|t| t.from).collect();
+            assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
+            replies.turns.into_iter().map(|t| t.prompt).collect::<Vec<_>>().join(", ")
+        };
+        assert_eq!(put(false, false, None), "one, ? early, ? meanwhile, two, ? late");
+        assert_eq!(put(true, false, None), "one, ? early, ? meanwhile, ? late, two");
+        assert_eq!(put(false, true, Some("2026-12-27T10:02:30.000Z")), "one, ? early, ? meanwhile, two");
     }
 
     #[test]

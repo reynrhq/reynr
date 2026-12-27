@@ -668,6 +668,10 @@ export interface ReplyTurn {
   earlier?: Answered[];
   /** When it went on after them. */
   since?: string | null;
+  /** Asked beside the conversation, which goes on without it (omp's `?` and `/btw`). */
+  aside?: boolean;
+  /** An `aside` that is still being answered. */
+  waits?: boolean;
 }
 
 export interface Replies {
