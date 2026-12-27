@@ -145,10 +145,13 @@ export function readList(screen: string, cli: ReplyCli): CliList | null {
   const middle = cli === "omp" && from.start > 0 ? lines[from.start - 1].indexOf("┬") : -1;
   let rows = lines.slice(from.start, footer);
   let bar = "";
+  /** The models of omp are in the right of two panes. Without a bar beside them all are shown. */
+  let right = false;
   if (middle > 0) {
     from.title = "Models";
     rows = rows.filter((l) => !/^├/.test(l));
     const side = rows.some((l) => /^\s*❯/.test(l.slice(middle + 1))) ? 1 : 0;
+    right = side === 1;
     if (side) bar = rows.map((l) => /([█│])\s*│$/.exec(l.slice(middle + 1))?.[1] ?? " ").join("").trim();
     rows = rows.map((l) => (side ? l.slice(middle + 1).replace(/\s*[█│]?\s*│$/, "") : l.slice(1, middle)).trimEnd());
   }
@@ -242,7 +245,8 @@ export function readList(screen: string, cli: ReplyCli): CliList | null {
     if (!apart(first - 1)) break;
     let next = first - 1;
     while (next > 0 && within(body[next - 1])) next--;
-    if (next === first - 1 || !(apart(next - 1) || next === 0)) break;
+    // omp draws a line below its first model and leaves a line free above it.
+    if (next === first - 1 || !(apart(next - 1) || next === 0 || (right && body[next - 1] === ""))) break;
     first = next;
   }
   for (;;) {
@@ -280,8 +284,8 @@ export function readList(screen: string, cli: ReplyCli): CliList | null {
     const time = /^(?:\d+\w+ ago|just now|now)$/.exec(item.label);
     if (time && item.note) [item.label, item.note] = [item.note, item.label];
   }
-  list.above = /^\s*↑/.test(body[first - 1] ?? "") || bar.startsWith("│") || (middle > 0 && !bar && list.items[0].label !== "✦ Roles");
-  list.below = /^\s*↓/.test(body[last + 1] ?? "") || bar.endsWith("│") || (last === body.length - 1 && (middle > 0 ? !bar : cli === "copilot" && /^\s?╰─/.test(lines[footer - 1])));
+  list.above = /^\s*↑/.test(body[first - 1] ?? "") || bar.startsWith("│") || (middle > 0 && !right && list.items[0].label !== "✦ Roles");
+  list.below = /^\s*↓/.test(body[last + 1] ?? "") || bar.endsWith("│") || (last === body.length - 1 && (middle > 0 ? !right : cli === "copilot" && /^\s?╰─/.test(lines[footer - 1])));
   list.about = text(body.slice(0, first - (list.above ? 1 : 0))).trim();
   const after = body.slice(last + 1).map((l) => l.trim());
   list.adjust = after.map((l) => /^(?:\S )?(.+?)\s+←\/→ to adjust$/.exec(l)?.[1]).find(Boolean) ?? null;

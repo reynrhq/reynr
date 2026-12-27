@@ -177,3 +177,18 @@ it("offers the Tab key only where the page names it", () => {
   expect(usesTab("  ←/→ tabs · enter details · tab toggle · esc close")).toBe(true);
   expect(usesTab("│ ⏎/␣ to change · ⇥ to jump sections · ⎋ to close │")).toBe(true);
 });
+
+it("reads all models of omp whichever is marked, with the line it draws below the first", () => {
+  const screen = (marked: number) => {
+    const row = (left: string, right: string) => `│ ${left.padEnd(27)}│ ${right.padEnd(52)}│`;
+    const model = (i: number) => `${i === marked ? "❯" : " "} fake-${i + 1}                              200k ◫  free`;
+    const rows = ["  fake · 2 models", "  Kind: ◀ all ▶  chat ┆ tiny ┆ …", "  🔍 >", "", model(0), `  ${"─".repeat(46)}`, model(1), "", "  Fake · 200k ctx"];
+    return [`╭─ Models ${"─".repeat(19)}┬${"─".repeat(53)}╮`, ...rows.map((r, i) => row(`  ● Provider ${i}`, r)), `├${"─".repeat(28)}┴${"─".repeat(53)}┤`,
+      `│ ⏎ assign roles · ↑/↓ models · ← providers · type to search · ⌥←/⌥→ kind · F5 re… │`, `╰${"─".repeat(82)}╯`].join("\n");
+  };
+  for (const marked of [0, 1]) {
+    const list = readList(screen(marked), "omp")!;
+    expect(list.items.map((i) => i.label)).toEqual(["fake-1", "fake-2"]);
+    expect([list.current, list.above, list.below]).toEqual([marked, false, false]);
+  }
+});
