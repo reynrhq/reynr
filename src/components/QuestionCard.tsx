@@ -1,3 +1,4 @@
+import { waitsFor } from "../lib/sessions";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LineIcon } from "./Icons";
 import { answerInWords, chooseOption, readQuestion, sameQuestion, submitChosen, type CliQuestion } from "../lib/cliQuestion";
@@ -82,7 +83,7 @@ export function QuestionCard({
         <div role="alert" className="max-w-[720px] mx-auto pl-4 pr-2 py-2 rounded-2xl bg-zinc-800 flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px]">
           <LineIcon name="warning" className="w-3.5 h-3.5 text-amber-300" />
           <span className="flex-1 min-w-40 line-clamp-3 break-words text-zinc-200">
-            {message || tr(lang, "에이전트가 확인을 기다립니다", "The agent is waiting for you")}
+            {waitsFor(message) || tr(lang, "에이전트가 확인을 기다립니다", "The agent is waiting for you")}
           </span>
           <button type="button" onClick={onShowTerminal} className="reynr-btn-primary reynr-btn-small ml-auto shrink-0">
             {tr(lang, "터미널에서 답하기", "Reply in the terminal")}

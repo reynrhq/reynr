@@ -13,6 +13,7 @@ import { taskName, taskLabel, folderLabel } from "../lib/taskNames";
 import { folderNameFromPath, type Project } from "../lib/projects";
 import {
   canMove, QUICK_CHAT_PROJECT_ID,
+  waitsFor,
   type TerminalSession,
 } from "../lib/sessions";
 import type { UiLanguage } from "../lib/settings";
@@ -256,8 +257,8 @@ export function ProjectSidebar({
               <StatusMark status={s.status} lang={lang} unknown={isStatusUnknown(s)} />
             </span>
           </span>
-          {s.statusMessage && (
-            <span className="block mt-0.5 pl-[22px] text-xs text-zinc-500 truncate">{s.statusMessage}</span>
+          {waitsFor(s.statusMessage) && (
+            <span className="block mt-0.5 pl-[22px] text-xs text-zinc-500 truncate">{waitsFor(s.statusMessage)}</span>
           )}
         </button>
         <button
@@ -298,7 +299,7 @@ export function ProjectSidebar({
                   <button
                     type="button"
                     onClick={() => onOpenQueued(s)}
-                    title={s.statusMessage ?? undefined}
+                    title={waitsFor(s.statusMessage) ?? undefined}
                     className="w-full h-7 px-2.5 rounded-lg flex items-center gap-2 text-left text-xs hover:bg-raised/50 transition"
                   >
                     <SessionKindIcon command={s.command} title={s.title} />

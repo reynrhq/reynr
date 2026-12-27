@@ -2435,6 +2435,7 @@ export default function App() {
                     hideFiles();
                     insertPath(activeSessionId, path);
                   }}
+                  refreshTrigger={gitRefreshTick}
                   findFile={findFile}
                   onFindFile={() => setFindFile(false)}
                   foundName={foundName}

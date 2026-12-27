@@ -176,3 +176,9 @@ export function withResumeArgs(
     ),
   }));
 }
+
+/** What an agent waits for, without the words of the CLI that say no more than the status beside it. */
+export function waitsFor(message: string | null | undefined): string | null {
+  if (!message || /^dialog open$/i.test(message)) return null;
+  return message.replace(/^approve (?=[\w.-]+:)/, "");
+}

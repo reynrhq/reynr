@@ -59,20 +59,22 @@ describe("activity", () => {
     // Two instructions three seconds apart: the change belongs to the second.
     const second = record(3100);
     expect(recordOf([second], "claude", turn(0, 1))).toBeNull();
-    expect(recordOf([second], "claude", turn(0, null), undefined, at(3))).toBeNull();
+    expect(recordOf([second], "claude", turn(0, null), undefined, [turn(0, null), turn(3, 5)])).toBeNull();
     expect(recordOf([second], "claude", turn(3, 5))).toBe(second);
   });
   it("puts work that went on with the next message below the last one only", () => {
     // Written at 0, the next one taken up at 2 while a question was open, all of it done at 24.
     const long = record(300);
     long.turn!.ended_ms = Date.parse(at(24));
-    expect(recordOf([long], "claude", turn(0, 2), undefined, at(2.3))).toBeNull();
-    expect(recordOf([long], "claude", turn(2.3, 24))).toBe(long);
-    // Also when the next one came long after the start.
-    expect(recordOf([long], "claude", turn(0, 15), undefined, at(15))).toBeNull();
-    expect(recordOf([long], "claude", turn(15, 24))).toBe(long);
+const used = (from: number, to: number, tools: number) => ({ ...turn(from, to), tools });
+    const place = (...all: ReturnType<typeof used>[]) => all.map((t) => recordOf([long], "claude", t, undefined, all) !== null);
+    expect(place(used(0, 2, 1), used(2.3, 24, 1))).toEqual([false, true]);
+    // Also when the next one came long after the start, or the first one is not read any more.
+    expect(place(used(0, 15, 1), used(15, 24, 1))).toEqual([false, true]);
+    expect(place(used(15, 24, 1))).toEqual([true]);
+    // One that was only answered changed nothing.
+    expect(place(used(0, 15, 1), used(15, 24, 0))).toEqual([true, false]);
     // The next message that came after it was done has its own.
-    expect(recordOf([long], "claude", turn(0, 24), undefined, at(24.1))).toBe(long);
-    expect(recordOf([long], "claude", turn(24.1, 30))).toBeNull();
+    expect(place(used(0, 24, 1), used(24.1, 30, 1))).toEqual([true, false]);
   });
 });

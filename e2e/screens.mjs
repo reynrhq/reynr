@@ -1056,6 +1056,17 @@ await Promise.all([
     t.ok("the changes are below the last message", await until(async () => (await cards("Hello").count()) === 1, 5));
     await t.page.waitForTimeout(3000);
     t.ok("and only there", (await cards("Write a line").count()) === 0 && (await cards("Hello").count()) === 1);
+    // The file tree shows an undo at once, not with its next look around.
+    await t.page.evaluate(() => { const quick = window.__TAURI_INTERNALS__.invoke; window.__looks = 0; window.__TAURI_INTERNALS__.invoke = async (c, ...a) => { if (c === "list_project_files") window.__looks = window.__looks || Date.now(); if (c === "git_undo_turn") { window.__looks = 0; window.__undone = Date.now(); return { conflicts: [], undone: 1, ref_name: "refs/reynr/turns/back" }; } return quick(c, ...a); }; });
+    await t.page.getByRole("button", { name: "Files", exact: true }).first().click().catch(() => {});
+    // Just after one of its regular looks, so that the next one is not taken for it.
+    await t.page.evaluate(() => { window.__looks = 0; });
+    await until(() => t.page.evaluate(() => window.__looks), 7);
+    await t.page.waitForTimeout(300);
+    await cards("Hello").getByRole("button", { name: "Undo only this" }).click();
+    await until(() => t.page.evaluate(() => window.__looks && window.__undone), 6);
+    const looked = await t.page.evaluate(() => window.__looks - window.__undone);
+    t.ok("the file tree looks again after an undo", looked >= 0 && looked < 900, looked);
   }),
 
   // Markdown has no way to break a line in a table, so models write <br>.

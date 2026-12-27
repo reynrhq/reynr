@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getCheckpointChanges, listGitCheckpoints, type ChangedFile, type GitCheckpoint, type ReplyTurn } from "./tauri";
+import { getCheckpointChanges, listGitCheckpoints, type ChangedFile, type GitCheckpoint, type ReplyTurn, type TurnInfo } from "./tauri";
 import type { ReplyCli } from "./terminalText";
 
 export interface TurnDiff {
@@ -19,32 +19,37 @@ function recent(cwd: string): Promise<GitCheckpoint[]> {
   return list;
 }
 
-/** How long work must go on after the next message to be part of it. */
+/** How long work must go on after a message to be part of it. */
 const WENT_ON_MS = 1000;
+
+/** A message near the one asked about: when it came, and whether the agent used a tool for it. */
+export type NearTurn = Pick<ReplyTurn, "at" | "ended" | "tools">;
+
+/**
+ * Below which message the recorded work is shown. A record starts close to its message; instructions
+ * can be seconds apart. It can span several, when the next one was taken up while the agent worked.
+ * Then it belongs to the last of them that used a tool, so that the same changes are not shown twice.
+ */
+function placeOf(work: TurnInfo, turns: NearTurn[]): NearTurn | undefined {
+  const all = turns.filter((t) => t.at).map((t) => ({ t, at: Date.parse(t.at!), ended: t.ended ? Date.parse(t.ended) : Infinity }));
+  const off = (x: { at: number }) => Math.abs(work.started_ms - x.at);
+  const first = all.filter((x) => off(x) < 5000 && work.started_ms <= x.ended + 300).reduce<(typeof all)[0] | null>((a, x) => (a && off(a) <= off(x) ? a : x), null);
+  const during = all.filter((x) => x.at > (first?.at ?? work.started_ms) && x.at < work.ended_ms - WENT_ON_MS);
+  const some = first ? [first, ...during] : during;
+  return (some.filter((x) => x.t.tools > 0).pop() ?? some[some.length - 1])?.t;
+}
 
 /**
  * The record Reynr made of the same work. One that also has the changes of other tasks is found
- * only with the id of the session, for places that say so. Work that began after this turn ended, or
- * closer to the next one (`nextAt`), belongs to a later turn: instructions can be seconds apart.
- * One record can span several messages, when the next one was taken up while the agent worked. It
- * belongs to the last of them, so that the same changes are not shown twice.
+ * only with the id of the session, for places that say so. `turns` are the messages around this one.
  */
-export function recordOf(list: GitCheckpoint[], cli: ReplyCli, turn: ReplyTurn, sessionId?: string, nextAt?: string | null): GitCheckpoint | null {
-  const at = turn.at ? Date.parse(turn.at) : NaN;
-  const ended = turn.ended ? Date.parse(turn.ended) : Infinity;
-  const next = nextAt ? Date.parse(nextAt) : Infinity;
-  const own = list.filter(
+export function recordOf(list: GitCheckpoint[], cli: ReplyCli, turn: NearTurn, sessionId?: string, turns: NearTurn[] = [turn]): GitCheckpoint | null {
+  const found = list.filter(
     ({ turn: t }) =>
       t?.kind === "turn" &&
-      !(t.ended_ms <= at) &&
-      // It went on with the next message, below which it is shown then.
-      !(t.ended_ms > next + WENT_ON_MS) &&
-      (sessionId && t.session ? t.session === sessionId : t.command?.includes(cli) && t.together.length === 0)
+      (sessionId && t.session ? t.session === sessionId : t.command?.includes(cli) && t.together.length === 0) &&
+      placeOf(t, turns)?.at === turn.at
   );
-  const near = own.filter(
-    ({ turn: t }) => Math.abs(t!.started_ms - at) < 5000 && t!.started_ms <= ended + 300 && Math.abs(t!.started_ms - at) <= Math.abs(t!.started_ms - next)
-  );
-  const found = near.length > 0 ? near : own.filter(({ turn: t }) => t!.started_ms < at && t!.ended_ms > at + WENT_ON_MS);
   return found.length === 1 ? found[0] : null;
 }
 
@@ -59,18 +64,26 @@ export function useTurnDiff(
   turn: ReplyTurn,
   finished: boolean,
   sessionId?: string,
-  nextAt?: string | null
+  turns: NearTurn[] = [turn]
 ): TurnDiff | null {
   const { at, ended } = turn;
-  const key = JSON.stringify([cwd, cli, at, ended, sessionId, nextAt]);
+  const key = JSON.stringify([cwd, cli, at, ended, sessionId]);
+  const around = JSON.stringify(turns.map((t) => ({ at: t.at, ended: t.ended, tools: t.tools })));
   const [diff, setDiff] = useState<TurnDiff | null>(() => (finished && known.get(key)) || null);
   useEffect(() => {
     setDiff((finished && known.get(key)) || null);
     if (!finished || !at) return;
     let stale = false;
     const load = async () => {
-      const record = recordOf(await recent(cwd), cli, { at, ended } as ReplyTurn, sessionId, nextAt);
-      if (!record || stale) return;
+      const list = await recent(cwd);
+      if (stale) return;
+      const near: NearTurn[] = JSON.parse(around);
+      const record = recordOf(list, cli, near.find((t) => t.at === at) ?? { at, ended, tools: 0 }, sessionId, near);
+      if (!record) {
+        // It went on with a later message, or nothing could be read.
+        if (list.length > 0 && known.delete(key)) setDiff(null);
+        return;
+      }
       const files = await getCheckpointChanges(cwd, record.ref_name, false).catch(() => []);
       if (stale || files.length === 0) return;
       const next = {
@@ -90,6 +103,6 @@ export function useTurnDiff(
       stale = true;
       clearTimeout(again);
     };
-  }, [cwd, cli, at, ended, finished, sessionId, nextAt, key]);
+  }, [cwd, cli, at, ended, finished, sessionId, around, key]);
   return diff;
 }

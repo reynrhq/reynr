@@ -502,7 +502,7 @@ export default function ChatPane({
                     cli={cli}
                     cwd={cwd}
                     turn={turn}
-                    nextAt={turns[i + 1]?.at ?? null}
+                    near={turns.slice(Math.max(0, i - 5), i + 6)}
                     finished={!last || (status !== "working" && status !== "blocked")}
                     agentBusy={agentBusy}
                     onOpen={onOpenChange}
