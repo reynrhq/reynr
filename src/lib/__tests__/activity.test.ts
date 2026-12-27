@@ -72,6 +72,9 @@ const used = (from: number, to: number, tools: number) => ({ ...turn(from, to), 
     // Also when the next one came long after the start, or the first one is not read any more.
     expect(place(used(0, 15, 1), used(15, 24, 1))).toEqual([false, true]);
     expect(place(used(15, 24, 1))).toEqual([true]);
+    // Two that waited together are taken up at the same moment.
+    const together = [{ ...used(2, 2, 0), from: 1 }, { ...used(2, 24, 3), from: 2 }];
+    expect(together.map((t) => recordOf([long], "claude", t, undefined, together) !== null)).toEqual([false, true]);
     // One that was only answered changed nothing.
     expect(place(used(0, 15, 1), used(15, 24, 0))).toEqual([true, false]);
     // The next message that came after it was done has its own.

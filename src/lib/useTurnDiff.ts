@@ -23,7 +23,7 @@ function recent(cwd: string): Promise<GitCheckpoint[]> {
 const WENT_ON_MS = 1000;
 
 /** A message near the one asked about: when it came, and whether the agent used a tool for it. */
-export type NearTurn = Pick<ReplyTurn, "at" | "ended" | "tools">;
+export type NearTurn = Pick<ReplyTurn, "at" | "ended" | "tools"> & { from?: number };
 
 /**
  * Below which message the recorded work is shown. A record starts close to its message; instructions
@@ -34,10 +34,13 @@ function placeOf(work: TurnInfo, turns: NearTurn[]): NearTurn | undefined {
   const all = turns.filter((t) => t.at).map((t) => ({ t, at: Date.parse(t.at!), ended: t.ended ? Date.parse(t.ended) : Infinity }));
   const off = (x: { at: number }) => Math.abs(work.started_ms - x.at);
   const first = all.filter((x) => off(x) < 5000 && work.started_ms <= x.ended + 300).reduce<(typeof all)[0] | null>((a, x) => (a && off(a) <= off(x) ? a : x), null);
-  const during = all.filter((x) => x.at > (first?.at ?? work.started_ms) && x.at < work.ended_ms - WENT_ON_MS);
+  const during = all.filter((x) => x !== first && x.at >= (first?.at ?? work.started_ms) && x.at < work.ended_ms - WENT_ON_MS);
   const some = first ? [first, ...during] : during;
   return (some.filter((x) => x.t.tools > 0).pop() ?? some[some.length - 1])?.t;
 }
+
+/** Messages that waited together are taken up at the same moment. */
+const isSame = (a: NearTurn | undefined, b: NearTurn) => a?.at === b.at && (a?.from === undefined || b.from === undefined || a.from === b.from);
 
 /**
  * The record Reynr made of the same work. One that also has the changes of other tasks is found
@@ -48,7 +51,7 @@ export function recordOf(list: GitCheckpoint[], cli: ReplyCli, turn: NearTurn, s
     ({ turn: t }) =>
       t?.kind === "turn" &&
       (sessionId && t.session ? t.session === sessionId : t.command?.includes(cli) && t.together.length === 0) &&
-      placeOf(t, turns)?.at === turn.at
+      isSame(placeOf(t, turns), turn)
   );
   return found.length === 1 ? found[0] : null;
 }
@@ -66,9 +69,9 @@ export function useTurnDiff(
   sessionId?: string,
   turns: NearTurn[] = [turn]
 ): TurnDiff | null {
-  const { at, ended } = turn;
-  const key = JSON.stringify([cwd, cli, at, ended, sessionId]);
-  const around = JSON.stringify(turns.map((t) => ({ at: t.at, ended: t.ended, tools: t.tools })));
+  const { at, ended, from } = turn;
+  const key = JSON.stringify([cwd, cli, at, ended, sessionId, from]);
+  const around = JSON.stringify(turns.map((t) => ({ at: t.at, ended: t.ended, tools: t.tools, from: t.from })));
   const [diff, setDiff] = useState<TurnDiff | null>(() => (finished && known.get(key)) || null);
   useEffect(() => {
     setDiff((finished && known.get(key)) || null);
@@ -78,7 +81,7 @@ export function useTurnDiff(
       const list = await recent(cwd);
       if (stale) return;
       const near: NearTurn[] = JSON.parse(around);
-      const record = recordOf(list, cli, near.find((t) => t.at === at) ?? { at, ended, tools: 0 }, sessionId, near);
+      const record = recordOf(list, cli, near.find((t) => t.at === at && t.from === from) ?? { at, ended, tools: 0, from }, sessionId, near);
       if (!record) {
         // It went on with a later message, or nothing could be read.
         if (list.length > 0 && known.delete(key)) setDiff(null);
