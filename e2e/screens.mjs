@@ -366,6 +366,21 @@ await Promise.all([
     for (const name of ["Plan", "Edit roles", "Close"]) t.ok(`leaves ${name} in a dialog free`, await open(dialog.getByRole("button", { name, exact: true }).first()));
     t.ok("is still there", await notice.isVisible());
   }),
+  // An error is no question: nothing turns any more and the next message goes out.
+  test("failed", { setup: `window.__demo.metas[2].status = { status: "failed", message: '429 {"error":{"message":"The limit is reached"}}', source: "osc" };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const why = page.locator("[data-failed]").filter({ visible: true });
+    ok("says why it stopped", await until(async () => (await why.innerText().catch(() => "")) === "The limit is reached"), await why.allInnerTexts());
+    ok("nothing turns", (await page.locator(".reynr-chat .animate-spin").count()) === 0);
+    ok("the list shows it too", (await page.getByRole("img", { name: "Stopped by an error" }).filter({ visible: true }).count()) > 0);
+    ok("in words only", !(await page.locator("aside").first().innerText()).includes("429"));
+    await t.look?.("failed");
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    await box.fill("go on");
+    await box.press("Enter");
+    ok("the next message is sent", await until(async () => (await t.calls("prompt_session")).length === 1), await t.calls("prompt_session"));
+  }),
   test("stop-helpers", { setup: `window.__demo.metas[2].status.status = "working"; window.__demo.screens.s3 = "❯ go\\r\\n⏺ Started\\r\\n✻ Waiting for 2 background agents to finish\\r\\n${"─".repeat(40)}\\r\\n❯ \\r\\n${"─".repeat(40)}\\r\\n  ⏸ manual mode on\\r\\n";` }, async (t) => {
     await t.row("s3").click();
     await t.button(EN.chat).click();
@@ -847,7 +862,7 @@ await Promise.all([
     await page.keyboard.press("Enter");
     ok("and Enter takes it", await until(async () => /^(?:down,down,enter|3)$/.test(await keys())), await keys());
   }),
-  test("list-keys", { setup: `const rule = "▔".repeat(60); let at = 0, open = true; const names = ["Default (recommended)", "Opus", "Sonnet"];
+  test("list-keys", { width: 1500, setup: `const rule = "▔".repeat(60); let at = 0, open = true; const names = ["Default (recommended)", "Opus", "Sonnet"];
     const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + n.padEnd(24) + (i ? "" : "✔") + "  About " + n).join("\\r\\n") + "\\r\\n\\r\\n  ◐ Medium effort (default) ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
     window.__demo.screens.s3 = draw(); window.__keys = [];
     const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (/\\[B|OB/.test(a.data)) at++; else if (/\\[A|OA/.test(a.data)) at--; else if (/^(\\r|s|\\x1b)$/.test(a.data)) open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
@@ -866,13 +881,14 @@ await Promise.all([
     await t.look?.("list-keys");
     await page.keyboard.press("ArrowRight");
     ok("left and right change how much it thinks", await until(async () => (await keys()) === "right"), await keys());
-    await page.waitForTimeout(300);
+    // A busy computer takes longer, and the card takes one key at a time.
+    await until(() => card.getByRole("button", { name: "Raise" }).isEnabled());
     await page.keyboard.press("Enter");
     ok("Enter takes the marked one", await until(async () => (await keys()) === "right,down,enter"), await keys());
     ok("the card goes", await until(async () => (await card.count()) === 0));
     ok("and the message box has the keyboard", await until(() => page.evaluate(() => Boolean(document.activeElement?.closest(".reynr-composer")))));
   }),
-  test("list-number", { setup: `const rule = "▔".repeat(60); let at = 0, open = true; const names = ["Default (recommended)", "Opus", "Sonnet"];
+  test("list-number", { width: 1500, setup: `const rule = "▔".repeat(60); let at = 0, open = true; const names = ["Default (recommended)", "Opus", "Sonnet"];
     const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + n.padEnd(24) + (i ? "" : "✔") + "  About " + n).join("\\r\\n") + "\\r\\n\\r\\n  ◐ Medium effort (default) ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
     window.__demo.screens.s3 = draw(); window.__keys = [];
     const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (/\\[B|OB/.test(a.data)) at++; else if (/\\[A|OA/.test(a.data)) at--; else if (/^(\\r|s|\\x1b)$/.test(a.data)) open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
@@ -884,7 +900,7 @@ await Promise.all([
     await page.keyboard.press("3");
     ok("a number takes its choice", await until(async () => (await page.evaluate(() => window.__keys.filter((k) => /\[B|OB|^\r$/.test(k)).length)) === 3), await page.evaluate(() => window.__keys));
   }),
-  test("list", { setup: `const rule = "▔".repeat(60); let at = 0, open = true; const names = ["Default (recommended)", "Opus", "Sonnet"];
+  test("list", { width: 1500, setup: `const rule = "▔".repeat(60); let at = 0, open = true; const names = ["Default (recommended)", "Opus", "Sonnet"];
     const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + n.padEnd(24) + (i ? "" : "✔") + "  About " + n).join("\\r\\n") + "\\r\\n\\r\\n  ◐ Medium effort (default) ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
     window.__demo.screens.s3 = draw(); window.__keys = [];
     const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (/\\[B|OB/.test(a.data)) at++; else if (/\\[A|OA/.test(a.data)) at--; else if (/^(\\r|s|\\x1b)$/.test(a.data)) open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
@@ -1065,6 +1081,23 @@ await Promise.all([
   // In a narrow pane a CLI cuts off its keys and names, so a command has the terminal behind the chat
   // take its usual size until its list is closed.
   test("list-has-room", { width: 900, setup: `const quick = window.__TAURI_INTERNALS__.invoke; window.__sizes = []; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "resize_session" && a.sessionId === "s3") window.__sizes.push([a.cols, a.rows]); if (c === "prompt_session") { setTimeout(() => window.__demo.out("s3", "\\x1b[2J\\x1b[H Select a model\\r\\n ❯ 1. One\\r\\n   2. Two\\r\\n\\r\\n Enter to confirm · Esc to cancel"), 200); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await page.getByRole("button", { name: EN.chat, exact: true }).filter({ visible: true }).first().click();
+    const size = () => page.evaluate(() => window.__sizes[window.__sizes.length - 1] ?? [0, 0]);
+    await page.waitForTimeout(700);
+    const [narrow] = await size();
+    ok("the terminal is narrow at first", narrow > 0 && narrow < 60, await size());
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    await box.fill("/model x");
+    await box.press("Enter");
+    ok("it has room while the list is open", await until(async () => { const [c, r] = await size(); return c >= 80 && r >= 28; }), await size());
+    await page.waitForTimeout(800);
+    await page.evaluate(() => window.__demo.out("s3", "\x1b[2J\x1b[H❯ hello\r\n\r\n⏺ Hi\r\n\r\n" + "─".repeat(40) + "\r\n❯ \r\n" + "─".repeat(40) + "\r\n  auto mode on"));
+    ok("and is as before once it is closed", await until(async () => (await size())[0] === narrow, 6), await size());
+  }),
+  // The columns must not depend on how a letter is rounded to pixels, as on a screen that is not Retina.
+  test("list-has-room-large", { width: 900, setup: `localStorage.setItem("reynr.settings.v1", JSON.stringify({ ...JSON.parse(localStorage.getItem("reynr.settings.v1") ?? "{}"), fontSize: 15, fontFamily: "menlo" })); const quick = window.__TAURI_INTERNALS__.invoke; window.__sizes = []; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "resize_session" && a.sessionId === "s3") window.__sizes.push([a.cols, a.rows]); if (c === "prompt_session") { setTimeout(() => window.__demo.out("s3", "\\x1b[2J\\x1b[H Select a model\\r\\n ❯ 1. One\\r\\n   2. Two\\r\\n\\r\\n Enter to confirm · Esc to cancel"), 200); return null; } return quick(c, a, ...r); };` }, async (t) => {
     const { page, ok } = t;
     await t.row("s3").click();
     await page.getByRole("button", { name: EN.chat, exact: true }).filter({ visible: true }).first().click();

@@ -336,6 +336,8 @@ impl Mailbox {
             Some((AgentStatus::Blocked, _)) => return Err("reynr:prompt-question"),
             Some((AgentStatus::Working, StatusSource::Osc)) if by_user && self.had_turn => {}
             Some((AgentStatus::Working, _)) => return Err("reynr:prompt-busy"),
+            // With its limit reached it would only fail again. The user can try whenever they like.
+            Some((AgentStatus::Failed, _)) if !by_user => return Err("reynr:prompt-busy"),
             Some((_, StatusSource::Osc)) => {}
             _ => return Err("reynr:prompt-unknown"),
         }
@@ -534,6 +536,7 @@ pub fn handle(
                         Some(AgentStatus::Working) => "working",
                         Some(AgentStatus::Blocked) => "waiting for the user",
                         Some(AgentStatus::Done) => "done",
+                        Some(AgentStatus::Failed) => "stopped by an error",
                         _ => "idle",
                     };
                     let place = m.worktree_branch.as_deref().unwrap_or("project folder");
@@ -1027,6 +1030,7 @@ mod tests {
         assert_eq!(m.free(Some((&AgentStatus::Idle, &osc)), blank, false), Ok(()));
         m.typed("draft", false);
         assert_eq!(m.free(Some((&AgentStatus::Done, &osc)), blank, false), Err("reynr:prompt-draft"));
+        assert_eq!(m.free(Some((&AgentStatus::Failed, &osc)), blank, false), Err("reynr:prompt-busy"), "after an error others wait");
         m.typed("\r", false);
         assert!(!m.typed("1", true) && m.typed("y\r", true));
         assert_eq!(m.free(Some((&AgentStatus::Done, &osc)), blank, false), Ok(()));

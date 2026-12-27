@@ -76,6 +76,18 @@ export interface TerminalPaneProps {
 const EARLY_MS = 2000;
 const MIN_CONTRAST = { dark: 3, light: 4.5 } as const;
 
+/** The size for 80 letters and 30 lines. What a letter takes is rounded to pixels, so it is read from the page. */
+function roomFor(term: Terminal | null, fontSize: number, tall: boolean): { minWidth: number; minHeight: number } {
+  const drawn = term?.element?.querySelector<HTMLElement>(".xterm-screen")?.style;
+  const width = (parseFloat(drawn?.width ?? "") || 0) / (term?.cols || 80);
+  const height = (parseFloat(drawn?.height ?? "") || 0) / (term?.rows || 24);
+  // The scroll bar takes up to 15 px.
+  return {
+    minWidth: Math.max(fontSize * 47, Math.ceil(82 * width) + 15),
+    minHeight: Math.max(fontSize * (tall ? 100 : 37), Math.ceil(30 * height)),
+  };
+}
+
 const DEFAULT_FONT_FAMILY =
   'Menlo, "SFMono-Regular", ui-monospace, "JetBrains Mono", "Cascadia Code", "D2Coding", Consolas, monospace';
 
@@ -738,7 +750,7 @@ export function TerminalPane({
             ref={containerRef}
             className="flex-1 min-h-0 min-w-0 overflow-hidden"
             // At least about 80 letters and 30 lines, whatever the pane has. The chat covers it.
-            style={roomy ? { minWidth: fontSize * 47, minHeight: fontSize * (tall ? 100 : 37) } : undefined}
+            style={roomy ? roomFor(termRef.current, fontSize, tall) : undefined}
           />
           {koreanAt && (
             <p

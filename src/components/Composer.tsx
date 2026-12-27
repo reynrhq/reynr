@@ -172,6 +172,12 @@ export function Composer({
     if (first) starting.push(backendMessage(lang, "reynr:prompt-question"));
     let end = Date.now() + STARTING_MS;
     let seen = 0;
+    let boxSince: number | null = null;
+    const ready = () => {
+      const lines = screenLines(sessionId);
+      boxSince = startScreen(lines, cli) === "ready" ? (boxSince ?? Date.now()) : null;
+      return canTakeFirst(lines, cli, boxSince === null ? 0 : Date.now() - boxSince);
+    };
     try {
       for (;;) {
         if (first && asksNow()) {
@@ -179,7 +185,7 @@ export function Composer({
           end = Date.now() + STARTING_MS;
           seen = 0;
           setWaits("answer");
-        } else if (first && (seen = canTakeFirst(screenLines(sessionId), cli) ? seen + 1 : 0) < 2 && Date.now() < end) {
+        } else if (first && (seen = ready() ? seen + 1 : 0) < 2 && Date.now() < end) {
           // Seen twice: a question can follow at once, and what is typed then would answer it.
           if (seen === 0) setWaits("start");
         } else {

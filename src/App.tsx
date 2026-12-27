@@ -50,6 +50,7 @@ import { forgetPlace } from "./lib/chatPlace";
 import { keepSent } from "./lib/sentMessages";
 import { loadCollabProjects, saveCollabProjects, setCollab } from "./lib/collab";
 import { defaultRoles, loadRoles, modelArgs, REVIEW_ROLE, saveRoles, usableRoles, type Role } from "./lib/roles";
+import { plainError } from "./lib/failure";
 import { loadFirstRun, saveFirstRun, type FirstRun } from "./lib/firstRun";
 import { t, tr } from "./lib/i18n";
 import { closeMenu, openMenu, openMenuBelow, type MenuEntry } from "./lib/contextMenu";
@@ -789,7 +790,8 @@ export default function App() {
     !isBusy(update.status) &&
     !(visibleIdsRef.current.has(s.id) && document.hasFocus());
 
-  const handleStatusChange = useCallback((sessionId: string, update: StatusUpdate) => {
+  const handleStatusChange = useCallback((sessionId: string, sent: StatusUpdate) => {
+    const update = sent.status === "failed" && sent.message ? { ...sent, message: plainError(sent.message) } : sent;
     setSessions((prev) => {
       const target = prev.find((s) => s.id === sessionId);
       // Output alone doesn't tell what an unfamiliar CLI is doing.
@@ -797,7 +799,7 @@ export default function App() {
       if (
         target &&
         target.status !== update.status &&
-        (update.status === "blocked" || update.status === "done") &&
+        (update.status === "blocked" || update.status === "done" || update.status === "failed") &&
         notifyEnabledRef.current
       ) {
         const isBackgroundSession = !visibleIdsRef.current.has(sessionId);
@@ -808,11 +810,15 @@ export default function App() {
         const title =
           update.status === "blocked"
             ? tr(langRef.current, `${target.name ?? target.title} 확인 필요 (${projName})`, `${target.name ?? target.title} needs attention (${projName})`)
+            : update.status === "failed"
+            ? tr(langRef.current, `${target.name ?? target.title} 오류로 멈춤 (${projName})`, `${target.name ?? target.title} stopped by an error (${projName})`)
             : tr(langRef.current, `${target.name ?? target.title} 작업 완료 (${projName})`, `${target.name ?? target.title} finished (${projName})`);
         const body =
           update.message ??
           (update.status === "blocked"
             ? tr(langRef.current, "승인 또는 입력을 기다리고 있습니다.", "Waiting for your approval or input.")
+            : update.status === "failed"
+            ? tr(langRef.current, "채팅에서 이유를 볼 수 있습니다.", "The chat says why.")
             : tr(langRef.current, "작업이 마무리되었습니다.", "The task is done."));
 
         if (isWindowUnfocused || isBackgroundSession) {
@@ -820,7 +826,7 @@ export default function App() {
         }
 
         if (!isWindowUnfocused && isBackgroundSession) {
-          const notifyKind: "blocked" | "done" = update.status;
+          const notifyKind = update.status === "failed" ? "error" : update.status;
           addToast({ projectId: target.projectId, sessionId: target.id, title, body, kind: notifyKind });
         }
       }

@@ -19,6 +19,7 @@ import { sendNow } from "../lib/sendNow";
 import { placed, resultText, stoppedText, useCommandNotes, watchCommand, type CommandNote } from "../lib/commandNotes";
 import { isEmpty } from "../lib/renew";
 import { noteTakenBack, withoutTakenBack } from "../lib/takenBack";
+import { whyStopped } from "../lib/failure";
 import { answerOf, partsOf, wentOnWith } from "../lib/turns";
 import { isHeld } from "../lib/heldMessage";
 import { beginsWithin, keepSent, sentTo, stillPending, type SentMessage } from "../lib/sentMessages";
@@ -609,6 +610,7 @@ export default function ChatPane({
       {status === "blocked" && !isShown(list) && !isPage(list, openCommand) && (
         <QuestionCard lang={lang} sessionId={sessionId} cli={cli} message={statusMessage} onShowTerminal={onShowTerminal} onDone={() => setListDone((n) => n + 1)} />
       )}
+      {status === "failed" && <WhyStopped lang={lang} read={() => whyStopped(sessionId, cli, statusMessage)} reply={turns[turns.length - 1]?.reply ?? ""} />}
       <Composer
         lang={lang}
         sessionId={sessionId}
@@ -771,6 +773,31 @@ function useReadingPlace(
     return () => watch.disconnect();
   }, [ref, shown, note, hold, follow, opened, autoTop, inputAt, onScroll]);
   return { note, hold };
+}
+
+/** An error ended the work, such as a subscription that is used up. Claude Code says so as its answer. */
+function WhyStopped({ lang, read, reply }: { lang: UiLanguage; read: () => string | null; reply: string }) {
+  const [reason, setReason] = useState(read);
+  const readRef = useRef(read);
+  readRef.current = read;
+  useEffect(() => {
+    // The CLI may write it a moment after it said that it stopped.
+    const look = () => setReason((before) => readRef.current() ?? before);
+    look();
+    const timer = setInterval(look, 500);
+    return () => clearInterval(timer);
+  }, []);
+  if (reason && reply.includes(reason)) return null;
+  return (
+    <div className="shrink-0 px-7 pt-2">
+      <div role="status" data-failed className="max-w-[720px] mx-auto px-4 py-2 rounded-2xl bg-zinc-800 flex items-center gap-x-3 text-[13px]">
+        <LineIcon name="warning" className="w-3.5 h-3.5 text-amber-300" />
+        <span className="flex-1 min-w-0 line-clamp-3 break-words text-zinc-200">
+          {reason ?? tr(lang, "오류로 멈췄습니다. 이유는 터미널에 있습니다.", "Stopped by an error. The terminal says why.")}
+        </span>
+      </div>
+    </div>
+  );
 }
 
 /** Commands without an answer and what became of them, drawn like the rest of the conversation. */

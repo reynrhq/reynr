@@ -1,3 +1,4 @@
+import { plainError } from "./failure";
 import { tr } from "./i18n";
 import { folderNameFromPath, normalizePathKey, type Project } from "./projects";
 import type { UiLanguage } from "./settings";
@@ -79,6 +80,11 @@ export const STATUS_BADGE: Record<
     label: "완료",
     dot: "bg-emerald-400",
     badge: "text-emerald-300",
+  },
+  failed: {
+    label: "오류로 멈춤",
+    dot: "bg-amber-400 animate-pulse",
+    badge: "text-amber-300 font-medium",
   },
   idle: {
     label: "대기",
@@ -180,5 +186,5 @@ export function withResumeArgs(
 /** What an agent waits for, without the words of the CLI that say no more than the status beside it. */
 export function waitsFor(message: string | null | undefined): string | null {
   if (!message || /^dialog open$/i.test(message)) return null;
-  return message.replace(/^approve (?=[\w.-]+:)/, "");
+  return plainError(message).replace(/^approve (?=[\w.-]+:)/, "");
 }

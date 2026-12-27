@@ -23,9 +23,15 @@ export function startScreen(lines: string[], cli: ReplyCli): "ready" | "asks" | 
   return lines.some((l) => !SHELL_GREETING.test(l) && WANTS.test(l)) ? "asks" : null;
 }
 
-/** Whether a CLI that was just started shows its box and has loaded. Copilot says it is idle long before, while it draws its logo. */
-export function canTakeFirst(lines: string[], cli: ReplyCli): boolean {
-  return startScreen(lines, cli) === "ready" && !(cli === "copilot" && lines.some((l) => /^\s*●\s*Loading:/.test(l)));
+/** Copilot loads its skills and the like with the box already there. On Windows this line can stay. */
+export const LOADS_MS = 5000;
+/**
+ * Whether a CLI that was just started shows its box and has loaded. Copilot says it is idle long before,
+ * while it draws its logo. `shownMs` is how long the box has been there.
+ */
+export function canTakeFirst(lines: string[], cli: ReplyCli, shownMs: number): boolean {
+  if (startScreen(lines, cli) !== "ready") return false;
+  return cli !== "copilot" || shownMs >= LOADS_MS || !lines.some((l) => /^\s*●\s*L\s?oading:/.test(l));
 }
 
 /**

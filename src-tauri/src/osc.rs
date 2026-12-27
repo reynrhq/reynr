@@ -7,6 +7,8 @@ pub enum AgentStatus {
     Working,
     Blocked,
     Done,
+    /// The turn ended with an error, such as a subscription that is used up. Nothing is asked.
+    Failed,
     Idle,
 }
 
@@ -37,8 +39,6 @@ pub enum OscEvent {
     /// The program asks whether this terminal understands OSC 7501.
     Query,
     Status(StatusUpdate),
-    /// The turn ended with an error, which needs the user as much as a question does.
-    Failed(StatusUpdate),
     /// The program withdrew its status, normally because it is exiting.
     Clear,
 }
@@ -144,16 +144,14 @@ fn parse_program_status(payload: &str) -> Option<OscEvent> {
     }
     let status = match state {
         "working" => AgentStatus::Working,
-        "blocked" | "error" => AgentStatus::Blocked,
+        "blocked" => AgentStatus::Blocked,
+        "error" => AgentStatus::Failed,
         "done" => AgentStatus::Done,
         "idle" => AgentStatus::Idle,
         "clear" => return Some(OscEvent::Clear),
         _ => return None,
     };
-    match osc_status(status, message) {
-        OscEvent::Status(update) if state == "error" => Some(OscEvent::Failed(update)),
-        event => Some(event),
-    }
+    Some(osc_status(status, message))
 }
 
 fn decode_message(encoded: &str) -> Option<String> {
@@ -325,7 +323,7 @@ mod tests {
             .feed(input)
             .into_iter()
             .filter_map(|e| match e {
-                OscEvent::Status(u) | OscEvent::Failed(u) => Some((u.status, u.message)),
+                OscEvent::Status(u) => Some((u.status, u.message)),
                 _ => None,
             })
             .collect()
@@ -364,7 +362,7 @@ mod tests {
         );
         assert_eq!(
             statuses("\x1b]7501;state=blocked:kind=permission:app=x\x07\x1b]7501;state=error:app=x\x07"),
-            vec![(AgentStatus::Blocked, None), (AgentStatus::Blocked, None)]
+            vec![(AgentStatus::Blocked, None), (AgentStatus::Failed, None)]
         );
         assert_eq!(
             OscScanner::default().feed("\x1b]7501;state=clear\x1b\\"),

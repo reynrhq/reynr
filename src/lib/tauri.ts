@@ -17,7 +17,7 @@ import { startScreen } from "./startScreen";
 import { asPaste, boxIsEmpty, listIsOpen, screenLines, terminalText } from "./terminalText";
 import { noteInput } from "./workGuess";
 
-export type AgentStatus = "working" | "blocked" | "done" | "idle";
+export type AgentStatus = "working" | "blocked" | "done" | "failed" | "idle";
 export type StatusSource = "osc" | "heuristic";
 
 export interface StatusUpdate {

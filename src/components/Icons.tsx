@@ -403,7 +403,9 @@ export function StatusMark({
   }
   return (
     <span role="img" aria-label={label} title={label} className="shrink-0 inline-flex">
-      {status === "done" ? (
+      {status === "failed" ? (
+        <LineIcon name="warning" className="w-3.5 h-3.5 text-amber-300" />
+      ) : status === "done" ? (
         <LineIcon name="check" className="w-3.5 h-3.5 text-emerald-400" />
       ) : (
         <svg viewBox="0 0 16 16" fill="none" className="w-3.5 h-3.5 text-sky-400 animate-spin" aria-hidden="true">

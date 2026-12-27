@@ -1030,15 +1030,10 @@ pub(crate) fn spawn_in_daemon(
                                                 turn_began(&mut guard, &session_id)
                                             }
                                             AgentStatus::Blocked => {}
-                                            AgentStatus::Done | AgentStatus::Idle => {
+                                            AgentStatus::Done | AgentStatus::Failed | AgentStatus::Idle => {
                                                 turn_ended(&mut guard, &state_ref, &session_id)
                                             }
                                         }
-                                        update
-                                    }
-                                    OscEvent::Failed(update) => {
-                                        saw_osc = true;
-                                        turn_ended(&mut guard, &state_ref, &session_id);
                                         update
                                     }
                                     // Back to guessing for whatever runs next in this terminal.

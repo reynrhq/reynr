@@ -16,10 +16,12 @@ describe("startScreen", () => {
   });
   it("does not write into Copilot before its box is there and loaded", () => {
     const box = ["╻" + "▄".repeat(40), "┃", "╹" + "▀".repeat(40)];
-    expect(canTakeFirst(["      ▄▀▀▀▀▀▀▀▄      ▄▀▀▀▀▀▀▀▄"], "copilot")).toBe(false);
-    expect(canTakeFirst([...box, "● Loading: 3 skills"], "copilot")).toBe(false);
-    expect(canTakeFirst([...box, "  Interactive · Manual Approval"], "copilot")).toBe(true);
-    expect(canTakeFirst([" Do you trust the files in this folder?", " ❯ 1. Yes", "   2. No (Esc)"], "copilot")).toBe(false);
+    expect(canTakeFirst(["      ▄▀▀▀▀▀▀▀▄      ▄▀▀▀▀▀▀▀▄"], "copilot", 0)).toBe(false);
+    expect(canTakeFirst([...box, "● Loading: 3 skills"], "copilot", 0)).toBe(false);
+    // It can stay there for good.
+    expect(canTakeFirst([...box, "● Loading: 3 skills"], "copilot", 5000)).toBe(true);
+    expect(canTakeFirst([...box, "  Interactive · Manual Approval"], "copilot", 0)).toBe(true);
+    expect(canTakeFirst([" Do you trust the files in this folder?", " ❯ 1. Yes", "   2. No (Esc)"], "copilot", 0)).toBe(false);
   });
   it("knows questions that come first", () => {
     expect(startScreen([" Do you trust the files in this folder?", " ❯ 1. Yes, proceed", "   2. No, exit", " Enter to confirm · Esc to exit"], "claude")).toBe("asks");

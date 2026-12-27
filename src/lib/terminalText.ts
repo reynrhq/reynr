@@ -221,6 +221,8 @@ export function boxIsEmpty(sessionId: string, cli: CliId): boolean {
 }
 
 const FRAME = /^[─╌━╭╮╰╯├┤│┃╹╻▄▀\s]*$/;
+/** Claude Code's note below its box that it goes on when the limit is over. Its Esc closes no list. */
+const GOES_ON_LATER = /^\s*Continuing automatically at .* esc to cancel\s*$/i;
 const WAY_OUT = /(\besc|⎋)\s+(to\s+)?(save & close|close|clear|cancel|back|go back|exit|deny|decline)\b/i;
 /** The pages of omp, whose keys are cut off before the one that closes them in a narrow terminal. */
 const CUT_OFF = /^│ (?:\[?(?:[⏎⌫⌦↑↓←→␣⇥⎋⌃⌥]|F\d|PgUp)\S* .*…|\S+ → .*\[ .+ \].*)\s*│$/;
@@ -251,7 +253,7 @@ export function popupText(screen: string): string | null {
  * but text and Enter would choose something there. All of them say at the very end how to leave.
  */
 export function listIsOpen(screen: string): boolean {
-  const last = screen.split("\n").filter((l) => !FRAME.test(l)).slice(-2);
+  const last = screen.split("\n").filter((l) => !FRAME.test(l) && !GOES_ON_LATER.test(l)).slice(-2);
   return popupText(screen) !== null || isCutOff(screen) || WAY_OUT.test(last.join(" ")) || GOES_ON.test(screen.trimEnd().split("\n").slice(-200).join("\n")) || CUT_OFF.test(last[last.length - 1]?.trim() ?? "");
 }
 

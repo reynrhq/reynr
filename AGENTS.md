@@ -32,7 +32,7 @@ AI에게 코딩을 맡기고, 무엇이 바뀌었는지 확인하고, 마음에 
 - **백엔드 (`src-tauri/src/`)**: Rust (Tauri v2)
   - `cli.rs`: 설치된 AI CLI 탐지 (`claude`, `codex`, `copilot`). 화면에 쓰는 이름·설치 명령은 `src/lib/clis.ts`
   - `pty.rs`: `portable-pty` 기반 세션 생성·입출력·리사이즈·종료
-  - `osc.rs`: `OSC 7501` 에이전트 상태 시퀀스 파서 (`working / blocked / done / idle`). 세 CLI 모두 직접 보낸다(Claude Code 2.1.355, Codex 0.179, Copilot 1.0.129로 확인). Claude Code는 `7501;?` 질문에 답해야 보내므로 데몬이 답한다. 화면 글자로 추측하는 것은 예전 CLI 버전용
+  - `osc.rs`: `OSC 7501` 에이전트 상태 시퀀스 파서 (`working / blocked / done / failed / idle`). 세 CLI 모두 직접 보낸다(Claude Code 2.1.355, Codex 0.179, Copilot 1.0.129로 확인). Claude Code는 `7501;?` 질문에 답해야 보내므로 데몬이 답한다. 화면 글자로 추측하는 것은 예전 CLI 버전용. `error`는 확인 질문이 아니라 오류로 끝난 것(`failed`)이다. 사용자의 글은 보내고, 다른 작업이 맡긴 일은 넣지 않는다
   - `daemon.rs`: 세션을 가진 백그라운드 데몬. 세션 목록만 `~/.reynr/sessions.json`에 저장해 재부팅 후 이어하기에 쓴다(터미널 출력은 저장하지 않음)
   - `migrate.rs`: Kitdeck 시절 웹뷰 저장소(설정·프로젝트 목록)를 처음 한 번 복사. 예전 폴더는 읽기만 한다
   - `replies.rs`: CLI가 이 컴퓨터에 남긴 대화 기록에서 답변만 읽는다(아래 "답변 보기")
