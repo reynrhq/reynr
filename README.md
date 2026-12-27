@@ -18,6 +18,7 @@ Run Claude Code, Codex, Copilot and omp side by side, in their real terminals or
 
 **Undo**
 - **One task at a time.** Every agent turn is recorded, even with the window closed. Undo one from the middle and keep everything done since. Files changed by terminal commands are included. The project has to be a Git repository.
+- **Tell the agent.** An agent does not notice an undo by itself. One button writes it a message with the file names, and you send it.
 - **Checkpoints.** Save the whole folder before a big job. Restoring one backs up the current state first.
 
 **Review**
@@ -26,8 +27,8 @@ Run Claude Code, Codex, Copilot and omp side by side, in their real terminals or
 - **Commit and open a PR.** Commit only the files you reviewed. PRs use the `gh` CLI you are already signed in to.
 
 **Run**
-- **Terminal or chat, same task.** Read the work as a chat, with the changed files and an undo button under each answer, and answer permission questions there. The real terminal keeps running behind it, one click away.
-- **Several projects and agents in one window.** Tasks waiting for you come first, with notifications.
+- **Terminal or chat, same task.** Read the work as a chat, with the changed files and an undo button under each answer, and answer permission questions there. Type `/` for the agent's own commands, and pin an answer to keep it at the top. The real terminal keeps running behind it, one click away.
+- **Several projects and agents in one window.** Tasks waiting for you come first, with notifications. Drag projects and tasks into your own order.
 - **Split right or down.** Watch two tasks at once and drag the line between them to resize. Right-click almost anything for more.
 - **Work goes on when you close the window.** After a reboot, reopen interrupted tasks in the same folders.
 - **Isolated workspaces.** Give a task its own branch and folder, with your `.env` files copied in.
