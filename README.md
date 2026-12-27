@@ -10,7 +10,7 @@ Run Claude Code, Codex, Copilot and omp side by side, in their real terminals or
 
 <br clear="left">
 
-![Reynr with the tasks of a project on the left, a Claude Code terminal in the middle and the history with "Undo only this task" on the right](site/img/en-hero.webp)
+![Reynr with the tasks of a project on the left, a Claude Code chat in the middle and the history with "Undo only this task" on the right](site/img/en-hero.webp)
 
 > **한국어:** Claude Code, Codex, Copilot, omp에 일을 맡기고, 작업마다 바뀐 것을 확인하고, 마음에 안 드는 작업만 되돌리는 데스크톱 앱입니다. 앱과 [홈페이지](https://reynr.dev), [설명서](https://reynr.dev/docs/)를 모두 한국어로 볼 수 있습니다. Windows와 Codex, Copilot, omp는 아직 시험 중입니다.
 
@@ -18,6 +18,7 @@ Run Claude Code, Codex, Copilot and omp side by side, in their real terminals or
 
 **Undo**
 - **One task at a time.** Every agent turn is recorded, even with the window closed. Undo one from the middle and keep everything done since. Files changed by terminal commands are included. The project has to be a Git repository.
+- **Tell the agent.** An agent does not notice an undo by itself. One button writes it a message with the file names, and you send it.
 - **Checkpoints.** Save the whole folder before a big job. Restoring one backs up the current state first.
 
 **Review**
@@ -26,8 +27,8 @@ Run Claude Code, Codex, Copilot and omp side by side, in their real terminals or
 - **Commit and open a PR.** Commit only the files you reviewed. PRs use the `gh` CLI you are already signed in to.
 
 **Run**
-- **Terminal or chat, same task.** Read the work as a chat, with the changed files and an undo button under each answer, and answer permission questions there. The real terminal keeps running behind it, one click away.
-- **Several projects and agents in one window.** Tasks waiting for you come first, with notifications.
+- **Chat or terminal, same task.** Read the work as a chat, with the changed files and an undo button under each answer, and answer permission questions there. Type `/` for the agent's own commands, and pin an answer to keep it at the top. The real terminal keeps running behind it, one click away.
+- **Several projects and agents in one window.** Tasks waiting for you come first, with notifications. Drag projects and tasks into your own order.
 - **Split right or down.** Watch two tasks at once and drag the line between them to resize. Right-click almost anything for more.
 - **Work goes on when you close the window.** After a reboot, reopen interrupted tasks in the same folders.
 - **Isolated workspaces.** Give a task its own branch and folder, with your `.env` files copied in.
