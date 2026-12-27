@@ -68,66 +68,71 @@ export function QuickPromptsBar({
 
   return (
     <div className="text-zinc-100 shrink-0 px-2 py-1.5 text-xs">
-      <div className="flex items-center gap-0.5 overflow-x-auto [scrollbar-width:none]">
-        <button
-          type="button"
-          onClick={() => setCollapsed((v) => !v)}
-          className="flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-200 shrink-0 px-1 py-0.5 rounded hover:bg-zinc-800 transition"
-          title={
-            collapsed
-              ? isKo
-                ? "빠른 지시 펼치기"
-                : "Expand quick prompts"
-              : isKo
-                ? "빠른 지시 접기"
-                : "Collapse quick prompts"
-          }
-        >
-          {t(lang, "quickPrompts")}
-          <ChevronIcon open={!collapsed} />
-        </button>
+      <div className="flex items-center gap-0.5">
+        <div className="min-w-0 flex items-center gap-0.5 overflow-x-auto [scrollbar-width:none]">
+          <button
+            type="button"
+            onClick={() => setCollapsed((v) => !v)}
+            className="flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-200 shrink-0 px-1 py-0.5 rounded hover:bg-zinc-800 transition"
+            title={
+              collapsed
+                ? isKo
+                  ? "빠른 지시 펼치기"
+                  : "Expand quick prompts"
+                : isKo
+                  ? "빠른 지시 접기"
+                  : "Collapse quick prompts"
+            }
+          >
+            {t(lang, "quickPrompts")}
+            <ChevronIcon open={!collapsed} />
+          </button>
 
-        {!collapsed && (
-          <>
-            {prompts.map((item) => {
-              const displayLabel = !isKo && !item.custom && EN_LABELS[item.id] ? EN_LABELS[item.id].label : item.label;
-              const displayPrompt = !isKo && !item.custom && EN_LABELS[item.id] ? EN_LABELS[item.id].prompt : item.prompt;
-              return (
-                <div
-                  key={item.id}
-                  className="flex items-center rounded-lg hover:bg-zinc-800 overflow-hidden shrink-0 transition"
-                >
-                  <button
-                    type="button"
-                    disabled={disabled}
-                    onClick={() => onSendPrompt(displayPrompt)}
-                    className="px-2 py-1 text-xs text-zinc-400 hover:text-zinc-100 disabled:opacity-40 transition"
-                    title={displayPrompt}
+          {!collapsed && (
+            <>
+              {prompts.map((item) => {
+                const displayLabel = !isKo && !item.custom && EN_LABELS[item.id] ? EN_LABELS[item.id].label : item.label;
+                const displayPrompt = !isKo && !item.custom && EN_LABELS[item.id] ? EN_LABELS[item.id].prompt : item.prompt;
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-center rounded-lg hover:bg-zinc-800 overflow-hidden shrink-0 transition"
                   >
-                    {displayLabel}
-                  </button>
-                  {item.custom && (
                     <button
                       type="button"
-                      onClick={() => onRemovePrompt(item.id)}
-                      className="px-1 py-0.5 text-zinc-500 hover:text-rose-400"
-                      title={isKo ? "커스텀 지시 삭제" : "Delete custom prompt"}
+                      disabled={disabled}
+                      onClick={() => onSendPrompt(displayPrompt)}
+                      className="px-2 py-1 text-xs text-zinc-400 hover:text-zinc-100 disabled:opacity-40 transition"
+                      title={displayPrompt}
                     >
-                      <LineIcon name="close" />
+                      {displayLabel}
                     </button>
-                  )}
-                </div>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => setAdding((v) => !v)}
-              className="px-2 py-1 rounded-lg text-xs text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 shrink-0 transition"
-              title={isKo ? "자주 쓰는 지시 추가" : "Add custom quick prompt"}
-            >
-              {t(lang, "addPrompt")}
-            </button>
-          </>
+                    {item.custom && (
+                      <button
+                        type="button"
+                        onClick={() => onRemovePrompt(item.id)}
+                        className="px-1 py-0.5 text-zinc-500 hover:text-rose-400"
+                        title={isKo ? "커스텀 지시 삭제" : "Delete custom prompt"}
+                      >
+                        <LineIcon name="close" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </>
+          )}
+        </div>
+        {/* Stays in view while the others scroll. */}
+        {!collapsed && (
+          <button
+            type="button"
+            onClick={() => setAdding((v) => !v)}
+            className="px-2 py-1 rounded-lg text-xs text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 shrink-0 transition"
+            title={isKo ? "자주 쓰는 지시 추가" : "Add custom quick prompt"}
+          >
+            {t(lang, "addPrompt")}
+          </button>
         )}
       </div>
 

@@ -344,7 +344,7 @@ export function Composer({
 
   return (
     <div className="shrink-0 px-7 pt-2 pb-1">
-      <div className="max-w-[720px] mx-auto">
+      <div className="@container max-w-[720px] mx-auto">
         {openList && (
           <div role="status" className="mb-2 px-4 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl bg-zinc-800 text-[13px] text-zinc-200">
             <span className="min-w-0 flex-1">
@@ -427,10 +427,12 @@ export function Composer({
             <button
               type="button"
               onClick={takeSuggestion}
+              aria-label={tr(lang, "Tab으로 채우기", "Tab to use")}
               title={tr(lang, "AI가 제안한 다음 말입니다. 누르면 입력칸에 채웁니다", "The agent's suggestion for your next message. Press to fill it in")}
               className="reynr-btn-soft reynr-btn-small shrink-0 self-center"
             >
-              {tr(lang, "Tab으로 채우기", "Tab to use")}
+              <span className="@max-[420px]:hidden">{tr(lang, "Tab으로 채우기", "Tab to use")}</span>
+              <span aria-hidden className="hidden @max-[420px]:inline">Tab</span>
             </button>
           )}
           <button

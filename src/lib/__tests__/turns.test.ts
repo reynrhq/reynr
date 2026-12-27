@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Replies, ReplyTurn } from "../tauri";
-import { withEarlierTurns, withKnownTurns } from "../turns";
+import { wentOnWith, withEarlierTurns, withKnownTurns } from "../turns";
 
 const turn = (from: number, prompt = `q${from}`, rest: Partial<ReplyTurn> = {}): ReplyTurn => ({
   prompt, reply: "", at: `t${from}`, ended: null, tools: 0, steps: [], helpers: [], from, ...rest,
@@ -35,5 +35,17 @@ describe("turns read in parts", () => {
     expect(joined.turns.map((t) => [t.prompt, t.reply, t.tools])).toEqual([["q1", "", 0], ["q5", "answer", 5], ["q10", "", 0]]);
     expect(joined.more).toBe(false);
     expect(withEarlierTurns(replies([turn(10)], 20), replies([], 0, false)).more).toBe(false);
+  });
+});
+
+describe("a turn left for the next message", () => {
+  const at = (s: number) => new Date(1767000000000 + s * 1000).toISOString();
+  it("also counts when the next one waited while it worked", () => {
+    expect(wentOnWith({ ended: at(60) }, { at: at(10) })).toBe(true);
+    expect(wentOnWith({ ended: at(60) }, { at: at(60) })).toBe(true);
+  });
+  it("does not count when the next one came later", () => {
+    expect(wentOnWith({ ended: at(60) }, { at: at(90) })).toBe(false);
+    expect(wentOnWith({ ended: at(60) }, undefined)).toBe(false);
   });
 });

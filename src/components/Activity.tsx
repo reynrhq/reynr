@@ -85,15 +85,20 @@ export function WorkSummary({
   lang,
   turn,
   working,
+  restedAt = null,
 }: {
   lang: UiLanguage;
   turn: Answered;
   working: boolean;
+  /** When it was seen to end, which its record may not tell yet. */
+  restedAt?: number | null;
 }) {
   const [chosen, setChosen] = useState<boolean | null>(null);
   const now = useNow(working);
   const open = chosen ?? working;
-  const took = between(turn.at, working ? now : turn.ended);
+  const recorded = between(turn.at, working ? now : turn.ended);
+  const seen = !working && restedAt !== null && turn.at ? restedAt - Date.parse(turn.at) : null;
+  const took = recorded !== null && seen !== null ? Math.max(recorded, seen) : recorded;
   if (!working && turn.steps.length === 0) return null;
   const text = took === null ? null : duration(took, lang);
   return (

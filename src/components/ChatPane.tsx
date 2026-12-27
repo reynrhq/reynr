@@ -106,6 +106,13 @@ export default function ChatPane({
   const [listDone, setListDone] = useState(0);
   const isNew = fresh || (!!replies && isEmpty(replies));
   const working = status === "working" || status === "blocked";
+  /** When it was seen to come to rest. The record of a stopped turn gets its end a moment later. */
+  const [restedAt, setRestedAt] = useState<number | null>(null);
+  const [wasWorking, setWasWorking] = useState(working);
+  if (wasWorking !== working) {
+    setWasWorking(working);
+    setRestedAt(working ? null : Date.now());
+  }
   // Opened during work, it shows what is being written now, as the terminal did.
   const followRef = useRef(working);
   const openedRef = useRef(false);
@@ -457,6 +464,7 @@ export default function ChatPane({
                         <WorkSummary
                           lang={lang}
                           turn={part}
+                          restedAt={newest && last ? restedAt : null}
                           working={newest && last && !starting && (status === "working" || status === "blocked")}
                         />
                         {part.reply && (
@@ -488,12 +496,14 @@ export default function ChatPane({
                       wentOnWith(turn, turns[i + 1]) && (
                         <p className="text-xs text-zinc-500">{tr(lang, "답변을 멈추고 아래 지시로 이어졌습니다", "Stopped here to go on with the message below")}</p>
                       )
-                    : !last &&
-                      !answerOf(turn) && (
+                    : !answerOf(turn) &&
+                      (last ? !!turn.stopped && !working : true) && (
                         <p className="text-xs text-zinc-500">
                           {wentOnWith(turn, turns[i + 1])
                             ? tr(lang, "아래 지시로 이어졌습니다", "Went on with the message below")
-                            : tr(lang, "답변 없이 끝났습니다", "Ended without an answer")}
+                            : turn.stopped
+                              ? tr(lang, "중단했습니다", "You stopped it")
+                              : tr(lang, "답변 없이 끝났습니다", "Ended without an answer")}
                         </p>
                       )}
                   <TurnChanges

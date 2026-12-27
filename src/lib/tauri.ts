@@ -662,6 +662,8 @@ export interface ReplyTurn {
   from: number;
   /** The next message came before the agent had finished its answer. */
   cut?: boolean;
+  /** The user stopped it, and nothing came after that. An older daemon does not say so. */
+  stopped?: boolean;
   /** Answers before `reply`. `tools` and `steps` are those after them. An older daemon does not tell them apart. */
   earlier?: Answered[];
   /** When it went on after them. */

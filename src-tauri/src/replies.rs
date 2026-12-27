@@ -84,6 +84,8 @@ pub struct ReplyTurn {
     pub from: u64,
     /// The next message came before the agent had finished its answer.
     pub cut: bool,
+    /// The user stopped it, and nothing came after that.
+    pub stopped: bool,
     /// Answers before `reply`. `tools` and `steps` are those after them.
     pub earlier: Vec<Answered>,
     /// When it went on after them.
@@ -284,8 +286,10 @@ fn claude_agent_entries(line: &Value) -> Vec<Entry> {
                     .filter_map(|b| claude_prompt(str_at(b, "/text")))
                     .collect(),
             };
-            if !texts.is_empty() && !texts[0].starts_with("[Request interrupted") {
-                entries.push(Entry::Prompt(texts.join("\n\n")));
+            match texts.first() {
+                Some(first) if first.starts_with("[Request interrupted") => entries.push(Entry::Stopped),
+                Some(_) => entries.push(Entry::Prompt(texts.join("\n\n"))),
+                None => {}
             }
             entries
         }
@@ -442,8 +446,10 @@ fn omp_entries(line: &Value) -> Vec<Entry> {
                     _ => None,
                 })
                 .collect();
-            if str_at(message, "/stopReason") != "toolUse" {
-                entries.push(Entry::Done);
+            match str_at(message, "/stopReason") {
+                "toolUse" => {}
+                "aborted" => entries.push(Entry::Stopped),
+                _ => entries.push(Entry::Done),
             }
             entries
         }
@@ -556,6 +562,11 @@ impl Reader {
                 if let Some(answered) = self.answered.take() {
                     keep_answer(turn, answered, &at);
                 }
+            }
+            match entry {
+                Entry::Stopped => turn.stopped = true,
+                Entry::Tool(_) | Entry::Text(_) | Entry::Asked => turn.stopped = false,
+                _ => {}
             }
             match entry {
                 Entry::Done if !self.tool_since_text && !turn.reply.is_empty() => {
@@ -1613,6 +1624,18 @@ mod tests {
             json!({ "type": "response_item", "payload": { "type": "message", "role": "user", "content": content } })
         };
         assert_eq!(cut(codex_entries, &[asked("a"), codex(json!({ "type": "turn_aborted" })), asked("b")]), [true, false]);
+        let asked = |text: &str| json!({ "type": "user", "message": { "content": text } });
+        let stop = json!({ "type": "user", "message": { "content": [{ "type": "text", "text": "[Request interrupted by user for tool use]" }] } });
+        assert_eq!(cut(claude_entries, &[asked("a"), stop.clone(), asked("b")]), [true, false]);
+
+        let stopped = |parse: fn(&Value) -> Vec<Entry>, lines: &[Value]| {
+            let mut reader = Reader::default();
+            lines.iter().for_each(|l| reader.add(l, parse));
+            reader.finish().iter().map(|t| t.stopped).collect::<Vec<_>>()
+        };
+        assert_eq!(stopped(claude_entries, &[asked("a"), stop.clone(), asked("b")]), [true, false]);
+        assert_eq!(stopped(codex_entries, &[json!({ "type": "response_item", "payload": { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "a" }] } }), codex(json!({ "type": "turn_aborted" }))]), [true]);
+        assert_eq!(stopped(copilot_entries, &[json!({ "type": "user.message", "data": { "content": "a" } }), json!({ "type": "abort", "data": {} }), json!({ "type": "assistant.turn_end", "data": {} })]), [true]);
     }
 
     #[test]

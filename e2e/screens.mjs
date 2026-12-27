@@ -1069,6 +1069,82 @@ await Promise.all([
     t.ok("the file tree looks again after an undo", looked >= 0 && looked < 900, looked);
   }),
 
+  // The box grows while something long is written. What was in view at the end stays there.
+  test("box-grows", { setup: `window.__demo.metas[2].status.status = "done"; const T = (s) => new Date(1767000000000 + s * 1000).toISOString();
+    window.__demo.talk = Array.from({ length: 8 }, (_, i) => ({ prompt: "Question " + i, reply: "Answer " + i + "\\n\\nMore words", at: T(i * 100), ended: T(i * 100 + 9), tools: 0, steps: [], helpers: [], from: i * 100 }));` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    await page.getByText("Answer 7").waitFor();
+    await page.waitForTimeout(600);
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    const left = () => page.evaluate(() => { const c = [...document.querySelectorAll(".reynr-chat")].find((e) => e.clientHeight); return Math.round(c.scrollHeight - c.scrollTop - c.clientHeight); });
+    ok("it is at its end", (await left()) <= 3, await left());
+    await box.click();
+    for (let i = 0; i < 6; i++) { await box.pressSequentially("line " + i); await box.press("Shift+Enter"); }
+    await page.waitForTimeout(300);
+    ok("and stays there while the box grows", (await left()) <= 3, await left());
+    await box.fill("");
+    await page.waitForTimeout(300);
+    ok("and when it is small again", (await left()) <= 3, await left());
+    // Further up, the place of the reader is kept.
+    await page.locator(".reynr-chat").filter({ visible: true }).hover();
+    await page.mouse.wheel(0, -200);
+    await page.waitForTimeout(500);
+    const y = () => page.getByText("Answer 5").evaluate((e) => Math.round(e.getBoundingClientRect().top));
+    const before = await y();
+    await box.fill("a\nb\nc\nd\ne");
+    await page.waitForTimeout(300);
+    ok("further up nothing moves", Math.abs((await y()) - before) <= 2, [before, await y()]);
+  }),
+
+  // Two tasks side by side stay so, whichever is pressed after a look at another project.
+  test("split-comes-back", { setup: `window.__demo.metas.push({ ...window.__demo.metas[0], session_id: "s9", project_id: "p2", title: "Elsewhere", cwd: "/Users/me/projects/docs" });` }, async (t) => {
+    const { page, ok } = t;
+    const shown = () => page.evaluate(() => [...document.querySelectorAll("[data-session-pane]")].filter((e) => e.checkVisibility() && e.getBoundingClientRect().width > 0).map((e) => e.dataset.sessionPane).sort().join());
+    await t.row("s1").click();
+    await t.row("s2").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Open on the right" }).click();
+    ok("two are shown", await until(async () => (await shown()) === "s1,s2"), await shown());
+    await t.row("s2").click();
+    await page.waitForTimeout(300);
+    ok("also after pressing the other", (await shown()) === "s1,s2", await shown());
+    if (!(await t.row("s9").count())) await t.row("p2").click();
+    await t.row("s9").click();
+    ok("another project is alone", await until(async () => (await shown()) === "s9"), await shown());
+    await t.row("s1").click();
+    ok("both are back", await until(async () => (await shown()) === "s1,s2"), await shown());
+  }),
+
+  // Next to another task the chat is narrow. What the agent suggests must stay readable.
+  test("narrow-suggestion", { width: 900, setup: `window.__demo.screens.s3 += '${"─".repeat(40)}\\r\\n❯ \\x1b[7mr\\x1b[27m\\x1b[2mun the tests\\x1b[0m\\r\\n${"─".repeat(40)}\\r\\n  auto mode on\\r\\n';` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    await t.row("s2").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Open on the right" }).click();
+    const use = page.getByRole("button", { name: "Tab to use" }).filter({ visible: true });
+    await use.waitFor();
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    const m = await box.evaluate((e) => ({ width: e.clientWidth, card: e.closest(".reynr-card").clientWidth }));
+    ok("the message box has room for it", m.width >= 110, m);
+    const add = page.getByRole("button", { name: "+ Add" }).filter({ visible: true });
+    const cut = await add.evaluate((e) => { const r = e.getBoundingClientRect(), c = e.closest(".reynr-card").getBoundingClientRect(); return { right: Math.round(c.right - r.right), hit: document.elementFromPoint(r.right - 3, r.top + r.height / 2) === e }; });
+    ok("a quick prompt can be added without scrolling", cut.right >= 0 && cut.hit, cut);
+  }),
+
+  // Stopped by the user, the chat says so at once, not only when the next message comes.
+  test("stopped", { setup: `window.__demo.metas[2].status.status = "idle"; const T = (s) => new Date(1767000000000 + s * 1000).toISOString();
+    const one = (i, more) => ({ prompt: "Question " + i, reply: "", at: T(i * 100), ended: T(i * 100 + 1), tools: 1, steps: [{ kind: "run", label: "sleep", detail: null, at: T(i * 100), ended: T(i * 100 + 1), failed: false }], helpers: [], from: i * 100, ...more });
+    window.__demo.talk = [one(1, { cut: true, stopped: true }), one(2, { cut: true }), one(3, { stopped: true })];` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    const texts = () => page.locator(".reynr-chat article").allInnerTexts();
+    await page.getByText("Question 3").waitFor();
+    const all = await texts();
+    ok("the first says it was stopped", all[0].includes("You stopped it"), all[0]);
+    ok("one that only ended does not", all[1].includes("Ended without an answer"), all[1]);
+    ok("the last one says it without a next message", all[2].includes("You stopped it"), all[2]);
+  }),
+
   // Markdown has no way to break a line in a table, so models write <br>.
   test("answer-tags", { setup: `window.__demo.talk = [{ prompt: "List", reply: "| | How |\\n|---|---|\\n| 1 | First \`/mo\`<br>Then \`Enter\`<br/>Last |\\n\\nPress <kbd>Esc</kbd>, H<sub>2</sub>O, <b>bold</b>, \`<br>\` in code, <img src=\\"https://example.com/x.png\\">\\n\\n<details>\\n<summary>More</summary>\\n\\nInside\\n\\n</details>", at: new Date(1767000000000).toISOString(), ended: new Date(1767000060000).toISOString(), tools: 0, steps: [], helpers: [], from: 0 }];` }, async (t) => {
     await t.row("s3").click();

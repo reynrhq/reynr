@@ -942,13 +942,15 @@ export default function App() {
   secondPaneRef.current = effectiveSecondaryId;
 
   // Bringing the task of the second pane to the front swaps the two, so that both stay on screen.
-  const lastActiveRef = useRef<{ workspace: string | null; id: string | null }>({ workspace: null, id: null });
+  // Remembered for each project, for the other task can also be picked from outside of it.
+  const lastActiveRef = useRef(new Map<string, string | null>());
   useLayoutEffect(() => {
-    const last = lastActiveRef.current;
-    lastActiveRef.current = { workspace: activeWorkspaceId, id: activeSessionId };
-    if (!split || !activeWorkspaceId || last.workspace !== activeWorkspaceId || last.id === activeSessionId) return;
-    if (savedSecondary !== activeSessionId || !activeProjectSessions.some((s) => s.id === last.id)) return;
-    setSecondarySessionByProject((prev) => ({ ...prev, [activeWorkspaceId]: last.id }));
+    if (!activeWorkspaceId) return;
+    const last = lastActiveRef.current.get(activeWorkspaceId) ?? null;
+    lastActiveRef.current.set(activeWorkspaceId, activeSessionId);
+    if (!split || !last || last === activeSessionId) return;
+    if (savedSecondary !== activeSessionId || !activeProjectSessions.some((s) => s.id === last)) return;
+    setSecondarySessionByProject((prev) => ({ ...prev, [activeWorkspaceId]: last }));
   });
 
   const nextVisible = new Set<string>();

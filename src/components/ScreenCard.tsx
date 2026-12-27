@@ -18,6 +18,19 @@ const LOOK: Record<NonNullable<StyledPart["look"]>, string> = {
   color: "text-blue-400",
 };
 
+/** omp draws a frame at both sides, for which there is no room beside the chat's own. */
+function withoutFrame(parts: StyledPart[]): StyledPart[] {
+  const text = parts.map((p) => p.text).join("");
+  if (!/^[│├╭╰]/.test(text) || !/[│┤╮╯]\s*$/.test(text)) return parts;
+  const end = text.trimEnd().length - 1;
+  let at = 0;
+  return parts.map((p) => {
+    const from = at;
+    at += p.text.length;
+    return { ...p, text: p.text.slice(Math.max(0, Math.min(p.text.length, 1 - from)), Math.max(0, end - from)) };
+  });
+}
+
 /**
  * A page of a CLI with tabs, a search or two panes. What is chosen there shows only in its colours, so
  * it is not turned into buttons: the page itself is drawn, and the keys go to it as in the terminal.
@@ -37,7 +50,8 @@ export function ScreenCard({ lang, sessionId, cli, command, onShowTerminal, onDo
     let before = "";
     const look = () => {
       if (!listIsOpen(terminalText(sessionId))) return;
-      const next = styledLines(sessionId, pageStart(screenLines(sessionId), cli));
+      const all = styledLines(sessionId, pageStart(screenLines(sessionId), cli));
+      const next = cli === "omp" ? all.map(withoutFrame) : all;
       const seen = JSON.stringify(next);
       if (seen !== before) setRows(next);
       before = seen;
@@ -86,8 +100,8 @@ export function ScreenCard({ lang, sessionId, cli, command, onShowTerminal, onDo
   const tab = usesTab(rows.map((parts) => parts.map((p) => p.text).join("")).join("\n"));
   const title = command ?? tr(lang, "터미널 화면", "Terminal page");
   return (
-    <div className="min-h-0 shrink px-7 pt-2 flex flex-col">
-      <section aria-label={title} data-screen-card className="min-h-0 w-full max-w-[720px] mx-auto p-1.5 rounded-2xl bg-zinc-800 flex flex-col">
+    <div className="min-h-0 shrink px-2 pt-2 flex flex-col">
+      <section aria-label={title} data-screen-card className="min-h-0 w-fit min-w-[min(720px,100%)] max-w-full mx-auto p-1.5 rounded-2xl bg-zinc-800 flex flex-col">
         <header className="shrink-0 pl-2.5 pr-1 pt-1 pb-2 flex items-center gap-1.5 text-[13px]">
           <span className="flex-1 min-w-0 break-words font-medium text-zinc-100">{title}</span>
           <button type="button" onClick={onShowTerminal} className="reynr-btn reynr-btn-small shrink-0 text-zinc-400!">
@@ -105,7 +119,7 @@ export function ScreenCard({ lang, sessionId, cli, command, onShowTerminal, onDo
             e.stopPropagation();
             press(keys);
           }}
-          className="min-h-0 mx-1 px-3 py-2 overflow-auto rounded-[10px] bg-zinc-950 font-mono text-xs leading-relaxed text-zinc-300 outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
+          className="min-h-0 px-2 py-2 overflow-auto rounded-[10px] bg-zinc-950 font-mono text-xs leading-relaxed text-zinc-300 outline-none focus-visible:ring-1 focus-visible:ring-blue-500"
         >
           {rows.map((parts, y) => (
             <div key={y} className="min-h-[1lh]">

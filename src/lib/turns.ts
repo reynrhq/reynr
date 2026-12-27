@@ -63,8 +63,11 @@ export function withEarlierTurns(known: Replies, page: Replies): Replies {
 }
 
 const TAKEN_UP_MS = 3000;
-/** Whether the agent left this turn for the next message, instead of having stopped before it came. */
+/**
+ * Whether the agent left this turn for the next message, instead of having stopped before it came.
+ * One that waited while it worked was sent before the end.
+ */
 export function wentOnWith(turn: Pick<ReplyTurn, "ended">, next: Pick<ReplyTurn, "at"> | undefined): boolean {
   if (!turn.ended || !next?.at) return false;
-  return Math.abs(Date.parse(next.at) - Date.parse(turn.ended)) < TAKEN_UP_MS;
+  return Date.parse(next.at) - Date.parse(turn.ended) < TAKEN_UP_MS;
 }
