@@ -1046,6 +1046,18 @@ await Promise.all([
     t.ok("an answered one says neither", !/Went on|without/.test(await turn("Next one").innerText()));
   }),
 
+  // Taken up while a question was open, the next message shares the record of the work.
+  test("went-on-changes", { setup: `const D = window.__demo, from = Date.now() - 6e5, T = (s) => new Date(from + s * 1000).toISOString(); D.metas[2].status.status = "done";
+    const turn = (prompt, at, ended, reply, n) => ({ prompt, reply, at: T(at), ended: T(ended), tools: 1, steps: [], helpers: [], from: n });
+    D.talk = [turn("Write a line", 0, 2, "", 0), turn("Hello", 2.3, 24, "Written", 100)]; const base = D.turns[0];
+    D.turns = [{ ...structuredClone(base), id: "one", commit: "one", ref_name: "refs/reynr/turns/one", created_at: Math.floor(from / 1000) + 24, turn: { ...base.turn, session: "s3", together: [], started_ms: from + 300, ended_ms: from + 24000 } }];` }, async (t) => {
+    await chat(t, EN);
+    const cards = (text) => t.page.locator(".reynr-chat article").filter({ hasText: text }).getByRole("region", { name: "Files this task changed" });
+    t.ok("the changes are below the last message", await until(async () => (await cards("Hello").count()) === 1, 5));
+    await t.page.waitForTimeout(3000);
+    t.ok("and only there", (await cards("Write a line").count()) === 0 && (await cards("Hello").count()) === 1);
+  }),
+
   // Markdown has no way to break a line in a table, so models write <br>.
   test("answer-tags", { setup: `window.__demo.talk = [{ prompt: "List", reply: "| | How |\\n|---|---|\\n| 1 | First \`/mo\`<br>Then \`Enter\`<br/>Last |\\n\\nPress <kbd>Esc</kbd>, H<sub>2</sub>O, <b>bold</b>, \`<br>\` in code, <img src=\\"https://example.com/x.png\\">\\n\\n<details>\\n<summary>More</summary>\\n\\nInside\\n\\n</details>", at: new Date(1767000000000).toISOString(), ended: new Date(1767000060000).toISOString(), tools: 0, steps: [], helpers: [], from: 0 }];` }, async (t) => {
     await t.row("s3").click();

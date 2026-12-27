@@ -43,9 +43,9 @@ describe("activity", () => {
     expect(helperAlive(helper({ done: true }), true, T0)).toBe(false);
   });
 
+  const record = (ms: number, together: string[] = []) =>
+    ({ ref_name: `r${ms}`, turn: { kind: "turn", command: "/bin/claude", started_ms: T0 + ms, together } }) as unknown as GitCheckpoint;
   it("counts changed lines only from a record that is surely this turn", () => {
-    const record = (ms: number, together: string[] = []) =>
-      ({ ref_name: `r${ms}`, turn: { kind: "turn", command: "/bin/claude", started_ms: T0 + ms, together } }) as unknown as GitCheckpoint;
     expect(recordOf([record(900)], "claude", turn(0, 5))?.ref_name).toBe("r900");
     expect(recordOf([record(60_000)], "claude", turn(0, 5))).toBeNull();
     expect(recordOf([record(900, ["other"])], "claude", turn(0, 5))).toBeNull();
@@ -61,5 +61,18 @@ describe("activity", () => {
     expect(recordOf([second], "claude", turn(0, 1))).toBeNull();
     expect(recordOf([second], "claude", turn(0, null), undefined, at(3))).toBeNull();
     expect(recordOf([second], "claude", turn(3, 5))).toBe(second);
+  });
+  it("puts work that went on with the next message below the last one only", () => {
+    // Written at 0, the next one taken up at 2 while a question was open, all of it done at 24.
+    const long = record(300);
+    long.turn!.ended_ms = Date.parse(at(24));
+    expect(recordOf([long], "claude", turn(0, 2), undefined, at(2.3))).toBeNull();
+    expect(recordOf([long], "claude", turn(2.3, 24))).toBe(long);
+    // Also when the next one came long after the start.
+    expect(recordOf([long], "claude", turn(0, 15), undefined, at(15))).toBeNull();
+    expect(recordOf([long], "claude", turn(15, 24))).toBe(long);
+    // The next message that came after it was done has its own.
+    expect(recordOf([long], "claude", turn(0, 24), undefined, at(24.1))).toBe(long);
+    expect(recordOf([long], "claude", turn(24.1, 30))).toBeNull();
   });
 });
