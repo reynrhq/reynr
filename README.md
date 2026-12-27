@@ -36,8 +36,6 @@ Run Claude Code, Codex, Copilot and omp side by side, in their real terminals or
 
 Korean and English, seven colour themes, and [keyboard shortcuts](https://reynr.dev/docs/shortcuts/) you can change. The [docs](https://reynr.dev/docs/) cover the rest.
 
-Reynr pairs with [Kitroom](https://github.com/dev-aiden/kitroom): set up agents, skills, rules and MCP there, and run them here.
-
 ## Install
 
 You need **Git 2.38 or later** and an account with **Claude Code, Codex or Copilot**, or a set-up **[omp](https://github.com/can1357/oh-my-pi)**. If you have no CLI yet, Reynr can install one for you (npm is needed for all but omp).
