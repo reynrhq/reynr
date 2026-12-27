@@ -79,12 +79,13 @@ function claudeChoice(lines: string[]): CliQuestion | null {
   for (const line of lines.slice(start, footer)) {
     if (!line) continue;
     const found = OPTION.exec(line);
-    const last = /^ {2}(?:([❯›]) | {2}) {3}Submit$/.exec(line);
+    const last = /^ {2}(?:([❯›]) | {2}) {3}(Submit|Next)$/.exec(line);
     if (submit || /^\s*[↑↓┌└│╭╰]/.test(line)) return null;
     if (last && checked.some((c) => c !== null)) {
       submit = true;
       if (last[1]) current = options.length;
-      options.push("Submit");
+      // "Next" while more questions follow.
+      options.push(last[2]);
       notes.push("");
       checked.push(null);
     } else if (found) {
@@ -129,7 +130,7 @@ function copilotField(all: string[]): CliQuestion | null {
     else parts.push([]);
   }
   // The names of all fields, if there are more, stand further in.
-  const said = parts.filter((p) => p.length > 0 && !p.every((l) => /^ {2}/.test(l))).map((p) => p.map((l) => l.trim()));
+  const said = parts.filter((p) => p.length > 0 && !p.every((l) => /^ {2}|^ ← /.test(l))).map((p) => p.map((l) => l.trim()));
   const own = said.pop();
   if (!own) return null;
   // The name of the field comes before its question.
@@ -162,7 +163,7 @@ function copilotChoice(all: string[]): CliQuestion | null {
   if (below.some((l) => !/^[╻╹┃]/.test(l))) return null;
   const words = below.filter((l) => l.startsWith("┃")).map((l) => l.slice(1).trim()).join(" ").trim();
 
-  const OPTION = several ? /^ (❯ | {2})([•✓]) (\S.*)$/ : /^ (❯ | {2})()(\S.*)$/;
+  const OPTION = several ? /^ (❯ | {2})([•✓]) (\S.*)$/ : /^ (❯ | {2}|✓ )()(\S.*)$/;
   // The name of the field comes before its question and the options. A long option goes on at the
   // edge, where a name could look the same.
   const title = lastIndex(lines, footer - 1, (l) => /^ \S.*:$/.test(l));
@@ -186,9 +187,11 @@ function copilotChoice(all: string[]): CliQuestion | null {
   if (other >= 0) options[other] = words === "Type your answer..." ? "" : words;
 
   // What it wants to know, the names of all fields if there are more, and the field with its question.
-  const plain = (part: string[]) => part.filter((l) => !/^ {2}/.test(l)).map((l) => l.trim()).join(" ");
+  const plain = (part: string[]) => part.filter((l) => !/^ {2}|^ ← /.test(l)).map((l) => l.trim()).join(" ");
   const message = plain(lines.slice(top + 2, title > top + 1 ? title : first));
-  const ask = (title > top + 1 ? plain(lines.slice(title + 1, first)) : "") || message;
+  // One of several without a question of its own is known by its name.
+  const more = title > top + 1 && lines.slice(top + 2, title).some((l) => /^ {2}\S|^ ← /.test(l));
+  const ask = (title > top + 1 ? plain(lines.slice(title + 1, first)) : "") || (more ? lines[title].trim().replace(/:$/, "") : message);
   if (!ask) return null;
   return {
     ask,
@@ -200,18 +203,21 @@ function copilotChoice(all: string[]): CliQuestion | null {
 }
 
 /** A field of that form that takes words, a number or one of a list. */
-function ompField(blocks: string[][], block: string[], closed: (block: string[]) => boolean): CliQuestion | null {
-  const at = blocks.indexOf(block);
+function ompField(context: string[], block: string[]): CliQuestion | null {
+  const label = block.findIndex((l) => l.startsWith("❯ "));
   const from = block.findIndex((l) => /^ {2}│/.test(l));
-  if (from < 1 || block.slice(from).some((l) => !/^ {2}│/.test(l)) || blocks.slice(at + 1).some((b) => !closed(b))) return null;
+  if (label < 0 || from <= label || block.slice(from).some((l) => !/^ {2}│/.test(l))) return null;
+  // What the agent wrote above it stands right there, without an empty line.
+  const before = block.slice(0, label).map((l) => l.trim()).join(" ");
   const inside = block.slice(from).map((l) => l.slice(3));
   const list = /^ ‹ (.*) › {2}(\d+\/\d+)$/.exec(inside[0]);
-  // What it suggests is one further in, behind the cursor.
-  const hint = !list && /^ {2}\S/.test(inside[0]) ? inside.join(" ").trim() : "";
+  // What it suggests is further in, behind the cursor, or at the right.
+  const hint = !list && /^ {2,}\S/.test(inside[0]) ? inside.join(" ").trim() : "";
   const value = list ? list[1] : hint ? "" : inside.map((l) => l.trim()).join(" ").trim();
   return {
-    ask: block.slice(0, from).map((l) => l.replace(/^❯ /, "").trim()).join(" "),
-    subject: blocks.slice(0, at).filter((b) => !closed(b)).map((b) => b.map((l) => l.trim()).join(" ")).join("\n\n"),
+    // A star says that it has to be filled in.
+    ask: block.slice(label, from).map((l) => l.replace(/^❯ /, "").trim()).join(" ").replace(/ \*$/, ""),
+    subject: [...context, before].filter(Boolean).join("\n\n"),
     options: [value],
     current: 0,
     choice: { notes: [""], checked: null, other: 0, wordsEnd: true, review: false, field: { value, hint, list: list ? list[2] : null } },
@@ -224,27 +230,37 @@ function ompChoice(lines: string[]): CliQuestion | null {
   const top = lastIndex(lines, end, (l) => /^╭─ Ask( · \d+ of \d+ answered)? ─+╮$/.test(l.trim()));
   if (top < 0 || lines.slice(end + 1).filter((l) => l && !RULE.test(l)).length > 3) return null;
   // Only its own frame: an empty field is a bar and nothing else.
-  const form = lines.slice(top + 1, end).map((l) => l.trimEnd().replace(/^\s?│ ?/, "").replace(/\s*│$/, ""));
+  let form = lines.slice(top + 1, end).map((l) => l.trimEnd().replace(/^\s?│ ?/, "").replace(/\s*│$/, ""));
+  // A form with more than fits has a bar at its right that says which part is shown.
+  const scrolls = form.length > 3 && form.every((l) => /[█│]$/.test(l)) && form.some((l) => l.endsWith("█"));
+  const above = scrolls && !form[0].endsWith("█");
+  const below = scrolls && !form[form.length - 1].endsWith("█");
+  if (scrolls) form = form.map((l) => l.replace(/\s*[█│]$/, ""));
+  const cut = below && Boolean(form[form.length - 1].trim());
   const blocks: string[][] = [[]];
   for (const line of form) {
     if (line.trim()) blocks[blocks.length - 1].push(line);
     else if (blocks[blocks.length - 1].length) blocks.push([]);
   }
   if (!blocks[blocks.length - 1].length) blocks.pop();
-  const submit = blocks.pop()?.join("\n");
+  const submit = /^[❯ ] Submit$/.test(blocks[blocks.length - 1]?.join("\n") ?? "") ? blocks.pop()![0] : null;
+  if (!submit && !below) return null;
   // Questions that are answered, or come later, take two lines or so.
   const closed = (block: string[]) => /^[✓○] /.test(block[0]);
   if (submit === "❯ Submit") {
     const answers = blocks.filter(closed).flat().join("\n");
-    return answers ? { ask: "", subject: answers, options: ["Submit"], current: 0, choice: { notes: [""], checked: null, other: -1, wordsEnd: true, review: true } } : null;
+    return answers ? { ask: "", subject: above ? `…\n${answers}` : answers, options: ["Submit"], current: 0, choice: { notes: [""], checked: null, other: -1, wordsEnd: true, review: true } } : null;
   }
   const OPTION = /^(❯ | {2})([○◉☐☑]) (\S.*)$/;
   const open = blocks.filter((b) => b.some((l) => OPTION.test(l)));
-  const field = blocks.filter((b) => /^❯ [^○◉☐☑]/.test(b[0]));
-  if (submit === "  Submit" && field.length === 1 && !open.length) return ompField(blocks, field[0], closed);
-  if (submit !== "  Submit" || open.length !== 1) return null;
-  const at = blocks.indexOf(open[0]);
-  if (blocks.slice(at + 1).some((b) => !closed(b))) return null;
+  const field = blocks.filter((b) => b.some((l) => /^❯ [^○◉☐☑]/.test(l)));
+  if (field.length + open.length !== 1) return null;
+  const at = blocks.indexOf((field[0] ?? open[0]));
+  // Options or words that are out of view could be missed.
+  if (cut && at === blocks.length - 1) return null;
+  const context = blocks.slice(0, at).filter((b) => !closed(b) && !b.some((l) => /^ {3}/.test(l))).map((b) => b.map((l) => l.trim()).join(" "));
+  if (field.length) return ompField(context, field[0]);
+  if (above && at === 0) return null;
   const first = open[0].findIndex((l) => OPTION.test(l));
   // A box to check that stands alone is a question of its own.
   const lone = first === 0 && open[0].every((l) => !/^(❯ | {2})[○◉]/.test(l));
@@ -268,7 +284,7 @@ function ompChoice(lines: string[]): CliQuestion | null {
   if (own) options[last] = own[1] === "type your own" ? "" : own[1];
   return {
     ask,
-    subject: blocks.slice(0, at).filter((b) => !closed(b)).map((b) => b.map((l) => l.trim()).join(" ")).join("\n\n"),
+    subject: context.join("\n\n"),
     options,
     current,
     choice: { notes: options.map(() => ""), checked: several ? marks.map((m) => m === "☑") : null, other: own ? last : -1, wordsEnd: true, review: false, ...(lone ? { optional: true } : {}) },
@@ -353,7 +369,9 @@ export function readQuestion(screen: string, cli: ReplyCli): CliQuestion | null 
 export function sameQuestion(a: CliQuestion | null, b: CliQuestion | null): boolean {
   // The user's own words take the place of the option they are written in.
   const options = (q: CliQuestion) => q.options.map((o, i) => (i === q.choice?.other ? "" : o)).join("\n");
-  return a !== null && b !== null && a.ask === b.ask && a.subject === b.subject && options(a) === options(b);
+  if (a === null || b === null || a.ask !== b.ask || options(a) !== options(b)) return false;
+  // What stands around a choice may scroll out of view on the way. What asks for permission must be the same.
+  return a.subject === b.subject || Boolean(a.choice && b.choice && !a.choice.review && !b.choice.review);
 }
 
 type Key = "up" | "down" | "left" | "right" | "enter" | "space" | "erase";

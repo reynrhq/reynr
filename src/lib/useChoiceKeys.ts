@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 
 /** The choices of this chat, reached from its empty message box with an arrow key. */
 export const focusChoices = (from: Element): boolean => {
@@ -45,12 +45,20 @@ export function useChoiceKeys({ card, items, from, same, asks, onEnter, onSpace,
   }, [same, asks, card]);
   const leave = useRef(onLeave);
   leave.current = onLeave;
+  // The card may go while the rest stays, and a field that is disabled loses the keyboard before that.
+  const inside = useRef(false);
+  const shownCard = useRef(false);
+  const gone = useCallback(() => {
+    if (!shownCard.current || !inside.current) return;
+    inside.current = false;
+    const at = document.activeElement;
+    if (!at || at === document.body || at.closest("[data-choices]")) leave.current();
+  }, []);
   useLayoutEffect(() => {
-    const el = card.current;
-    return () => {
-      if (el?.contains(document.activeElement)) leave.current();
-    };
-  }, [card]);
+    if (!card.current) gone();
+    shownCard.current = Boolean(card.current);
+  });
+  useLayoutEffect(() => gone, [gone]);
   const shown = focused ? marked : null;
   useEffect(() => {
     if (shown !== null) card.current?.querySelector(`[data-choice="${shown}"]`)?.scrollIntoView({ block: "nearest" });
@@ -84,8 +92,14 @@ export function useChoiceKeys({ card, items, from, same, asks, onEnter, onSpace,
       tabIndex: 0,
       "data-choices": true,
       onKeyDown,
-      onFocus: (e: { target: EventTarget; currentTarget: EventTarget }) => setFocused(e.target === e.currentTarget),
-      onBlur: () => setFocused(false),
+      onFocus: (e: { target: EventTarget; currentTarget: EventTarget }) => {
+        inside.current = true;
+        setFocused(e.target === e.currentTarget);
+      },
+      onBlur: (e: { relatedTarget: EventTarget | null; currentTarget: HTMLElement }) => {
+        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) inside.current = false;
+        setFocused(false);
+      },
     },
   };
 }

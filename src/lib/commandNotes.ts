@@ -101,6 +101,16 @@ function giveRoom(sessionId: string, on: boolean) {
   listeners.forEach((notify) => notify());
 }
 
+/** Tasks whose agent asks something in a form, of which the terminal shows only what fits. */
+const tall = new Set<string>();
+export const useNeedsHeight = (sessionId: string): boolean => useSyncExternalStore(subscribe, () => tall.has(sessionId));
+export function giveHeight(sessionId: string, on: boolean) {
+  if (on === tall.has(sessionId)) return;
+  if (on) tall.add(sessionId);
+  else tall.delete(sessionId);
+  listeners.forEach((notify) => notify());
+}
+
 /** A command that makes the agent work has said so by then. */
 const WORKS_MS = 600;
 const OPENS_MS = 3000;

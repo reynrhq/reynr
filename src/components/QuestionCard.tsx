@@ -2,6 +2,7 @@ import { waitsFor } from "../lib/sessions";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LineIcon } from "./Icons";
 import { answerField, answerInWords, chooseOption, readQuestion, sameQuestion, stepField, submitChosen, type CliQuestion } from "../lib/cliQuestion";
+import { giveHeight } from "../lib/commandNotes";
 import { tr } from "../lib/i18n";
 import type { UiLanguage } from "../lib/settings";
 import { writeSession } from "../lib/tauri";
@@ -11,6 +12,8 @@ import { arrowKey, terminalText, type ReplyCli } from "../lib/terminalText";
 const LOOK_MS = 300;
 /** A press this soon after the question appeared was meant for what was there before. */
 const SETTLE_MS = 500;
+/** How long the next question may take to come after an answer. */
+const NEXT_MS = 1500;
 
 /** Also what is chosen so far, which changes while the question stays the same. */
 const sameView = (a: CliQuestion | null, b: CliQuestion | null) =>
@@ -34,15 +37,23 @@ export function QuestionCard({
   onDone: () => void;
 }) {
   const read = useCallback(() => readQuestion(terminalText(sessionId), cli), [sessionId, cli]);
+  // In a terminal that is not tall enough omp's form scrolls, and Copilot shows nothing at all.
+  useEffect(() => {
+    if (cli !== "omp" && cli !== "copilot") return;
+    giveHeight(sessionId, true);
+    return () => giveHeight(sessionId, false);
+  }, [cli, sessionId]);
   const [question, setQuestion] = useState<CliQuestion | null>(null);
   const [failed, setFailed] = useState(false);
   const [sending, setSending] = useState(false);
   const shownAt = useRef(0);
+  /** The screen shows no question for a moment before the next one. The card and its keyboard stay. */
+  const answeredAt = useRef(0);
   useEffect(() => {
     const look = () => {
       const now = read();
       setQuestion((before) => {
-        if (sameView(before, now)) return before;
+        if (sameView(before, now) || (!now && Date.now() - answeredAt.current < NEXT_MS)) return before;
         if (!sameQuestion(before, now)) shownAt.current = Date.now();
         return now;
       });
@@ -51,15 +62,26 @@ export function QuestionCard({
     const timer = setInterval(look, LOOK_MS);
     return () => clearInterval(timer);
   }, [read]);
+  const cardRef = useRef<HTMLElement | null>(null);
+  /** The last answer was given with the keyboard in the card. */
+  const inCard = useRef(false);
   /** The user's own words, while they write them. */
   const [words, setWords] = useState<string | null>(null);
   const field = question?.choice?.field;
   const asked = question && `${question.ask}\n${field ? question.subject : question.options[0]}`;
   useEffect(() => setFailed(false), [question]);
   useEffect(() => setWords(null), [asked]);
+  // Who answers with the keyboard goes on in the field that comes next.
+  useEffect(() => {
+    if (sending) return;
+    const at = document.activeElement;
+    // A field that was sent is disabled, and loses the keyboard in some web views.
+    if (at === cardRef.current || (inCard.current && at === document.body)) (cardRef.current?.querySelector<HTMLElement>("[data-answer]") ?? cardRef.current)?.focus();
+  }, [asked, sending]);
 
   const answer = async (index: number | "chosen" | "before" | "after", own?: string) => {
     if (!question || sending || Date.now() - shownAt.current < SETTLE_MS) return;
+    inCard.current = Boolean(cardRef.current?.contains(document.activeElement));
     setSending(true);
     setFailed(false);
     // A field may have its cursor before or after what it holds.
@@ -82,11 +104,15 @@ export function QuestionCard({
       if (own !== undefined) setWords(null);
       // The screen changes a moment after the key. Choices of several go on at once.
       const more = steps || (own !== undefined ? !question.choice?.wordsEnd : typeof index === "number" && typeof question.choice?.checked?.[index] === "boolean");
-      await new Promise((r) => setTimeout(r, more ? 150 : 1000));
+      if (!more) answeredAt.current = Date.now();
+      for (let waited = 0; waited < (more ? 150 : 1000); waited += 50) {
+        await new Promise((r) => setTimeout(r, 50));
+        const now = read();
+        if (!more && now && !sameQuestion(question, now)) break;
+      }
     }
     setSending(false);
   };
-  const cardRef = useRef<HTMLElement | null>(null);
   const isOwn = (i: number) => question?.choice?.other === i && question.options[i] === "";
   const choose = (i: number) => (!field && isOwn(i) ? setWords("") : void answer(i));
   const shownOptions = question?.options.map((_, i) => i).filter((i) => !(question.choice?.checked && (question.choice.checked[i] ?? null) === null)) ?? [];

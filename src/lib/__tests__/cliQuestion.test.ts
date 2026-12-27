@@ -194,8 +194,8 @@ describe("choices of the other CLIs", () => {
     expect(read("omp-typed")).toMatchObject({ options: expect.arrayContaining(["빌드도"]), choice: { checked: [true, false, false, true] } });
     expect(read("omp-submit")).toMatchObject({ options: ["Submit"], choice: { review: true } });
     expect(read("omp-submit")!.subject).toContain("✓ 크게");
-    // A field for text, or anything else that is not known.
-    expect(read("omp-two", (s) => s.replace("○ 크기는요?   ", "Name: ____   "))).toBeNull();
+    // Agents write words between their questions, which are not part of the one that is open.
+    expect(read("omp-two", (s) => s.replace("○ 크기는요?   ", "Name: ____   "))).toMatchObject({ ask: "어떤 색으로 할까요?", options: ["빨강 - 따뜻한 색", "파랑 - 차가운 색", ""] });
   });
 
   it("sends what is chosen with Enter on one of them", async () => {
@@ -219,6 +219,23 @@ describe("fields to fill in", () => {
     expect(read("omp-number")).toMatchObject({ choice: { field: { value: "3", list: null } } });
     expect(read("omp-lone")).toMatchObject({ options: ["테스트도 돌릴까요?"], choice: { checked: [false], optional: true } });
     expect(read("omp-deck")).toBeNull();
+  });
+
+  it("reads forms as agents write them: with words above a field, and more than fits", () => {
+    expect(read("omp-ai-field")).toMatchObject({ ask: "하고 싶은 작업", subject: expect.stringMatching(/^2\. 지금 .* 적어 주세요\.$/), choice: { field: { value: "", hint: "예: 간단한 할 일 관리 CLI를 만들고 싶어요" } } });
+    expect(read("omp-ai-long")).toMatchObject({ ask: "기능 설명", subject: expect.stringMatching(/^새 기능을 .*\n\n1\. 어떤 기능을 /s), choice: { field: { value: "" } } });
+    expect(read("omp-ai-joined")).toMatchObject({ ask: expect.stringMatching(/^어떤 기능을 .* 적어 주세요\.$/), choice: { field: { value: "" } } });
+    const many = read("omp-ai-many")!;
+    expect(many.ask).toBe("로그인 방식 (여러 개 선택 가능)");
+    expect(many.options).toHaveLength(5);
+    expect(many.choice!.checked).toEqual([true, false, false, false, false]);
+    // Its options go on below what is shown.
+    expect(read("omp-ai-many", (s) => s.split("\n").filter((l) => !/Other: type|^│ +│ │$|✓|로그인 유지|│ │$/.test(l)).join("\n"))).toBeNull();
+  });
+
+  it("knows an answer that Copilot has chosen beforehand, and more questions of Claude Code", () => {
+    expect(read("copilot-preset")).toMatchObject({ ask: "인증 구현 방법", options: [expect.any(String), expect.any(String), "직접 구현", "추천해 줘", ""], subject: expect.not.stringContaining("←") });
+    expect(read("claude-many", (s) => s.replace("       Submit\n", "       Next\n"))).toMatchObject({ options: expect.arrayContaining(["Next"]), choice: { checked: [false, false, false, false, null] } });
   });
 
   it("reads them in Copilot's form too", () => {

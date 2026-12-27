@@ -1,4 +1,4 @@
-import { useNeedsRoom } from "../lib/commandNotes";
+import { useNeedsHeight, useNeedsRoom } from "../lib/commandNotes";
 import { enterPressed } from "../lib/backToChat";
 import { useEffect, useRef, useState } from "react";
 import { LineIcon } from "./Icons";
@@ -114,7 +114,8 @@ export function TerminalPane({
   onOpenFile,
   menu,
 }: TerminalPaneProps) {
-  const roomy = useNeedsRoom(sessionId) && behindChat;
+  const tall = useNeedsHeight(sessionId) && behindChat;
+  const roomy = (useNeedsRoom(sessionId) || tall) && behindChat;
   // Only what it is started with matters here. What runs later must not start it again.
   const command = useRef(runsNow).current;
   const colorNoticeRef = useRef<ReturnType<typeof attachColorNotice> | null>(null);
@@ -737,7 +738,7 @@ export function TerminalPane({
             ref={containerRef}
             className="flex-1 min-h-0 min-w-0 overflow-hidden"
             // At least about 80 letters and 30 lines, whatever the pane has. The chat covers it.
-            style={roomy ? { minWidth: fontSize * 47, minHeight: fontSize * 37 } : undefined}
+            style={roomy ? { minWidth: fontSize * 47, minHeight: fontSize * (tall ? 100 : 37) } : undefined}
           />
           {koreanAt && (
             <p
