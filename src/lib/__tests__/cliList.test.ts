@@ -1,6 +1,7 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, it } from "vitest";
 import { markItem, moreItems, readList, setScale, takeItem, trustedFolder, writeField, type CliList, type ListKey } from "../cliList";
 import { readQuestion } from "../cliQuestion";
+import { usesTab } from "../screenKeys";
 import { listIsOpen, type ReplyCli } from "../terminalText";
 import questions from "./screens/questions.json";
 import screens from "./screens/lists.json";
@@ -168,4 +169,11 @@ describe("choosing", () => {
     expect(await writeField(other.read(), "~/docs", other, soon)).toBe(false);
     expect(other.pressed).toEqual(["clear"]);
   });
+});
+
+it("offers the Tab key only where the page names it", () => {
+  expect(usesTab("  ↓ to navigate · ↑ to switch tabs · esc to go back")).toBe(false);
+  expect(usesTab(" ↑/↓ to navigate · shift+tab group: recommended · esc to cancel")).toBe(false);
+  expect(usesTab("  ←/→ tabs · enter details · tab toggle · esc close")).toBe(true);
+  expect(usesTab("│ ⏎/␣ to change · ⇥ to jump sections · ⎋ to close │")).toBe(true);
 });

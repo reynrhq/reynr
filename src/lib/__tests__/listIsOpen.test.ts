@@ -9,6 +9,9 @@ describe("listIsOpen", () => {
     ["Claude /model", "  ◐ Medium effort (default) ←/→ to adjust\n  ↑/↓ to navigate · enter to save · esc to cancel"],
     ["Claude /help", "  For more help: https://code.claude.com\n  ←/→ to switch · esc to close"],
     ["Claude /config", "    ↓ 20 more\n  ↓ to navigate · ↑ to switch tabs · esc to go back"],
+    ["Claude /config with a search", "    ↓ 25 more\n  ↓ to navigate · ↑ to switch tabs · esc to clear"],
+    ["Claude /permissions with a search", "  ❯ Bash\n  ↓ to navigate · esc to clear"],
+    ["omp /settings, cut off", "│ ⏎/␣ to change · ⇥ to jump sections · ←/→ to switch tabs · Type to search · ⎋ to… │\n╰────────╯"],
     ["Codex /model", "  8. GPT-6 Luna\n↓\n  enter select · esc back"],
     ["Codex /resume", " enter resume   ⌃a archive   esc exit   ⌃c exit\n ⌃o comfy   ⌃t preview"],
     ["Copilot /model", " ↑/↓ to navigate · ctrl+x → m\n manage · enter to select · esc to cancel"],
@@ -19,6 +22,7 @@ describe("listIsOpen", () => {
   it.each([
     ["Claude", `❯ \n${RULE}\n  ⏸ manual mode on · ? for shortcuts`],
     ["Claude at work", `❯ \n${RULE}\n  ⏸ manual mode on · esc to interrupt`],
+    ["Claude with a draft", `❯ words\n${RULE}\n  Esc again to clear`],
     ["Codex", "› Ask Codex to do anything\n  m default · ~/app\n  ← for agents · ? for shortcuts"],
     ["Copilot", "┃\n╹▀▀▀\n ← open sidebar · / commands · ? help"],
     ["omp", " π > Fake > ~/app > main\n╰─"],

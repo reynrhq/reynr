@@ -3,7 +3,7 @@ import { pageStart } from "../lib/cliList";
 import { readQuestion } from "../lib/cliQuestion";
 import { tr } from "../lib/i18n";
 import type { UiLanguage } from "../lib/settings";
-import { keyFor } from "../lib/screenKeys";
+import { keyFor, usesTab } from "../lib/screenKeys";
 import { writeSession } from "../lib/tauri";
 import { arrowKey, listIsOpen, screenLines, styledLines, terminalText, type ReplyCli, type StyledPart } from "../lib/terminalText";
 
@@ -83,6 +83,7 @@ export function ScreenCard({ lang, sessionId, cli, command, onShowTerminal, onDo
     ["Enter", "Enter", "\r"],
     ["Esc", "Esc", "\x1b"],
   ];
+  const tab = usesTab(rows.map((parts) => parts.map((p) => p.text).join("")).join("\n"));
   const title = command ?? tr(lang, "터미널 화면", "Terminal page");
   return (
     <div className="min-h-0 shrink px-7 pt-2 flex flex-col">
@@ -117,7 +118,7 @@ export function ScreenCard({ lang, sessionId, cli, command, onShowTerminal, onDo
           ))}
         </pre>
         <div className="shrink-0 px-1 pt-1.5 pb-0.5 flex flex-wrap items-center gap-1">
-          {buttons.map(([label, name, keys]) => (
+          {buttons.filter(([label]) => label !== "Tab" || tab).map(([label, name, keys]) => (
             <button
               key={name}
               type="button"

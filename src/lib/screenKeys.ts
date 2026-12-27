@@ -21,3 +21,6 @@ export function keyFor(e: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrl
   if (letter && !/^[a-z]$/i.test(e.key)) return e.shiftKey ? letter : letter.toLowerCase();
   return /^[\x20-\x7e]$/.test(e.key) ? e.key : null;
 }
+
+/** Whether the page says what Tab does there, at its end. In many it does nothing. */
+export const usesTab = (page: string): boolean => /(?<![+\w])tab\b|⇥/i.test(page.trimEnd().split("\n").slice(-6).join("\n"));
