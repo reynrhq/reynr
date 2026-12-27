@@ -131,10 +131,19 @@ fn str_at<'a>(v: &'a Value, pointer: &str) -> &'a str {
     v.pointer(pointer).and_then(Value::as_str).unwrap_or("")
 }
 
-/// Text the CLI adds to a message on its own starts with a tag such as `<system-reminder>`.
+/// How the tags begin that the CLIs put around text of their own and that have no `_` in them.
+const ADDED_TAGS: [&str; 10] =
+    ["system-", "command-", "local-command", "task-", "bash-", "user-prompt", "teammate-", "session-", "new-", "fork-"];
+
+/// Text the CLI adds to a message on its own starts with a tag such as `<system-reminder>`. HTML and
+/// JSX that the user pasted start with one too, and are theirs.
 fn typed_text(text: &str) -> Option<&str> {
     let text = text.trim();
-    (!text.is_empty() && !text.starts_with('<')).then_some(text)
+    let added = text.strip_prefix('<').is_some_and(|rest| {
+        let name = rest.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-')).next().unwrap_or("");
+        name.contains('_') || ADDED_TAGS.iter().any(|t| name.starts_with(t)) || ["skill", "INSTRUCTIONS", "inject", "btw"].contains(&name)
+    });
+    (!text.is_empty() && !added).then_some(text)
 }
 
 /// The first line of a text, short enough for one row.
@@ -1266,6 +1275,10 @@ mod tests {
         assert_eq!(prompt(pasted).as_deref(), Some("Look:\n\na < b\n\nwhy?"));
         assert_eq!(prompt("<pasted_content id=\"a1\">\nonly this\n</pasted_content id=\"a1\">").as_deref(), Some("only this"));
         assert_eq!(prompt("fix it").as_deref(), Some("fix it"));
+        // HTML and JSX that the user pasted.
+        for own in ["<div>hi</div> why?", "<App />", "<my-button>x</my-button>", "<!doctype html>", "< 3 items", "<b>굵게</b>"] {
+            assert_eq!(prompt(own).as_deref(), Some(own));
+        }
     }
 
     #[test]
