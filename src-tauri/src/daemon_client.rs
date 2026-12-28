@@ -6,6 +6,7 @@ use serde::Serialize;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -188,6 +189,22 @@ fn start_reader_loop(
     ActiveConn { writer, reply_rx, outdated }
 }
 
+/// The user stopped the daemon. Until they start something, whatever still asks it (a task that is
+/// being closed, a timer) must not bring it back.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// Whether a request may be sent, and with it a daemon be started if none runs.
+fn may_ask(stopped: &AtomicBool, req: &DaemonRequest) -> bool {
+    match req {
+        // A new task is the only thing that brings a stopped daemon back.
+        DaemonRequest::Spawn { .. } => {
+            stopped.store(false, Ordering::SeqCst);
+            true
+        }
+        _ => !stopped.load(Ordering::SeqCst),
+    }
+}
+
 impl DaemonClient {
     fn send_and_recv(
         &self,
@@ -196,6 +213,18 @@ impl DaemonClient {
         expect_reply: bool,
     ) -> Result<Option<DaemonResponse>, String> {
         let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        if !may_ask(&STOPPED, req) {
+            return Err("reynr:daemon-unreachable".to_string());
+        }
+        Self::ask(&mut guard, app, req, expect_reply)
+    }
+
+    fn ask(
+        guard: &mut Option<ActiveConn>,
+        app: &AppHandle,
+        req: &DaemonRequest,
+        expect_reply: bool,
+    ) -> Result<Option<DaemonResponse>, String> {
         if guard.is_none() {
             *guard = Some(establish_connection(app.clone())?);
         }
@@ -236,6 +265,30 @@ impl DaemonClient {
         let conn = guard.as_mut().ok_or("Daemon connection unavailable")?;
         reply_to(req, &conn.reply_rx, Duration::from_secs(5)).map(Some)
     }
+
+    /// Stop the daemon. Everything else waits for the lock meanwhile, and with `for_good` finds
+    /// afterwards that it was stopped.
+    fn stop(&self, app: &AppHandle, for_good: bool) -> Result<(), String> {
+        if STOPPED.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        // Held until it is gone, so that nothing in between starts another one.
+        let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
+        Self::ask(&mut guard, app, &DaemonRequest::Shutdown, true)?;
+        if for_good {
+            STOPPED.store(true, Ordering::SeqCst);
+        }
+        // Its last events must not reach sessions that are started again under the same id.
+        if let Some(conn) = guard.take() {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+                if let Err(mpsc::RecvTimeoutError::Disconnected) = conn.reply_rx.recv_timeout(left) {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The daemon answers in order, but not only what is waited for: one that came too late, or that a key
@@ -271,6 +324,18 @@ fn answers(req: &DaemonRequest, reply: &DaemonResponse) -> bool {
 #[cfg(test)]
 mod reply_tests {
     use super::*;
+
+    #[test]
+    fn only_a_new_task_brings_a_stopped_daemon_back() {
+        let stopped = AtomicBool::new(true);
+        let collab = DaemonRequest::SetCollab { project_ids: vec![], korean: true, roles: vec![] };
+        for req in [DaemonRequest::ListSessions, DaemonRequest::Write { session_id: "a".into(), data: "x".into() }, DaemonRequest::Kill { session_id: "a".into() }, collab] {
+            assert!(!may_ask(&stopped, &req));
+        }
+        let spawn: DaemonRequest = serde_json::from_value(serde_json::json!({ "type": "spawn", "session_id": "a", "project_id": "p", "title": "t", "cwd": "/", "command": null, "worktree_path": null, "worktree_branch": null, "cols": 80, "rows": 24 })).unwrap();
+        assert!(may_ask(&stopped, &spawn));
+        assert!(may_ask(&stopped, &DaemonRequest::ListSessions));
+    }
 
     #[test]
     fn an_answer_nobody_waits_for_is_not_taken_for_the_next_one() {
@@ -474,26 +539,12 @@ pub async fn kill_session(
 pub async fn shutdown_daemon(
     app: AppHandle,
     client: State<'_, DaemonClient>,
+    renew: Option<bool>,
 ) -> Result<(), String> {
     let conn = Arc::clone(&client.conn);
-    tauri::async_runtime::spawn_blocking(move || {
-        let c = DaemonClient { conn };
-        c.send_and_recv(&app, &DaemonRequest::Shutdown, true)?;
-        // Its last events must not reach sessions that are started again under the same id.
-        if let Ok(mut guard) = c.conn.lock() {
-            if let Some(conn) = guard.take() {
-                let deadline = Instant::now() + Duration::from_secs(3);
-                while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-                    if let Err(mpsc::RecvTimeoutError::Disconnected) = conn.reply_rx.recv_timeout(left) {
-                        break;
-                    }
-                }
-            }
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| format!("Task join error: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || DaemonClient { conn }.stop(&app, !renew.unwrap_or(false)))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
 }
 
 /// Whether the sessions run in a daemon that an older version of the app left running.
@@ -502,6 +553,9 @@ pub async fn daemon_outdated(app: AppHandle, client: State<'_, DaemonClient>) ->
     let conn = Arc::clone(&client.conn);
     tauri::async_runtime::spawn_blocking(move || {
         let mut guard = conn.lock().map_err(|e| e.to_string())?;
+        if STOPPED.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
         if guard.is_none() {
             *guard = Some(establish_connection(app)?);
         }

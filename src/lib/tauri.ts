@@ -597,9 +597,10 @@ export async function killSession(sessionId: string): Promise<void> {
   return invoke("kill_session", { sessionId });
 }
 
-export async function shutdownDaemon(): Promise<void> {
+/** Stops the background process. It stays stopped until a new task is started, or is started again with `renew`. */
+export async function shutdownDaemon(renew = false): Promise<void> {
   if (!isTauriRuntime()) return;
-  return invoke("shutdown_daemon");
+  return invoke("shutdown_daemon", { renew });
 }
 
 /** Whether sessions still run in the background process of an older version. */

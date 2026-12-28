@@ -1120,6 +1120,8 @@ async function main() {
     await page.getByRole("dialog", { name: "설정" }).getByRole("button", { name: /^일반/ }).click();
     await page.getByRole("button", { name: "모든 세션·데몬 종료" }).click();
     ok("asks first", await until(() => page.getByRole("alertdialog").isVisible(), 3));
+    // What still asks for the tasks meanwhile must not start another daemon.
+    await page.evaluate(() => { setInterval(() => void window.__TAURI_INTERNALS__.invoke("list_sessions").catch(() => {}), 100); });
     await page.getByRole("alertdialog").getByRole("button", { name: "모두 종료" }).click();
     // omp keeps one process for all of its windows, also those outside Reynr, for 15 minutes: not ours to end.
     const running = () => ps("(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'codex|copilot|claude|omp\\.exe|reynr.*--daemon' -and $_.CommandLine -notmatch 'e2e|powershell|__omp_worker_daemon' }).CommandLine");

@@ -745,7 +745,7 @@ export default function App() {
   const renewDaemon = async () => {
     const live = new Set((await listSessions()).map((m) => m.session_id));
     const conversations = await shownConversations(sessionsRef.current.filter((s) => live.has(s.id)));
-    await shutdownDaemon();
+    await shutdownDaemon(true);
     // The new process has to know this before the agents start.
     await setCollab(collabIds, settings.language === "ko", startRoles).catch(() => {});
     setSessions((prev) => prev.map((s) => (live.has(s.id) ? startedAgain(s, conversations.get(s.id)) : s)));
