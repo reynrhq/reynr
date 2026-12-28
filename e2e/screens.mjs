@@ -794,7 +794,7 @@ await Promise.all([
   test("list-typed", { setup: `const rule = "─".repeat(60); let typed = "", open = false, done = ""; window.__demo.metas[2].status.status = "done";
     const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n  Select model\\r\\n\\r\\n  ❯ 1. Opus\\r\\n    2. Sonnet\\r\\n\\r\\n  ↑/↓ to navigate · enter to save · esc to cancel" : "\\r\\n" + done + (typed.startsWith("/") ? "  ❯ /model          Switch model\\r\\n    /mobile         Show a code\\r\\n" : "") + rule + "\\r\\n❯ " + typed + "\\r\\n" + rule);
     window.__demo.screens.s3 = draw();
-    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { const d = a.data; if (open && d === "\\x1b") { open = false; done = "❯ /model\\r\\n  ⎿  Kept model as Opus\\r\\n\\r\\n"; } else if (d === "\\r") { open = typed.startsWith("/"); typed = ""; } else if (d >= " ") typed += d; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { const d = a.data; if (open && d === "\\x1b") { open = false; done = "❯ /model\\r\\n  ⎿  Kept model as Opus\\r\\n\\r\\n"; } else if (d === "\\r") { open = typed.startsWith("/"); typed = ""; } else if (d >= " ") typed += d; setTimeout(() => window.__demo.out("s3", (window.__drawn = draw())), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
     const { page, ok } = t;
     await chat(t, EN);
     const notes = page.locator("[data-command]").filter({ visible: true });
@@ -804,9 +804,14 @@ await Promise.all([
     await page.keyboard.press("Enter");
     await page.waitForTimeout(400);
     await page.keyboard.type("/mo", { delay: 30 });
-    await page.waitForTimeout(200);
+    // The app looks at the terminal four times a second. On a busy computer its timers are late, and so are these.
+    const looks = (n) => page.evaluate((n) => new Promise((r) => { const timer = setInterval(() => { if (--n <= 0) { clearInterval(timer); r(); } }, 250); }), n);
+    const drawn = (words) => until(() => page.evaluate((w) => (window.__drawn ?? "").includes(w), words));
+    await drawn("❯ /mo\r\n");
+    await looks(2);
     await page.keyboard.press("Enter");
-    await page.waitForTimeout(900);
+    await drawn("Select model");
+    await looks(5);
     await page.keyboard.press("Escape");
     ok("the chat comes back", await until(async () => (await t.button("Chat").getAttribute("aria-pressed")) === "true", 6));
     ok("with the command and its result", await until(async () => /\/model[\s\S]*Kept model as Opus/.test(await notes.allInnerTexts().then((x) => x.join("|")).catch(() => "")), 4), await notes.allInnerTexts().catch(() => ""));
