@@ -111,8 +111,6 @@ export function Composer({
   useEffect(() => {
     if (focusRequest !== null) boxRef.current?.focus();
   }, [focusRequest]);
-  const changeRef = useRef(change);
-  changeRef.current = change;
   useEffect(
     () =>
       takePaths(sessionId, (paths) => {
@@ -120,10 +118,12 @@ export function Composer({
         if (!box) return;
         const before = box.value.slice(0, box.selectionStart);
         const added = before && !/\s$/.test(before) ? ` ${paths}` : paths;
+        box.focus();
         box.setRangeText(added, box.selectionStart, box.selectionEnd, "end");
         const caret = box.selectionStart;
-        changeRef.current(box.value);
-        box.focus();
+        // As if it was typed. React would otherwise not know of it, and take it for no change when the user
+        // deletes it again: the box would stay high and the text could come back.
+        box.dispatchEvent(new Event("input", { bubbles: true }));
         requestAnimationFrame(() => box.setSelectionRange(caret, caret));
       }),
     [sessionId]

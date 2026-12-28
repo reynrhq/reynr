@@ -1374,6 +1374,58 @@ await Promise.all([
     ok("the last one says it without a next message", all[2].includes("You stopped it"), all[2]);
   }),
 
+  // A path that was let go over the message box belongs to the text like one that was typed.
+  test("path-in-box", {}, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    const send = page.getByRole("button", { name: "Send", exact: true }).filter({ visible: true });
+    const height = () => box.evaluate((b) => b.offsetHeight);
+    const low = await height();
+    const drop = async () => {
+      const from = await page.getByText("package.json", { exact: true }).filter({ visible: true }).first().boundingBox();
+      const to = await box.boundingBox();
+      await box.evaluate((b) => {
+        window.__carets = [];
+        const end = performance.now() + 900;
+        const look = () => { window.__carets.push([b.selectionStart, b.value.length, document.activeElement === b].join()); if (performance.now() < end) requestAnimationFrame(look); };
+        look();
+      });
+      await page.mouse.move(from.x + 5, from.y + 5);
+      await page.mouse.down();
+      await page.mouse.move(to.x + 60, to.y - 60, { steps: 4 });
+      await page.mouse.up();
+      await until(async () => (await box.inputValue()).includes("package.json"));
+      await page.waitForTimeout(900);
+      return page.evaluate(() => window.__carets.filter((c, i, all) => c !== all[i - 1]));
+    };
+    const carets = await drop();
+    const written = await box.inputValue();
+    ok("the cursor goes behind it at once", carets.every((c) => { const [at, length] = c.split(",").map(Number); return at === length; }), carets);
+    ok("it can be sent", await send.isEnabled(), written);
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    ok("taken out, there is nothing to send", await until(() => send.isDisabled(), 2));
+    await page.waitForTimeout(1200);
+    ok("it stays out", (await box.inputValue()) === "", await box.inputValue());
+    ok("and the box is as low as before", (await height()) === low, [low, await height()]);
+    // With words in front, only the path is taken out again.
+    await page.keyboard.type("look at");
+    const after = await drop();
+    ok("behind words the cursor does not jump either", after.every((c) => { const [at, length] = c.split(",").map(Number); return at === length; }), after);
+    const whole = await box.inputValue();
+    ok("the words stay in front of it", /^look at \S*package\.json $/.test(whole), whole);
+    for (let i = whole.length; i > "look at".length; i--) await page.keyboard.press("Backspace");
+    await page.waitForTimeout(1200);
+    ok("then only the words are left", (await box.inputValue()) === "look at", await box.inputValue());
+    // Long ones make the box higher, and it comes down again.
+    for (let i = 0; i < 4; i++) await drop();
+    const high = await height();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    ok("a high box comes down again", high > low && (await until(async () => (await height()) === low, 2)), [low, high, await height()]);
+  }),
+
   // A question beside the work stands below it, where it was asked. The work goes on above.
   test("aside-order", { setup: `const T = (s) => new Date(Date.now() + s * 1000).toISOString();
     const step = { kind: "run", label: "sleep 10", detail: null, at: T(-20), ended: null, failed: false };
