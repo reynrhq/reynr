@@ -132,8 +132,25 @@ export function Composer({
   useLayoutEffect(() => {
     const box = boxRef.current;
     if (!box) return;
-    box.style.height = "auto";
-    box.style.height = `${box.scrollHeight}px`;
+    let width = -1;
+    const fit = () => {
+      if (box.clientWidth === width) return;
+      width = box.clientWidth;
+      box.style.height = "auto";
+      box.style.height = `${box.scrollHeight}px`;
+    };
+    fit();
+    // In a narrower or wider box the same text takes other lines.
+    let frame = 0;
+    const seen = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fit);
+    });
+    seen.observe(box);
+    return () => {
+      seen.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, [text, scale]);
 
   const query = /^\/[\w:.-]*$/.test(text) ? text : null;
@@ -290,7 +307,7 @@ export function Composer({
   }, [inFront]);
   // Not left to the status: with a command in the background Claude Code says it works on, although it
   // has answered and waits for the next message.
-  const [suggestion, setSuggestion] = useState<string | null>(null);
+  const [suggested, setSuggestion] = useState<string | null>(null);
   const suggests = (cli === "claude" || cli === "omp") && inFront && text === "" && status !== "blocked";
   useEffect(() => {
     if (!suggests) return setSuggestion(null);
@@ -299,6 +316,8 @@ export function Composer({
     const timer = setInterval(look, 700);
     return () => clearInterval(timer);
   }, [suggests, sessionId, cli]);
+  // Gone together with the first letter: its button takes room, and the height is measured at once.
+  const suggestion = suggests ? suggested : null;
   const takeSuggestion = () => {
     if (!suggestion) return;
     change(suggestion);

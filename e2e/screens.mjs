@@ -1426,6 +1426,31 @@ await Promise.all([
     ok("a high box comes down again", high > low && (await until(async () => (await height()) === low, 2)), [low, high, await height()]);
   }),
 
+  // The button of a suggestion takes room next to the text. Once it has gone, the text needs fewer lines.
+  test("box-height", { setup: `window.__demo.metas[2].status.status = "done"; const rule = "─".repeat(60); window.__demo.screens.s3 = "\\x1b[2J\\x1b[H" + rule + "\\r\\n❯ \\x1b[7mr\\x1b[27m\\x1b[2mun the tests\\x1b[0m\\r\\n" + rule;` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    const use = page.getByRole("button", { name: "Tab to use" });
+    const sizes = () => box.evaluate((b) => { const now = b.offsetHeight, style = b.style.height; b.style.height = "auto"; const needs = b.scrollHeight; b.style.height = style; return [now, needs]; });
+    const wrong = [];
+    let seen = 0;
+    for (let n = 50; n <= 110; n += 6) {
+      await box.fill("");
+      if (await until(() => use.isVisible(), 3)) seen++;
+      await box.fill("word ".repeat(40).slice(0, n));
+      await painted(page);
+      const [now, needs] = await sizes();
+      if (now !== needs) wrong.push([n, now, needs]);
+    }
+    ok("the suggestion was there each time", seen === 11, seen);
+    ok("the box is as high as its text", wrong.length === 0, wrong);
+    await box.fill("word ".repeat(30));
+    const before = (await sizes())[0];
+    await page.setViewportSize({ width: 980, height: 780 });
+    ok("also after its width has changed", await until(async () => { const [now, needs] = await sizes(); return now === needs && now !== before; }, 3), [before, await sizes()]);
+  }),
+
   // A question beside the work stands below it, where it was asked. The work goes on above.
   test("aside-order", { setup: `const T = (s) => new Date(Date.now() + s * 1000).toISOString();
     const step = { kind: "run", label: "sleep 10", detail: null, at: T(-20), ended: null, failed: false };
