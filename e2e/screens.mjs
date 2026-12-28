@@ -1018,7 +1018,7 @@ await Promise.all([
     await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("write_session", { sessionId: "s3", data: "\x1b" }));
     ok("the chat is back after it", await until(async () => (await t.button("Chat").getAttribute("aria-pressed")) === "true", 5));
   }),
-  test("usage", { settings: { showUsage: true }, setup: `const at = Math.floor(Date.now() / 1000); const l = (minutes, used_percent) => ({ minutes, used_percent, resets_at: at + 7200 }); window.__demo.usage = [{ cli: "claude", at, limits: [l(300, 31), l(10080, 85)] }, { cli: "codex", at, limits: [l(10080, 12)] }, { cli: "omp", provider: "anthropic", at, limits: [l(300, 40), l(10080, 62)] }, { cli: "omp", provider: "openai-codex", at, limits: [l(300, 9), l(10080, 20)] }]; window.__demo.metas[2].command = "copilot";` }, async (t) => {
+  test("usage", { settings: { showUsage: true }, setup: `const at = Math.floor(Date.now() / 1000); const l = (minutes, used_percent, ends = 7200) => ({ minutes, used_percent, resets_at: at + ends }); window.__demo.usage = [{ cli: "claude", at, limits: [l(300, 31), l(10080, 85)] }, { cli: "codex", at, limits: [l(10080, 12)] }, { cli: "omp", provider: "anthropic", at, limits: [l(300, 40, 9000), l(10080, 62, 90000)] }, { cli: "omp", provider: "openai-codex", at, limits: [l(300, 9, 9000), l(10080, 20, 90000)] }]; window.__demo.metas[2].command = "copilot";` }, async (t) => {
     const { page, ok } = t;
     const meters = page.getByRole("meter");
     ok("every subscription is shown", await until(async () => (await meters.count()) === 7), await meters.count());
@@ -1031,6 +1031,12 @@ await Promise.all([
     await t.look?.("usage");
   }),
 
+  // omp writes its figures down once an hour, so they fall behind for the same subscription.
+  test("usage-same", { settings: { showUsage: true }, setup: `const at = Math.floor(Date.now() / 1000); const l = (minutes, used_percent, ends) => ({ minutes, used_percent, resets_at: at + ends }); window.__demo.usage = [{ cli: "claude", at, limits: [l(300, 59, 7200), l(10080, 60, 90000)] }, { cli: "omp", provider: "anthropic", at: at - 3000, limits: [l(300, 28, 7230), l(10080, 57, 90030)] }];` }, async (t) => {
+    const { page, ok } = t;
+    const said = () => page.getByRole("meter").evaluateAll((all) => all.map((m) => m.getAttribute("aria-valuenow")).join());
+    ok("omp shows the same as Claude Code", await until(async () => (await said()) === "59,60,59,60"), await said());
+  }),
   test("shell-folders", { setup: `for (const [i, f] of ["shop", "docs"].entries()) { const q = structuredClone(window.__demo.metas[2]); q.session_id = "q" + i; q.project_id = "__kitdeck_quick_chat__"; q.title = "Shell"; q.command = null; q.cwd = "/Users/me/projects/" + f; q.status.status = "idle"; window.__demo.metas.push(q); } for (const [i, c, n] of [[2, "claude", "Claude Code"], [3, "codex", "Codex CLI"]]) { const q = structuredClone(window.__demo.metas[2]); q.session_id = "q" + i; q.project_id = "__kitdeck_quick_chat__"; q.title = n; q.command = c; q.cwd = i === 2 ? "/Users/me/projects/blog" : "/Users/me"; q.status.status = "idle"; window.__demo.metas.push(q); }` }, async (t) => {
     const { page, ok } = t;
     ok("so do agents", /blog\s*Claude Code/.test(await t.row("q2").innerText()) && /Home folder\s*Codex CLI/.test(await t.row("q3").innerText()), await t.row("q2").innerText());
