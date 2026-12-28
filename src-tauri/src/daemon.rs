@@ -1553,6 +1553,7 @@ pub fn run_daemon() {
         token: (*token).clone(),
         version: Some(env!("CARGO_PKG_VERSION").to_string()),
     };
+    crate::cli::look_up_dirs();
     crate::usage::forget_shown(None);
     if let Err(e) = write_endpoint(&endpoint) {
         eprintln!("reynr-daemon write_endpoint failed: {e}");

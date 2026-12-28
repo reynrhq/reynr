@@ -46,8 +46,8 @@ fn read_json(path: &Path) -> Option<Value> {
 }
 
 pub fn claude_dir() -> Option<PathBuf> {
-    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
-        Some(dir) => Some(PathBuf::from(dir)),
+    match crate::cli::cli_dir("CLAUDE_CONFIG_DIR") {
+        Some(dir) => Some(dir),
         None => Some(home()?.join(".claude")),
     }
 }
@@ -73,7 +73,7 @@ fn claude_theme(settings: Option<&Value>) -> Option<String> {
     let text = |v: &Value| v["theme"].as_str().map(str::to_string);
     // Older versions kept it in this file.
     let older = || {
-        let dir = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(home)?;
+        let dir = crate::cli::cli_dir("CLAUDE_CONFIG_DIR").or_else(home)?;
         read_json(&dir.join(".claude.json"))
     };
     settings.and_then(text).or_else(|| older().as_ref().and_then(text))
@@ -122,9 +122,7 @@ pub fn extras(command: Option<&str>, collab: bool, usage: bool) -> Extras {
         }
         Some("codex") if guide_saved => {
             // The option would replace instructions the user has set.
-            let config = std::env::var_os("CODEX_HOME")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
+            let config = crate::cli::cli_dir("CODEX_HOME")
                 .or_else(|| Some(home()?.join(".codex")))
                 .and_then(|d| fs::read_to_string(d.join("config.toml")).ok())
                 .unwrap_or_default();

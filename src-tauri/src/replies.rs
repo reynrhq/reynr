@@ -1104,8 +1104,8 @@ fn omp_files(root: &Path, cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
 }
 
 fn omp_home() -> Option<PathBuf> {
-    match std::env::var_os("PI_CODING_AGENT_DIR").filter(|v| !v.is_empty()) {
-        Some(dir) => Some(PathBuf::from(dir)),
+    match crate::cli::cli_dir("PI_CODING_AGENT_DIR") {
+        Some(dir) => Some(dir),
         None => Some(cli_home("", ".omp")?.join("agent")),
     }
 }
@@ -1228,8 +1228,8 @@ fn time_of(millis: i64) -> String {
 }
 
 fn cli_home(var: &str, default: &str) -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os(var).filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(dir));
+    if let Some(dir) = Some(var).filter(|v| !v.is_empty()).and_then(crate::cli::cli_dir) {
+        return Some(dir);
     }
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
     Some(PathBuf::from(home).join(default))

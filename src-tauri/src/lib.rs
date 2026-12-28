@@ -230,6 +230,7 @@ pub fn run() {
     migrate::migrate_webview_storage();
     collab::repair_command(daemon::endpoint_file_path().with_file_name("bin"));
 
+    cli::look_up_dirs();
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder
