@@ -212,6 +212,8 @@ export default function ChatPane({
   const noted = useCommandNotes(sessionId);
   const notes = useMemo(() => placed(noted, turns), [noted, turns]);
   const openCommand = notes.find((n) => n.open)?.command ?? null;
+  const pageOpen = useRef(false);
+  pageOpen.current = isPage(list, openCommand);
   // A command that was dealt with is not waited for.
   useEffect(() => {
     const left = sentTo(sessionId).filter((m) => !notes.some((n) => n.command === m.text && n.after === m.after));
@@ -614,7 +616,8 @@ export default function ChatPane({
           read={read}
           command={openCommand}
           onShowTerminal={onShowTerminal}
-          onDone={() => setListDone((n) => n + 1)}
+          // A page that takes its place has the keyboard then.
+          onDone={() => !pageOpen.current && setListDone((n) => n + 1)}
         />
       )}
       {isPage(list, openCommand) && (

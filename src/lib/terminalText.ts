@@ -224,7 +224,7 @@ export function boxIsEmpty(sessionId: string, cli: CliId): boolean {
 const FRAME = /^[─╌━╭╮╰╯├┤│┃╹╻▄▀\s]*$/;
 /** Claude Code's note below its box that it goes on when the limit is over. Its Esc closes no list. */
 const GOES_ON_LATER = /^\s*Continuing automatically at .* esc to cancel\s*$/i;
-const WAY_OUT = /(\besc|⎋)\s+(to\s+)?(save & close|close|clear|cancel|back|go back|exit|deny|decline)\b/i;
+const WAY_OUT = /(\besc|⎋)\s+(to\s+)?(save & close|close|clear|cancel|back|go back|exit|deny|decline|use session)\b/i;
 /** The pages of omp, whose keys are cut off before the one that closes them in a narrow terminal. */
 const CUT_OFF = /^│ (?:\[?(?:[⏎⌫⌦↑↓←→␣⇥⎋⌃⌥]|F\d|PgUp)\S* .*…|\S+ → .*\[ .+ \].*)\s*│$/;
 /** A page of Claude Code that is longer than the terminal has its keys further down. */

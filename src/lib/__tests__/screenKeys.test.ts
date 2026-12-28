@@ -30,3 +30,13 @@ it("knows a page of Copilot whose end is out of view", () => {
   expect(isCutOff([...Array(9).fill(row), "╰────╯", " esc close"].join("\n"))).toBe(false);
   expect(readList(Array(9).fill(row).join("\n"), "copilot")?.kind).toBe("other");
 });
+
+it("sends Ctrl with a letter only where the page names it", () => {
+  const press = (code: string, page: string, more = {}) => keyFor({ key: "ㄱ", code, metaKey: false, ctrlKey: true, altKey: false, shiftKey: false, ...more }, () => "", page);
+  const page = "Settings\n/ search · enter edit · ctrl+r reset · ctrl+e editor · esc close";
+  expect(press("KeyR", page)).toBe("\x12");
+  expect(press("KeyR", "type to search · ⌃R reload · ⎋ close")).toBe("\x12");
+  expect(press("KeyA", page)).toBeNull();
+  expect(press("KeyR", page, { metaKey: true })).toBeNull();
+  expect(press("KeyC", "ctrl+c exit")).toBeNull();
+});

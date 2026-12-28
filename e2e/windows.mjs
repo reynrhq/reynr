@@ -700,6 +700,34 @@ async function main() {
     ok("Esc stops the work", await until(async () => /idle|done/.test(await status(claude)), 8), [await status(claude), await screen(claude)]);
   }, true);
 
+  await step("what a list offers besides its choices", async () => {
+    const offers = { claude: ["모든 프로젝트 보기", "이 프로젝트만 보기"], codex: [/^폴더 범위 바꾸기/, /^폴더 범위 바꾸기/], copilot: [/^정렬: relevance/, /^정렬: (?!relevance)/], omp: ["모든 프로젝트 보기", "이 폴더만 보기"] };
+    for (const [cli, [name, then]] of Object.entries(offers)) {
+      const id = ids[cli];
+      if (!id) continue;
+      await show(id);
+      await pane(id).getByRole("button", { name: "채팅", exact: true }).click();
+      const box = pane(id).getByRole("textbox", { name: "지시 입력" });
+      const card = pane(id).locator("[data-list-card]");
+      await box.fill("/resume");
+      await sleep(900);
+      await box.press("Enter");
+      const button = card.getByRole("button", { name });
+      ok(`${cli}: /resume offers it`, await until(() => button.isVisible(), 12), await screen(id));
+      if (await button.isVisible()) {
+        await sleep(900);
+        await button.click();
+        ok(`${cli}: the button does it`, await until(() => card.getByRole("button", { name: then }).isVisible(), 8), await screen(id));
+      }
+      for (let i = 0; i < 4 && (await card.count()); i++) {
+        await card.getByRole("button", { name: /^닫기/ }).click().catch(() => {});
+        await sleep(1200);
+      }
+      ok(`${cli}: the list is closed`, (await card.count()) === 0, await screen(id));
+      await pane(id).getByRole("button", { name: "터미널", exact: true }).click();
+    }
+  }, true);
+
   await step("hand over", async () => {
     await show(claude);
     await pane(claude).getByRole("button", { name: /맡기/ }).first().click();

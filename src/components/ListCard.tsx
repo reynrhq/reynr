@@ -3,6 +3,7 @@ import { LineIcon } from "./Icons";
 import { markItem, moreItems, setScale, switches, takeItem, trustedFolder, writeField, type CliList, type ListKey } from "../lib/cliList";
 import { closeList } from "../lib/commandNotes";
 import { tr } from "../lib/i18n";
+import type { ListAction } from "../lib/listHints";
 import type { UiLanguage } from "../lib/settings";
 import { writeSession } from "../lib/tauri";
 import { arrowKey, type ReplyCli } from "../lib/terminalText";
@@ -27,6 +28,8 @@ const TITLES: Record<string, string> = {
   "Resume session": "이어서 할 대화",
   "Resume a previous session": "이어서 할 대화",
   "Resume Session (current folder)": "이어서 할 대화",
+  "Resume Session (all projects)": "이어서 할 대화",
+  "Working directory · resume": "어느 폴더에서 이어 할까요?",
   Theme: "테마",
   "Select Syntax Theme": "코드 색 테마",
   "Select a Color Mode": "테마",
@@ -107,6 +110,15 @@ export function ListCard({
     await terminal.press(key);
     return true;
   };
+  const offer = (a: ListAction) =>
+    void act(async () => {
+      // Another page may have come meanwhile, where the key does something else.
+      if (!read()?.actions.some((now) => now.id === a.id && now.press === a.press)) return false;
+      await (a.press === "left" || a.press === "right" ? terminal.press(a.press as ListKey) : writeSession(sessionId, a.press));
+      return true;
+    }, false);
+  const offers = useRef({ list, offer });
+  offers.current = { list, offer };
   const close = () => {
     closeList(sessionId);
     onDone();
@@ -116,6 +128,14 @@ export function ListCard({
   useEffect(() => {
     if (start) return;
     const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && cardRef.current?.contains(e.target as Node) && !(e.target instanceof HTMLInputElement)) {
+        const action = offers.current.list.actions.find((a) => a.ctrl && e.code === `Key${a.ctrl.toUpperCase()}`);
+        if (!action) return;
+        e.preventDefault();
+        e.stopPropagation();
+        offers.current.offer(action);
+        return;
+      }
       if (e.key !== "Escape" || e.isComposing || e.keyCode === 229) return;
       if (!cardRef.current?.closest("[data-chat]")?.contains(e.target as Node)) return;
       e.preventDefault();
@@ -335,6 +355,30 @@ export function ListCard({
               {tr(lang, "저장", "Save")}
             </button>
           </div>
+        )}
+        {list.actions.length > 0 && (
+          <div data-list-offers className="px-1 pt-1.5 pb-0.5 flex flex-wrap gap-1.5">
+            {list.actions.map((a) => (
+              <button
+                key={a.id}
+                type="button"
+                disabled={busy}
+                title={a.ctrl ? `Ctrl+${a.ctrl.toUpperCase()}` : undefined}
+                // The keyboard stays with the card.
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => offer(a)}
+                className="reynr-btn-soft reynr-btn-small bg-zinc-700!"
+              >
+                {lang === "ko" ? a.ko : a.en}
+              </button>
+            ))}
+          </div>
+        )}
+        {list.terminalOnly.length > 0 && (
+          <p data-terminal-only className="px-2.5 pt-1.5 pb-1 text-xs text-zinc-400 break-words">
+            {tr(lang, "터미널에서만: ", "Only in the terminal: ")}
+            {list.terminalOnly.map((h) => `${lang === "ko" ? h.ko : h.en}${h.key ? ` (${h.key})` : ""}`).join(", ")}
+          </p>
         )}
         {(list.items.length > 0 || list.scale) && (
           <p className="px-2.5 pt-1.5 pb-1 text-xs text-zinc-400">

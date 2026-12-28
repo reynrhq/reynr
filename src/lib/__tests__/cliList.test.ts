@@ -215,3 +215,62 @@ it("reads all models of omp whichever is marked, with the line it draws below th
     expect([list.current, list.above, list.below]).toEqual([marked, false, false]);
   }
 });
+
+describe("what a list can do besides choosing", () => {
+  const offers = (name: keyof typeof screens) => read(name)!.actions.map((a) => [a.ko, a.press]);
+  const only = (name: keyof typeof screens) => read(name)!.terminalOnly.map((h) => h.ko);
+  test("the conversations of Claude Code, also when there are none here", () => {
+    expect(offers("claude /resume")).toEqual([["모든 프로젝트 보기", "\x01"], ["현재 브랜치만 보기", "\x02"]]);
+    expect(only("claude /resume")).toEqual(["미리보기", "이름 바꾸기", "검색"]);
+    expect(read("claude /resume none")).toMatchObject({ kind: "read", about: "  No sessions in this project yet" });
+    expect(offers("claude /resume none")).toEqual(offers("claude /resume"));
+    expect(offers("claude /resume all").map(([ko]) => ko)).toEqual(["이 프로젝트만 보기", "현재 브랜치만 보기"]);
+    expect(offers("claude /resume branch").map(([ko]) => ko)).toEqual(["모든 프로젝트 보기", "모든 브랜치 보기"]);
+  });
+  test("other pages of Claude Code", () => {
+    expect(offers("claude /status")).toEqual([["이전 탭", "left"], ["다음 탭", "right"]]);
+    expect(offers("claude /theme")).toEqual([["코드 색 끄기", "\x14"]]);
+    expect(offers("claude /theme plain")).toEqual([["코드 색 켜기", "\x14"]]);
+    expect(offers("claude /effort")).toEqual([["Ultracode 켜기", "\t"]]);
+    expect(offers("claude /effort ultra")).toEqual([["Ultracode 끄기", "\t"]]);
+    expect(offers("claude /model")).toEqual([]);
+  });
+  test("the other CLIs", () => {
+    expect(offers("codex /resume")).toEqual([["폴더 범위 바꾸기 (Cwd / All)", "right"]]);
+    // Nothing that can't be taken back becomes a button.
+    expect(only("codex /resume")).toContain("보관");
+    expect(offers("copilot /model")).toEqual([["묶는 기준: recommended", "\x1b[Z"], ["모델 다시 찾기", "\x12"]]);
+    expect(offers("copilot /resume")).toEqual([["새로 고침", "r"], ["정렬: last used", "s"]]);
+    expect(offers("copilot /tasks")).toEqual([["단계: current", "a"], ["끝난 것: hidden", "f"]]);
+    expect(offers("copilot sandbox")).toEqual([["다음 탭", "\t"]]);
+    expect(offers("omp /resume")).toEqual([["모든 프로젝트 보기", "\t"]]);
+    expect(offers("omp /resume all")).toEqual([["이 폴더만 보기", "\t"]]);
+    // The folder below a conversation can't be chosen.
+    expect(labels(read("omp /resume all"))).toHaveLength(1);
+    expect(read("omp /resume all")?.items[0].note).toMatch(/\/work\//);
+    expect(only("omp /resume")).toEqual(["지우기", "이름 바꾸기", "고정", "검색"]);
+  });
+  test("a question before the start offers nothing else", () => {
+    for (const name of ["claude trust", "codex trust", "copilot trust"] as const) expect(read(name)).toMatchObject({ actions: [], terminalOnly: [] });
+  });
+});
+
+test("Codex asks in which folder a conversation of another one goes on", () => {
+  const screen = `
+  Working directory · resume
+
+  Session = latest cwd recorded in the resumed session
+  Current = your current working directory
+
+› 1. Use session directory (/private/tmp/a/
+     home)
+  2. Use current directory (/private/tmp/a/home/work/
+     shop)
+  3. Always use session directory
+  4. Always use current directory
+
+  enter continue · esc use session · ⌃c quit`;
+  expect(listIsOpen(screen)).toBe(true);
+  expect(readList(screen, "codex")).toMatchObject({ kind: "list", title: "Working directory · resume", current: 0, actions: [], terminalOnly: [] });
+  expect(labels(readList(screen, "codex"))).toHaveLength(4);
+});

@@ -1,4 +1,5 @@
 import { readQuestion } from "./cliQuestion";
+import { offersOf, type ListAction, type TerminalHint } from "./listHints";
 import { isCutOff, listIsOpen, popupText, type ReplyCli } from "./terminalText";
 
 export interface ListItem {
@@ -31,7 +32,12 @@ export interface CliList {
   /** What stands where the user writes something. */
   field: string | null;
   keys: { enter: boolean; space: boolean; session: boolean; save: boolean; /** Leaving the page keeps what was switched. */ escSaves: boolean };
+  /** What else it can do, such as showing the conversations of all projects. */
+  actions: ListAction[];
+  /** What it can do only in the terminal. */
+  terminalOnly: TerminalHint[];
 }
+type Page = Omit<CliList, "actions" | "terminalOnly">;
 
 /** A line drawn between groups of choices. */
 const LINE = "\u0000";
@@ -111,18 +117,36 @@ export function pageStart(lines: string[], cli: ReplyCli): number {
   return cli === "omp" ? Math.max(0, start - 1) : start;
 }
 
+/** Where the keys at the bottom begin. They take two lines or three in a narrow terminal. */
+function footerOf(lines: string[]): number {
+  let footer = lines.length;
+  while (footer > 0 && lines.length - footer < 4 && !RULE.test(bare(lines[footer - 1])) && (footer === lines.length || KEY.test(bare(lines[footer - 1])))) footer--;
+  return footer;
+}
+const pageLines = (screen: string, cli: ReplyCli): string[] => {
+  const lines = ((cli === "codex" && popupText(screen)) || screen).split("\n").map((l) => l.trimEnd());
+  while (lines.length && RULE.test(lines[lines.length - 1])) lines.pop();
+  return lines;
+};
+
 export function readList(screen: string, cli: ReplyCli): CliList | null {
+  const page = readPage(screen, cli);
+  if (!page) return null;
+  if (page.kind === "other" || START_QUESTION.test(page.title)) return { ...page, actions: [], terminalOnly: [] };
+  const lines = pageLines(screen, cli);
+  const footer = footerOf(lines);
+  return { ...page, ...offersOf(cli, lines.slice(footer).map(bare), lines.slice(startOf(lines, footer - 1, cli)?.start ?? footer)) };
+}
+
+function readPage(screen: string, cli: ReplyCli): Page | null {
   // The search in the commands of Codex, and the page with the whole conversation, are no lists.
   if (!listIsOpen(screen) || (cli === "codex" && /· full transcript ·/.test(screen.trimEnd().split("\n").slice(-2).join(" ")))) return null;
   if (readQuestion(screen, cli)) return null;
   if (cli === "copilot" && isCutOff(screen)) {
     return { kind: "other", title: "", about: "", items: [], current: -1, above: false, below: false, scale: null, adjust: null, field: null, keys: { enter: false, space: false, session: false, save: false, escSaves: false } };
   }
-  const lines = ((cli === "codex" && popupText(screen)) || screen).split("\n").map((l) => l.trimEnd());
-  while (lines.length && RULE.test(lines[lines.length - 1])) lines.pop();
-  // The keys take two lines or three in a narrow terminal.
-  let footer = lines.length;
-  while (footer > 0 && lines.length - footer < 4 && !RULE.test(bare(lines[footer - 1])) && (footer === lines.length || KEY.test(bare(lines[footer - 1])))) footer--;
+  const lines = pageLines(screen, cli);
+  let footer = footerOf(lines);
   // A page that goes on below shows its keys only at the end.
   const goesOn = cli === "claude" && /\s{3}↓$/.test(lines[lines.length - 1] ?? "");
   if (goesOn) footer = lines.length;
@@ -168,7 +192,7 @@ export function readList(screen: string, cli: ReplyCli): CliList | null {
   while (body.length && !body[0]) body.shift();
   while (body.length && !body[body.length - 1]) body.pop();
 
-  const list: CliList = {
+  const list: Page = {
     kind: "list",
     title: from.title,
     about: "",
@@ -206,8 +230,9 @@ export function readList(screen: string, cli: ReplyCli): CliList | null {
   }
 
   /** Not how to search with the keyboard, which goes to the terminal. */
-  const HINT = /^\s*(?:⌕ .*|Type to (?:search|filter)\b.*|🔍 >.*|Kind: ◀.*)$/;
-  const text = (rows: string[]) => rows.filter((l) => !HINT.test(l)).map((l) => (l === LINE ? "" : l)).join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
+  const HINT = /^\s*(?:⌕ .*|Type to (?:search|filter)\b.*|🔍 >.*|Kind: ◀.*|>)$/;
+  // Claude Code writes the folder and the branch that are searched right below.
+  const text = (rows: string[]) => rows.filter((l, i) => !HINT.test(l) && !(l && /^\s*⌕ /.test(rows[i - 1] ?? ""))).map((l) => (l === LINE ? "" : l)).join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
   const write = cli === "claude" ? /^\s*> (.*)$/ : cli === "codex" ? /^› (.*)$/ : cli === "omp" ? /^\s*Path:\s?(.*)$/ : null;
   const box = write && /\benter (?:to add|submit)\b|⏎ confirm/.test(keys) ? lastIndex(body, body.length - 1, (l) => write.test(l)) : -1;
   if (box >= 0) {
@@ -237,7 +262,7 @@ export function readList(screen: string, cli: ReplyCli): CliList | null {
     if (goesOn || (marked.length === 0 && body.some((l) => /^\s*No sessions\b/.test(l)))) list.kind = "read";
     list.below = goesOn;
     list.above = body.some((l) => /\s{3}↑$/.test(l));
-    list.about = text(body.map((l) => l.replace(/\s{3,}[↑↓]$/, "")));
+    list.about = text(body.map((l) => l.replace(/\s{3,}[↑↓]$/, ""))).replace(/^\n+/, "");
     return list;
   }
   const mark = MARK.exec(body[marked[0]])!;
@@ -267,10 +292,15 @@ export function readList(screen: string, cli: ReplyCli): CliList | null {
   // Where each choice stands apart, the line below it belongs to it.
   const groups = body.slice(first, last + 1).join("\n").split("\n\n").map((g) => g.split("\n").length);
   const pairs = cli === "claude" && groups.length > 1 && groups.includes(2) && Math.max(...groups) === 2;
+  const folders = cli === "omp" && /^Resume Session \(all/.test(list.title);
+  let wasFolder = false;
   for (let i = first; i <= last; i++) {
     const line = body[i];
     if (!line || line === LINE) continue;
-    if (!isItem(line) || (pairs && i > first && body[i - 1] !== "")) {
+    // omp writes the folder of each conversation below it, at the same place, and its arrows pass over that.
+    const folder: boolean = folders && i > first && i !== marked[0] && !wasFolder && /^(?:~|\/|[A-Za-z]:\\)/.test(line.slice(column));
+    wasFolder = folder;
+    if (!isItem(line) || folder || (pairs && i > first && body[i - 1] !== "")) {
       const item = list.items[list.items.length - 1];
       item.note = `${item.note} ${line.trim()}`.trim();
       continue;

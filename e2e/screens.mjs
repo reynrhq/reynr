@@ -873,6 +873,48 @@ await Promise.all([
     await page.keyboard.press("Enter");
     ok("and Enter takes it", await until(async () => /^(?:down,down,enter|3)$/.test(await keys())), await keys());
   }),
+  // What the terminal offers with a key is a button in the chat. Without it, no conversation could be reached here.
+  test("list-offers", { setup: `const rule = "▔".repeat(60); let all = false, open = true;
+    const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Resume session\\r\\n\\r\\n  ⌕ type to search\\r\\n    shop\\r\\n\\r\\n" + (all ? "  ❯ Fix the menu\\r\\n    1 hour ago · main\\r\\n\\r\\n  enter to resume · ctrl+a to only show current repo · ctrl+b to only show\\r\\n  current branch · ctrl+r to rename · esc to close" : "  No sessions in this project yet\\r\\n\\r\\n  ctrl+a to show all projects · ctrl+b to only show current branch · esc to\\r\\n  close") : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
+    window.__demo.screens.s3 = draw(); window.__keys = [];
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (a.data === "\\x01") all = !all; else if (a.data === "\\x1b") open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const card = page.locator("[data-list-card]");
+    ok("the page is in the chat", await until(() => card.isVisible(), 5));
+    ok("without the folder below the search", !/shop/.test(await card.innerText()), await card.innerText());
+    await page.waitForTimeout(500);
+    await card.getByRole("button", { name: "Show all projects" }).click();
+    ok("the button shows all projects", await until(() => card.getByText("Fix the menu").isVisible(), 5));
+    ok("and turns into the way back", await until(() => card.getByRole("button", { name: "Only this project" }).isVisible()));
+    ok("what is left to the terminal is named", /rename \(ctrl\+r\)/.test(await card.locator("[data-terminal-only]").innerText()), await card.locator("[data-terminal-only]").innerText());
+    await t.look?.("list-offers");
+    await until(() => card.getByRole("button", { name: "Only this project" }).isEnabled());
+    // A key right after the page has changed was meant for the one before.
+    await page.waitForTimeout(600);
+    ok("the card has the keyboard", await card.evaluate((c) => c === document.activeElement));
+    await page.keyboard.press("Control+a");
+    ok("its key works too", await until(() => card.getByText("No sessions in this project yet").isVisible(), 5));
+    ok("nothing else was pressed", (await page.evaluate(() => window.__keys.filter((k) => !k.startsWith("\x1b[?")).join())) === "\x01,\x01", await page.evaluate(() => window.__keys));
+  }),
+  // The next tab can be a page that is drawn as it is. It takes the keyboard over from the card before it.
+  test("list-to-page", { setup: `const rule = "▔".repeat(60); let tab = 0, open = true;
+    const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Settings  Status   Config\\r\\n\\r\\n" + (tab ? "    Verbose output        off\\r\\n    Time format           auto\\r\\n\\r\\n  ↓ to navigate · ←/→ to switch · esc to close" : "  Version:   2.1.358\\r\\n\\r\\n  ←/→ to switch · esc to close") : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
+    window.__demo.screens.s3 = draw();
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { if (/\\[C|OC/.test(a.data)) tab = 1; else if (a.data === "\\x1b") open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const card = page.locator("[data-list-card]"), drawn = page.locator("[data-screen-card]");
+    await until(() => card.isVisible(), 5);
+    await page.waitForTimeout(500);
+    await card.getByRole("button", { name: "Next tab" }).click();
+    ok("the next tab is drawn", await until(() => drawn.isVisible(), 5));
+    await page.waitForTimeout(900);
+    ok("and has the keyboard", await drawn.evaluate((c) => c.contains(document.activeElement)));
+    await page.keyboard.press("Escape");
+    ok("so Esc closes it", await until(async () => (await drawn.count()) === 0, 5));
+    ok("and the message box has the keyboard", await until(() => page.evaluate(() => Boolean(document.activeElement?.closest(".reynr-composer")))));
+  }),
   test("list-keys", { width: 1500, setup: `const rule = "▔".repeat(60); let at = 0, open = true; const names = ["Default (recommended)", "Opus", "Sonnet"];
     const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + n.padEnd(24) + (i ? "" : "✔") + "  About " + n).join("\\r\\n") + "\\r\\n\\r\\n  ◐ Medium effort (default) ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
     window.__demo.screens.s3 = draw(); window.__keys = [];
