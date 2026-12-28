@@ -494,7 +494,13 @@ export default function ChatPane({
                     );
                   })}
                   {turn.waits && <StatusMark status="working" lang={lang} />}
-                  {turn.reply
+                  {turn.lost && !(last && working) ? (
+                    <p className="text-xs text-zinc-500">
+                      {last
+                        ? tr(lang, "다시 시작하면서 중단됐습니다. '계속해 줘'라고 보내면 이어서 합니다", "Interrupted by a restart. Send 'continue' to have it go on")
+                        : tr(lang, "다시 시작하면서 중단됐습니다", "Interrupted by a restart")}
+                    </p>
+                  ) : turn.reply
                     ? turn.cut &&
                       wentOnWith(turn, turns[i + 1]) && (
                         <p className="text-xs text-zinc-500">{tr(lang, "답변을 멈추고 아래 지시로 이어졌습니다", "Stopped here to go on with the message below")}</p>

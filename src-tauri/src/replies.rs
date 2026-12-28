@@ -86,6 +86,8 @@ pub struct ReplyTurn {
     pub cut: bool,
     /// The user stopped it, and nothing came after that.
     pub stopped: bool,
+    /// Not the user but a restart of the CLI stopped it.
+    pub lost: bool,
     /// Answers before `reply`. `tools` and `steps` are those after them.
     pub earlier: Vec<Answered>,
     /// When it went on after them.
@@ -129,6 +131,8 @@ enum Entry {
     Done,
     /// Stopped by the user before the answer was complete.
     Stopped,
+    /// The CLI was started again. What it was doing before, if anything, has ended without an answer.
+    Restarted,
 }
 
 fn str_at<'a>(v: &'a Value, pointer: &str) -> &'a str {
@@ -337,6 +341,10 @@ fn claude_agent_entries(line: &Value) -> Vec<Entry> {
                 None => {}
             }
             entries
+        }
+        // Not from the model: Claude Code fills the place of an answer that a restart cut off.
+        "assistant" if str_at(line, "/message/model") == "<synthetic>" && str_at(content, "/0/text") == "No response requested." => {
+            vec![Entry::Restarted]
         }
         "assistant" => {
             let mut entries: Vec<Entry> = content
@@ -601,8 +609,12 @@ impl Reader {
     fn add(&mut self, line: &Value, parse: fn(&Value) -> Vec<Entry>) {
         let at = line["timestamp"].as_str().map(str::to_string);
         for entry in parse(line) {
-            let stopped = std::mem::replace(&mut self.stopped, matches!(entry, Entry::Stopped));
-            let finished = std::mem::replace(&mut self.done, matches!(entry, Entry::Done | Entry::Stopped)) && !stopped;
+            if matches!(entry, Entry::Restarted) && self.done {
+                continue;
+            }
+            let entry_stops = matches!(entry, Entry::Stopped | Entry::Restarted);
+            let stopped = std::mem::replace(&mut self.stopped, entry_stops);
+            let finished = std::mem::replace(&mut self.done, matches!(entry, Entry::Done) || entry_stops) && !stopped;
             if let Entry::Prompt(prompt) = entry {
                 self.tool_since_text = false;
                 self.answered = None;
@@ -625,8 +637,14 @@ impl Reader {
                 }
             }
             match entry {
-                Entry::Stopped => turn.stopped = true,
-                Entry::Tool(_) | Entry::Text(_) | Entry::Asked => turn.stopped = false,
+                Entry::Stopped | Entry::Restarted => {
+                    turn.stopped = true;
+                    turn.lost = matches!(entry, Entry::Restarted);
+                }
+                Entry::Tool(_) | Entry::Text(_) | Entry::Asked => {
+                    turn.stopped = false;
+                    turn.lost = false;
+                }
                 _ => {}
             }
             match entry {
@@ -1900,6 +1918,26 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         assert_eq!((shown.id.as_str(), shown.turns.len()), (old, 1));
         assert_eq!((cleared.id, cleared.turns.len()), (new, 0));
+    }
+
+    #[test]
+    fn a_turn_cut_off_by_a_restart_has_no_made_up_answer() {
+        let asked = json!({ "type": "user", "message": { "content": "a" } });
+        let tool = json!({ "type": "assistant", "message": { "stop_reason": "tool_use", "content": [{ "type": "tool_use", "id": "1", "name": "Bash", "input": { "command": "ls" } }] } });
+        let said = |text: &str, stop: &str| json!({ "type": "assistant", "message": { "model": "claude-x", "stop_reason": stop, "content": [{ "type": "text", "text": text }] } });
+        let filler = json!({ "type": "assistant", "message": { "model": "<synthetic>", "stop_reason": "stop_sequence", "content": [{ "type": "text", "text": "No response requested." }] } });
+        let last = |lines: &[&Value]| {
+            let mut reader = Reader::default();
+            lines.iter().for_each(|l| reader.add(l, claude_entries));
+            let turn = reader.finish().pop().unwrap();
+            (turn.reply, turn.lost, turn.stopped)
+        };
+        assert_eq!(last(&[&asked, &tool, &filler]), (String::new(), true, true));
+        // After a finished answer nothing was lost.
+        assert_eq!(last(&[&asked, &said("done", "end_turn"), &filler]), ("done".into(), false, false));
+        // It went on, or the model itself said so.
+        assert_eq!(last(&[&asked, &tool, &filler, &said("more", "end_turn")]), ("more".into(), false, false));
+        assert_eq!(last(&[&asked, &said("No response requested.", "end_turn")]), ("No response requested.".into(), false, false));
     }
 
     #[test]

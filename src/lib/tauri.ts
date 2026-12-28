@@ -664,6 +664,8 @@ export interface ReplyTurn {
   cut?: boolean;
   /** The user stopped it, and nothing came after that. An older daemon does not say so. */
   stopped?: boolean;
+  /** Not the user but a restart of the CLI stopped it. */
+  lost?: boolean;
   /** Answers before `reply`. `tools` and `steps` are those after them. An older daemon does not tell them apart. */
   earlier?: Answered[];
   /** When it went on after them. */

@@ -1369,6 +1369,18 @@ await Promise.all([
     ok("the last one says it without a next message", all[2].includes("You stopped it"), all[2]);
   }),
 
+  // A restart cut the work off. The chat must not look as if the agent had answered.
+  test("restart-cut", { setup: `window.__demo.metas[2].status.status = "idle"; const T = (s) => new Date(1767000000000 + s * 1000).toISOString();
+    const one = (i, more) => ({ prompt: "Question " + i, reply: "", at: T(i * 100), ended: T(i * 100 + 1), tools: 1, steps: [{ kind: "run", label: "sleep", detail: null, at: T(i * 100), ended: T(i * 100 + 1), failed: false }], helpers: [], from: i * 100, stopped: true, lost: true, ...more });
+    window.__demo.talk = [one(1, { cut: true }), one(2, { reply: "Half of it" })];` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    await page.getByText("Question 2").waitFor();
+    const all = await page.locator(".reynr-chat article").allInnerTexts();
+    ok("an earlier one says what stopped it", all[0].includes("Interrupted by a restart") && !all[0].includes("You stopped it") && !all[0].includes("continue"), all[0]);
+    ok("the last one also how to go on", all[1].includes("Half of it") && all[1].includes("Send 'continue'"), all[1]);
+  }),
+
   // Markdown has no way to break a line in a table, so models write <br>.
   test("answer-tags", { setup: `window.__demo.talk = [{ prompt: "List", reply: "| | How |\\n|---|---|\\n| 1 | First \`/mo\`<br>Then \`Enter\`<br/>Last |\\n\\nPress <kbd>Esc</kbd>, H<sub>2</sub>O, <b>bold</b>, \`<br>\` in code, <img src=\\"https://example.com/x.png\\">\\n\\n<details>\\n<summary>More</summary>\\n\\nInside\\n\\n</details>", at: new Date(1767000000000).toISOString(), ended: new Date(1767000060000).toISOString(), tools: 0, steps: [], helpers: [], from: 0 }];` }, async (t) => {
     await t.row("s3").click();
