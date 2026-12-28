@@ -352,14 +352,20 @@ await Promise.all([
   ),
 
   // A notice goes by itself after six seconds, which a slow machine takes to press the buttons.
-  test("notices", { setup: `const later = window.setTimeout; window.setTimeout = (run, ms, ...a) => later(run, ms === 6000 ? 60000 : ms, ...a);` }, async (t) => {
+  test("notices", { setup: `localStorage.setItem("reynr.notifications.v1", "true"); const later = window.setTimeout; window.setTimeout = (run, ms, ...a) => later(run, ms === 6000 ? 60000 : ms, ...a);` }, async (t) => {
     const open = (button) => button.evaluate((e) => {
       const r = e.getBoundingClientRect();
       return e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
     });
-    const notice = t.page.getByText("Restored 3 background session(s)");
-    await notice.waitFor();
     await t.row("s3").click();
+    await t.page.waitForTimeout(500);
+    // The tasks that kept running are in the list, with nothing to press about it.
+    t.ok("starts without one", (await t.page.getByRole("button", { name: "Dismiss" }).count()) === 0);
+    await t.page.evaluate(() => { window.__demo.status("s1", "working"); });
+    await t.page.waitForTimeout(100);
+    await t.page.evaluate(() => { window.__demo.status("s1", "done"); });
+    const notice = t.page.getByText(/ finished \(shop\)$/).first();
+    await notice.waitFor();
     for (const name of [EN.chat, "Terminal"]) t.ok(`leaves ${name} free`, await open(t.button(name)));
     await t.page.getByRole("button", { name: /^shop: / }).click();
     const dialog = t.page.locator(".reynr-overlay");
@@ -1769,6 +1775,8 @@ await Promise.all([
     const first = await grow(2);
     ok("the question comes into view", first.n === 2 && first.left < 3 && first.question >= 0, first);
     const many = await grow(40);
+    // Tells a page that was only slow from one that stopped following.
+    if (many.left >= 3) many.later = await until(async () => (await at()).left < 3, 4);
     ok("the steps are followed", many.left < 3 && many.question < -100, many);
     await page.locator(".reynr-chat").hover();
     await page.mouse.wheel(0, -300);

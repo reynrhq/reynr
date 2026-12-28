@@ -339,14 +339,6 @@ export default function App() {
           list.map((s) => ({ ...s, reattached: true }))
         );
         setActiveProjectId((curr) => curr ?? mapped[0]?.projectId ?? null);
-
-        addToast({
-          projectId: mapped[0].projectId,
-          sessionId: mapped[0].id,
-          title: tr(langRef.current, `백그라운드 세션 ${mapped.length}개 복구됨`, `Restored ${mapped.length} background session(s)`),
-          body: tr(langRef.current, "앱을 닫은 동안 계속 실행되던 작업에 다시 연결했습니다.", "Reconnected to tasks that kept running while the app was closed."),
-          kind: "done",
-        });
       })
       .catch(() => {
         // Ignore if daemon is not available (e.g. browser preview)
