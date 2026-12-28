@@ -85,9 +85,10 @@ const WORDS: [RegExp, string][] = [
   [/^reorder$/, "순서 바꾸기"],
   [/^kind$/, "종류"],
   [/^learn more$/, "더 알아보기"],
+  [/^default$/, "기본값으로"],
 ];
 /** Already in the card, or only about the page itself. */
-const IN_CARD = /^(?:\S+ (?:select|save|confirm|apply|continue|choose|view|default|open|adjust|toggle|on\/off|navigate|scroll|browse|cancel|close|back|exit|quit|decline|help|focus|comfy|exp|accept|jump sections|use this session only|session)\b)/i;
+const IN_CARD = /^(?:enter default\b|\S+ (?:select|save|confirm|apply|continue|choose|view|open|adjust|toggle|on\/off|navigate|scroll|browse|cancel|close|back|exit|quit|decline|help|focus|comfy|exp|accept|jump sections|use this session only|session)\b)/i;
 
 /** What a list offers besides its choices. `page` is all of it, without the conversation above. */
 export function offersOf(cli: ReplyCli, footer: string[], page: string[]): { actions: ListAction[]; terminalOnly: TerminalHint[] } {

@@ -18,6 +18,8 @@ export interface CliList {
   title: string;
   /** What it says above the choices. For a page to read, all of it. */
   about: string;
+  /** What it says below the choices, such as what is set now. */
+  after?: string;
   /** Empty for a page to read. */
   items: ListItem[];
   /** The item Enter would choose now, or -1. */
@@ -64,7 +66,7 @@ const lastIndex = <T>(all: T[], from: number, test: (item: T) => boolean) => {
 };
 
 /** Where the list begins. Above it is the conversation, whose lines can look like choices too. */
-function startOf(lines: string[], footer: number, cli: ReplyCli): { start: number; title: string } | null {
+function startOf(lines: string[], footer: number, cli: ReplyCli): { start: number; title: string; said?: string } | null {
   if (cli === "claude") {
     const top = lastIndex(lines, footer, (l) => /^▔{20,}$/.test(l.trim()));
     // The box to write in and questions for permission are drawn with another line.
@@ -94,11 +96,19 @@ function startOf(lines: string[], footer: number, cli: ReplyCli): { start: numbe
     let own = edge;
     if (edge > rule && lines.slice(edge + 1, footer + 1).every((l) => RULE.test(l) || /^\s*❯\s+Search /.test(l))) {
       while (own > 0 && /┃$/.test(lines[own - 1])) own--;
-      return { start: own, title: "" };
+      // What it says about the list stands between a line and the part that scrolls.
+      const said = rule >= 0 && own - rule <= 8 ? lines.slice(rule + 1, own).map((l) => l.trim()).filter(Boolean).join("\n") : "";
+      return { start: own, title: "", said };
     }
     // The conversation is one step further in than the name of a list.
     const name = lastIndex([...lines.keys()], footer, (i) => /^\p{L}/u.test(lines[i]) && lines.slice(i + 1, i + 3).some((n) => /^[❯ ] 1\. /.test(n)));
     if (Math.max(rule, edge, name - 1) >= 0) return { start: Math.max(rule, edge, name - 1) + 1, title: "" };
+    // In a short conversation nothing scrolls, so there is no edge. A list without numbers is known by
+    // its name and its headings, which stand further out than all that was said.
+    let top = footer;
+    while (top > 0 && !/^ \S/.test(lines[top - 1])) top--;
+    while (top < footer && !lines[top].trim()) top++;
+    if (/^\p{L}/u.test(lines[top] ?? "") && lines.slice(top, footer).some((l) => /^❯ \S/.test(l))) return { start: top, title: "" };
     return frame >= 0 ? null : { start: 0, title: "" };
   }
   let said = lastIndex(lines, footer, (l) => /^[•■] |^\s+Worked for .+ • |^\s+permissions: /.test(l));
@@ -135,7 +145,14 @@ export function readList(screen: string, cli: ReplyCli): CliList | null {
   if (page.kind === "other" || START_QUESTION.test(page.title)) return { ...page, actions: [], terminalOnly: [] };
   const lines = pageLines(screen, cli);
   const footer = footerOf(lines);
-  return { ...page, ...offersOf(cli, lines.slice(footer).map(bare), lines.slice(startOf(lines, footer - 1, cli)?.start ?? footer)) };
+  const offers = offersOf(cli, lines.slice(footer).map(bare), lines.slice(startOf(lines, footer - 1, cli)?.start ?? footer));
+  // The subagents of Copilot say in a column of their own whether they are on, which is not read. A press
+  // opens them, so what the space key does is left to the terminal and named.
+  if (page.kind === "list" && page.keys.space && page.keys.enter && page.items.length > 0 && page.items.every((i) => i.checked === null)) {
+    page.keys = { ...page.keys, space: false };
+    offers.terminalOnly.push({ key: "space", ko: "켜고 끄기", en: "turn on or off" });
+  }
+  return { ...page, ...offers };
 }
 
 function readPage(screen: string, cli: ReplyCli): Page | null {
@@ -216,6 +233,11 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
   // Some of its answers are out of view.
   if (cli === "copilot" && START_QUESTION.test(list.title) && /\bto scroll\b/.test(keys)) return { ...list, kind: "other" };
 
+  /** What stands below the choices, such as what is set now or a warning. Not the sample code of /theme. */
+  const below = (rows: string[]) => {
+    const said = rows.map((l) => (l === LINE ? "" : l.trim())).filter((l) => l && !/^─|^\d+\s+\S|^Syntax theme:|^[↑↓]|←\/→ to adjust$|\bto (?:toggle|enable|disable)\b|^Unavailable\b|^(?:⌕|❯|>)/.test(l));
+    return said.length > 0 && said.length <= 6 ? said.join("\n") : undefined;
+  };
   const at = body.findIndex((l, i) => /^\s*[─━]*▲[─━]*/.test(l) && /\S\s{2,}\S/.test(body[i + 1] ?? ""));
   if (at >= 0) {
     // The mark is above one of the names, or next to it.
@@ -225,7 +247,9 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
     const middle = names.map((m) => Math.abs(m.index + m[0].length / 2 - mark));
     list.scale = { steps: names.map((m) => m[0]), current: middle.indexOf(Math.min(...middle)) };
     list.kind = "scale";
-    list.about = body.slice(0, Math.max(0, at - 1)).map((l) => l.trim()).join("\n").trim();
+    // Above the steps stand the names of both ends, or what is set now.
+    list.about = body.slice(0, Math.max(0, /^\s*\S[^:]*: \S/.test(body[at - 1] ?? "") ? at : at - 1)).map((l) => l.trim()).join("\n").trim();
+    list.after = below(body.slice(at + 2));
     return list;
   }
 
@@ -247,6 +271,10 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
     const none = body.findIndex((l) => /^\s*Unavailable /.test(l));
     body.splice(none > 0 ? none : search);
   }
+
+  // The status line of Copilot shows below its choices how it will look, with a box of its own.
+  const sample = cli === "copilot" ? body.findIndex((l) => /^\s*Preview$/.test(l)) : -1;
+  if (sample > 0) body.splice(sample);
 
   const marked = body.map((l, i) => (MARK.test(l) ? i : -1)).filter((i) => i >= 0);
   // /memory of Claude Code marks two. Enter belongs to the lower one, and the keys change above it.
@@ -289,14 +317,26 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
     last += 2;
   }
   while (first < marked[0] && !isItem(body[first])) first++;
+  // Copilot has groups with a heading: its arrows go on to the next group.
+  const heading = (i: number) => cli === "copilot" && body[i] === "" && /^\p{L}/u.test(body[i + 1] ?? "") && !body[i + 2] && isItem(body[i + 3] ?? "") && within(body[i + 3]);
+  const headings = new Set<number>();
+  while (heading(last + 1)) {
+    headings.add(last + 2);
+    last += 4;
+    while (last + 1 < body.length && within(body[last + 1])) last++;
+  }
+  // A long name leaves one space only before what is said about it, which begins at the same place in all.
+  const notes = cli === "copilot" ? body.slice(first, last + 1).map((l) => /^.{2}\S+(?: \S+)*\s{2,}(?=\S)/.exec(l)?.[0].length ?? 0).filter(Boolean) : [];
+  const noteAt = notes.length > 1 && new Set(notes).size === 1 ? notes[0] : 0;
   // Where each choice stands apart, the line below it belongs to it.
   const groups = body.slice(first, last + 1).join("\n").split("\n\n").map((g) => g.split("\n").length);
   const pairs = cli === "claude" && groups.length > 1 && groups.includes(2) && Math.max(...groups) === 2;
   const folders = cli === "omp" && /^Resume Session \(all/.test(list.title);
   let wasFolder = false;
   for (let i = first; i <= last; i++) {
-    const line = body[i];
-    if (!line || line === LINE) continue;
+    let line = body[i];
+    if (!line || line === LINE || headings.has(i)) continue;
+    if (noteAt > 0 && line[noteAt - 1] === " " && line[noteAt - 2] !== " " && line[noteAt]) line = `${line.slice(0, noteAt)} ${line.slice(noteAt)}`;
     // omp writes the folder of each conversation below it, at the same place, and its arrows pass over that.
     const folder: boolean = folders && i > first && i !== marked[0] && !wasFolder && /^(?:~|\/|[A-Za-z]:\\)/.test(line.slice(column));
     wasFolder = folder;
@@ -330,9 +370,10 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
   }
   list.above = /^\s*↑/.test(body[first - 1] ?? "") || bar.startsWith("│") || (middle > 0 && !right && list.items[0].label !== "✦ Roles");
   list.below = /^\s*↓/.test(body[last + 1] ?? "") || bar.endsWith("│") || (last === body.length - 1 && (middle > 0 ? !right : cli === "copilot" && /^\s?╰─/.test(lines[footer - 1])));
-  list.about = text(body.slice(0, first - (list.above ? 1 : 0))).trim();
+  list.about = [from.said, text(body.slice(0, first - (list.above ? 1 : 0))).trim()].filter(Boolean).join("\n");
   const after = body.slice(last + 1).map((l) => l.trim());
   list.adjust = after.map((l) => /^(?:\S )?(.+?)\s+←\/→ to adjust$/.exec(l)?.[1]).find(Boolean) ?? null;
+  if (middle < 0) list.after = below(body.slice(last + 1));
   return list;
 }
 

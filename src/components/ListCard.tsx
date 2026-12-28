@@ -29,6 +29,8 @@ const TITLES: Record<string, string> = {
   "Resume a previous session": "이어서 할 대화",
   "Resume Session (current folder)": "이어서 할 대화",
   "Resume Session (all projects)": "이어서 할 대화",
+  "Configure Status Line": "상태 줄에 보여 줄 것",
+  "Chronicle — pick a subcommand": "작업 기록에서 할 일",
   "Working directory · resume": "어느 폴더에서 이어 할까요?",
   Theme: "테마",
   "Select Syntax Theme": "코드 색 테마",
@@ -321,6 +323,11 @@ export function ListCard({
               +
             </button>
           </div>
+        )}
+        {list.after && (
+          <p data-list-after className="px-2.5 pt-1 pb-1.5 max-h-32 overflow-y-auto text-xs leading-5 text-zinc-400 whitespace-pre-line break-words">
+            {list.after}
+          </p>
         )}
         {list.kind === "text" && (
           <form
