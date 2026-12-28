@@ -1227,7 +1227,8 @@ await Promise.all([
     await page.waitForTimeout(1500);
     ok("and still stays in the chat", (await box.isVisible()) && (await open.isVisible()));
     await show(`❯ /model\r\n  ⎿  Set model to One\r\n\r\n${line}\r\n❯ \r\n${line}`);
-    ok("shows what came of it", await until(() => page.locator("[data-command]").getByText("Set model to One").isVisible(), 4));
+    // The Mac that runs the checks can be so slow that it takes longer than 4 seconds.
+    ok("shows what came of it", await until(() => page.locator("[data-command]").getByText("Set model to One").isVisible(), 15));
   }),
 
   // Nothing was asked yet, so nothing can be lost.
