@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { partsOf } from "./turns";
+import { nextTurn, partsOf } from "./turns";
 import { saveJson } from "./storage";
 import { readEarlierReplies, type Replies, type ReplyTurn } from "./tauri";
 
@@ -59,7 +59,7 @@ export function pinnedText(pin: Pin, turn: ReplyTurn): string {
 }
 
 export function pinOf(replies: Replies, turn: ReplyTurn, part?: number): Pin {
-  const next = replies.turns[replies.turns.indexOf(turn) + 1];
+  const next = nextTurn(replies.turns, turn);
   return { conversation: replies.id, from: turn.from, at: turn.at, next: next?.from ?? null, ...(part === undefined ? {} : { part }) };
 }
 

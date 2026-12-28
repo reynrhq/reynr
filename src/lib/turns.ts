@@ -2,6 +2,17 @@ import type { Answered, Replies, ReplyTurn } from "./tauri";
 
 const MAX_STEPS = 80;
 
+/** What the agent works on, or did last. A question beside the conversation may stand below it. */
+export const latestTurn = (turns: ReplyTurn[]): ReplyTurn | undefined => turns.filter((t) => !t.aside).at(-1);
+/** The turn that followed in the conversation itself. */
+export const nextTurn = (turns: ReplyTurn[], turn: ReplyTurn): ReplyTurn | undefined =>
+  turns.slice(turns.indexOf(turn) + 1).find((t) => !t.aside);
+/** The same question beside the conversation can come with two parts of it. */
+const withoutAsidesOf = (turns: ReplyTurn[], others: ReplyTurn[]): ReplyTurn[] => {
+  const there = new Set(others.filter((t) => t.aside).map((t) => `${t.at} ${t.prompt}`));
+  return turns.filter((t) => !t.aside || !there.has(`${t.at} ${t.prompt}`));
+};
+
 /** The answers of a turn, oldest first, and last what it works on now. */
 export const partsOf = (turn: ReplyTurn): Answered[] => [...(turn.earlier ?? []), { ...turn, at: turn.since ?? turn.at }];
 /** The last answer that is there, also while it works on. */
@@ -20,16 +31,18 @@ function answersOf(start: ReplyTurn, first: ReplyTurn): Answered[] {
 export function withKnownTurns(known: Replies | null | undefined, next: Replies | null): Replies | null {
   const first = next?.turns[0];
   if (!known || !next || !first || known.id !== next.id || next.end < known.end || first.from > known.end) return next;
-  const before = known.turns.filter((t) => t.from < first.from).map((t) => (t.helpers.length ? { ...t, helpers: [] } : t));
+  const before = withoutAsidesOf(known.turns, next.turns).filter((t) => t.from < first.from).map((t) => (t.helpers.length ? { ...t, helpers: [] } : t));
   if (before.length === 0) return next;
   let turns = next.turns;
   if (!first.prompt) {
     // The turn began before the part that was read.
-    const start = before.pop()!;
+    const start = latestTurn(before);
+    if (!start) return next;
+    const asides = before.splice(before.indexOf(start)).slice(1);
     const { prompt, at, from } = start;
     const earlier = answersOf(start, first);
     const same = earlier.length === (start.earlier?.length ?? 0);
-    turns = [{ ...first, prompt, at, from, earlier, since: first.since ?? start.since, tools: same ? Math.max(start.tools, first.tools) : first.tools }, ...turns.slice(1)];
+    turns = [{ ...first, prompt, at, from, earlier, since: first.since ?? start.since, tools: same ? Math.max(start.tools, first.tools) : first.tools }, ...asides, ...turns.slice(1)];
   }
   return { ...next, turns: [...before, ...turns], more: known.more };
 }
@@ -50,8 +63,10 @@ function joinParts(start: ReplyTurn, end: ReplyTurn): Partial<ReplyTurn> {
 /** Puts an earlier page in front. */
 export function withEarlierTurns(known: Replies, page: Replies): Replies {
   const [first, ...rest] = known.turns;
-  const start = page.turns[page.turns.length - 1];
-  if (!start || first.prompt) return { ...known, turns: [...page.turns, ...known.turns], more: page.more };
+  const turns = withoutAsidesOf(page.turns, known.turns);
+  const start = latestTurn(turns);
+  if (!start || first.prompt) return { ...known, turns: [...turns, ...known.turns], more: page.more };
+  const at = turns.indexOf(start);
   const joined: ReplyTurn = {
     ...first,
     prompt: start.prompt,
@@ -59,7 +74,7 @@ export function withEarlierTurns(known: Replies, page: Replies): Replies {
     from: start.from,
     ...joinParts(start, first),
   };
-  return { ...known, turns: [...page.turns.slice(0, -1), joined, ...rest], more: page.more };
+  return { ...known, turns: [...turns.slice(0, at), joined, ...turns.slice(at + 1), ...rest], more: page.more };
 }
 
 const TAKEN_UP_MS = 3000;

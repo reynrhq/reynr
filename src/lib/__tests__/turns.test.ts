@@ -38,6 +38,22 @@ describe("turns read in parts", () => {
   });
 });
 
+describe("questions beside the conversation", () => {
+  const aside = (from: number, at: string) => turn(from, `? ${at}`, { at, aside: true });
+  it("stay below a turn that is longer than what is read, each once", () => {
+    const known = replies([turn(10), aside(11, "a"), aside(12, "b")], 90);
+    const next = withKnownTurns(known, replies([turn(80, "", { reply: "done" }), aside(81, "b"), aside(82, "c")], 120));
+    expect(prompts(next)).toBe("q10 ? a ? b ? c");
+    expect(next?.turns[0].reply).toBe("done");
+  });
+  it("do not take the place of the turn that goes on after an earlier page", () => {
+    const page = replies([turn(1), turn(5, "q5", { reply: "first" }), aside(6, "a"), aside(7, "b")], 8, false);
+    const joined = withEarlierTurns(replies([turn(8, "", { reply: "answer" }), aside(9, "b"), turn(20)], 30), page);
+    expect(prompts(joined)).toBe("q1 q5 ? a ? b q20");
+    expect(joined.turns[1].reply).toBe("answer");
+  });
+});
+
 describe("a turn left for the next message", () => {
   const at = (s: number) => new Date(1767000000000 + s * 1000).toISOString();
   it("also counts when the next one waited while it worked", () => {

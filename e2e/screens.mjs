@@ -1369,6 +1369,24 @@ await Promise.all([
     ok("the last one says it without a next message", all[2].includes("You stopped it"), all[2]);
   }),
 
+  // A question beside the work stands below it, where it was asked. The work goes on above.
+  test("aside-order", { setup: `const T = (s) => new Date(Date.now() + s * 1000).toISOString();
+    const step = { kind: "run", label: "sleep 10", detail: null, at: T(-20), ended: null, failed: false };
+    window.__demo.metas[2].command = "omp"; window.__demo.metas[2].status.status = "working";
+    window.__demo.talk = [{ prompt: "Wait a while", reply: "", at: T(-20), ended: T(-5), tools: 1, steps: [step], helpers: [], from: 1 }, { prompt: "? what now", reply: "I am waiting", at: T(-8), ended: T(-6), tools: 0, steps: [], helpers: [], from: 2, aside: true }];` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    const all = () => page.locator(".reynr-chat article").allInnerTexts();
+    await page.getByText("I am waiting").waitFor();
+    const [work, aside] = await all();
+    ok("the work comes first and goes on", work.includes("Wait a while") && /Working/.test(work), work);
+    ok("the question is below it and does not work", aside.includes("? what now") && !/Working|Ended|Went on|stopped/.test(aside), aside);
+    const seen = await page.locator(".reynr-chat").evaluate((p) => { const top = p.getBoundingClientRect(); return [...p.querySelectorAll("article")].map((a) => { const r = a.getBoundingClientRect(); return r.bottom > top.top + 20 && r.top < top.bottom - 20; }); });
+    ok("both are in view", seen.every(Boolean), seen);
+    await page.evaluate(() => { const d = window.__demo; const now = new Date().toISOString(); d.talk = [{ ...d.talk[0], reply: "Waited long enough", ended: now, steps: d.talk[0].steps.map((s) => ({ ...s, ended: now })) }, d.talk[1]]; });
+    ok("its answer comes above the question", await until(async () => (await all())[0].includes("Waited long enough")), await all());
+  }),
+
   // A restart cut the work off. The chat must not look as if the agent had answered.
   test("restart-cut", { setup: `window.__demo.metas[2].status.status = "idle"; const T = (s) => new Date(1767000000000 + s * 1000).toISOString();
     const one = (i, more) => ({ prompt: "Question " + i, reply: "", at: T(i * 100), ended: T(i * 100 + 1), tools: 1, steps: [{ kind: "run", label: "sleep", detail: null, at: T(i * 100), ended: T(i * 100 + 1), failed: false }], helpers: [], from: i * 100, stopped: true, lost: true, ...more });

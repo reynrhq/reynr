@@ -792,20 +792,21 @@ fn omp_asides(conversation: &Path) -> Vec<ReplyTurn> {
     asides
 }
 
-/// Puts them where they were asked. One that was asked while the agent worked goes before that turn, which
-/// goes on and stays the last. `until`: the turns are an earlier page that ends there.
-fn put_asides(replies: &mut Replies, asides: Vec<ReplyTurn>, works: bool, until: Option<&str>) {
+/// Puts them in the order in which they were asked. One that was asked while the agent worked comes after
+/// that turn, which goes on above it. `until`: the turns are an earlier page that ends there.
+fn put_asides(replies: &mut Replies, asides: Vec<ReplyTurn>, until: Option<&str>) {
+    if replies.more && replies.turns.is_empty() {
+        return;
+    }
     let real = std::mem::take(&mut replies.turns);
-    let begins = real.first().and_then(|t| t.at.clone());
+    // Of a turn that began before the part that was read, only the steps have a time.
+    let begins = real.first().and_then(|t| t.at.clone().or_else(|| t.steps.iter().find_map(|s| s.at.clone())));
     let mut places: Vec<Vec<ReplyTurn>> = vec![Vec::new(); real.len() + 1];
     for aside in asides {
         if until.is_some_and(|until| aside.at.as_deref() >= Some(until)) || (replies.more && aside.at < begins) {
             continue;
         }
-        let mut place = real.iter().position(|t| aside.at < t.at || aside.at < t.ended).unwrap_or(real.len());
-        if works && place == real.len() {
-            place = place.saturating_sub(1);
-        }
+        let place = real.iter().position(|t| t.at.is_some() && aside.at < t.at).unwrap_or(real.len());
         // Earlier pages are read from the place of the first turn.
         places[if replies.more { place.max(1) } else { place }].push(aside);
     }
@@ -834,7 +835,7 @@ fn time_at(path: &Path, place: u64) -> Option<String> {
     text_at(&serde_json::from_str(&line).ok()?, "timestamp")
 }
 
-fn with_asides(mut replies: Replies, command: &str, cwd: &str, works: bool, before: Option<u64>) -> Replies {
+fn with_asides(mut replies: Replies, command: &str, cwd: &str, before: Option<u64>) -> Replies {
     if command != "omp" {
         return replies;
     }
@@ -842,7 +843,7 @@ fn with_asides(mut replies: Replies, command: &str, cwd: &str, works: bool, befo
         .and_then(|(_, files, _)| files.into_iter().find(|p| conversation_id(p).as_deref() == Some(&replies.id)));
     if let Some(path) = path {
         let until = before.and_then(|place| time_at(&path, place));
-        put_asides(&mut replies, omp_asides(&path), works, until.as_deref());
+        put_asides(&mut replies, omp_asides(&path), until.as_deref());
     }
     replies
 }
@@ -1395,7 +1396,7 @@ pub async fn read_replies(
 ) -> Result<Option<Replies>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         replies_of_task(&task, &command, &cwd, &screen, known.as_deref(), quick, works, &taken)
-            .map(|replies| with_asides(replies, &command, &cwd, works, None))
+            .map(|replies| with_asides(replies, &command, &cwd, None))
     })
     .await
     .map_err(|e| format!("Task join error: {e}"))
@@ -1412,7 +1413,7 @@ pub async fn read_earlier_replies(
     tauri::async_runtime::spawn_blocking(move || {
         let (_, files, parse) = conversations(&command, &cwd, Some(&id))?;
         let path = files.iter().find(|p| conversation_id(p).as_deref() == Some(&id))?;
-        Some(with_asides(read_earlier(id, path, parse, before), &command, &cwd, false, Some(before)))
+        Some(with_asides(read_earlier(id, path, parse, before), &command, &cwd, Some(before)))
     })
     .await
     .map_err(|e| format!("Task join error: {e}"))
@@ -1463,17 +1464,25 @@ mod tests {
             ended: Some(format!("2026-12-27T{ended}.000Z")),
             ..ReplyTurn::default()
         };
-        let put = |works: bool, more: bool, until: Option<&str>| {
+        let put = |more: bool, until: Option<&str>| {
             let turns = vec![turn("one", 100, "10:00:00", "10:00:10"), turn("two", 900, "10:01:00", "10:02:00")];
             let mut replies = Replies { id: "c".into(), turns, more, end: 1 };
-            put_asides(&mut replies, asides.clone(), works, until);
+            put_asides(&mut replies, asides.clone(), until);
             let places: Vec<u64> = replies.turns.iter().map(|t| t.from).collect();
             assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
             replies.turns.into_iter().map(|t| t.prompt).collect::<Vec<_>>().join(", ")
         };
-        assert_eq!(put(false, false, None), "one, ? early, ? meanwhile, two, ? late");
-        assert_eq!(put(true, false, None), "one, ? early, ? meanwhile, ? late, two");
-        assert_eq!(put(false, true, Some("2026-12-27T10:02:30.000Z")), "one, ? early, ? meanwhile, two");
+        assert_eq!(put(false, None), "one, ? early, two, ? meanwhile, ? late");
+        assert_eq!(put(true, Some("2026-12-27T10:02:30.000Z")), "one, ? early, two, ? meanwhile");
+        // Only the end of one long turn was read. What was asked before that part is on an earlier page.
+        let step = Step { at: Some("2026-12-27T10:01:00.000Z".into()), ..Step::default() };
+        let part = ReplyTurn { from: 500, steps: vec![step], ..ReplyTurn::default() };
+        let mut replies = Replies { id: "c".into(), turns: vec![part], more: true, end: 1 };
+        put_asides(&mut replies, asides.clone(), None);
+        assert_eq!(replies.turns.iter().map(|t| t.prompt.as_str()).collect::<Vec<_>>(), ["", "? meanwhile", "? late"]);
+        let mut none = Replies { id: "c".into(), turns: Vec::new(), more: true, end: 1 };
+        put_asides(&mut none, asides, None);
+        assert!(none.turns.is_empty());
     }
 
     #[test]

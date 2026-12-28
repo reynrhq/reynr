@@ -5,6 +5,7 @@ import { tr } from "../lib/i18n";
 import type { UiLanguage } from "../lib/settings";
 import type { AgentStatus, Answered, Helper, ReplyTurn, Step, StepKind } from "../lib/tauri";
 import type { ReplyCli } from "../lib/terminalText";
+import { latestTurn } from "../lib/turns";
 import { useConversation } from "../lib/useConversation";
 import { useTurnDiff } from "../lib/useTurnDiff";
 
@@ -222,7 +223,7 @@ export function ActivityStrip({ lang, sessionId, cli, cwd, status, visible, answ
 
   const [quietAt, setQuietAt] = useState(false);
   const replies = useConversation({ sessionId, cli, cwd, status }, visible, busy || quietAt ? 1500 : null);
-  const last = replies?.turns.at(-1) ?? null;
+  const last = latestTurn(replies?.turns ?? []) ?? null;
   const turn = last && (!busy || isCurrent(last, since)) ? last : null;
   const now = useNow(visible && (busy || quietAt));
   const helpers = turn?.helpers ?? [];
