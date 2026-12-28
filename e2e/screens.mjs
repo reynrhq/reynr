@@ -1285,6 +1285,23 @@ await Promise.all([
     for (let i = 0; i < 6; i++) { await box.pressSequentially("line " + i); await box.press("Shift+Enter"); }
     await page.waitForTimeout(300);
     ok("and stays there while the box grows", (await left()) <= 3, await left());
+    // The box is measured with each letter. The chat must not move with that, not even for a moment.
+    const moves = await page.evaluate(async () => {
+      const chat = [...document.querySelectorAll(".reynr-chat")].find((e) => e.clientHeight);
+      const seen = [];
+      const note = () => seen.push(Math.round(chat.scrollHeight - chat.scrollTop - chat.clientHeight));
+      chat.addEventListener("scroll", note);
+      for (const letter of "several letters") {
+        document.execCommand("insertText", false, letter);
+        await new Promise((r) => setTimeout(r));
+        note();
+        await new Promise((r) => requestAnimationFrame(r));
+        note();
+      }
+      chat.removeEventListener("scroll", note);
+      return seen.filter((px) => px > 3);
+    });
+    ok("no letter moves it", moves.length === 0, moves);
     await box.fill("");
     await page.waitForTimeout(300);
     ok("and when it is small again", (await left()) <= 3, await left());
@@ -1424,6 +1441,25 @@ await Promise.all([
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.press("Backspace");
     ok("a high box comes down again", high > low && (await until(async () => (await height()) === low, 2)), [low, high, await height()]);
+  }),
+
+  // Folded, a project says how many tasks it has, right in front of its button for a new one.
+  test("folded-count", {}, async (t) => {
+    const { page, ok } = t;
+    const project = page.locator('aside [data-order="p1"]');
+    await project.locator('button[title="Collapse"]').first().click();
+    const count = project.locator("[data-task-count]");
+    await count.waitFor();
+    const gap = async () => {
+      const [a, b] = [await count.boundingBox(), await project.getByRole("button", { name: /New task/i }).first().boundingBox()];
+      return [Math.round(a.x), Math.round(b.x - a.x - a.width)];
+    };
+    const before = await gap();
+    ok("the number is next to the button", before[1] >= 0 && before[1] <= 6, before);
+    ok("and says what it counts", /^\d+ tasks$/.test(await count.getAttribute("title")), await count.getAttribute("title"));
+    await project.hover();
+    await page.waitForTimeout(300);
+    ok("it stays there under the pointer", (await gap()).join() === before.join(), [before, await gap()]);
   }),
 
   // The button of a suggestion takes room next to the text. Once it has gone, the text needs fewer lines.

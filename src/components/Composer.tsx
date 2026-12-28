@@ -136,8 +136,12 @@ export function Composer({
     const fit = () => {
       if (box.clientWidth === width) return;
       width = box.clientWidth;
+      // What is around it keeps its height meanwhile, or the chat above would move for a moment and stay there.
+      const frame = box.parentElement!;
+      frame.style.height = `${frame.offsetHeight}px`;
       box.style.height = "auto";
       box.style.height = `${box.scrollHeight}px`;
+      frame.style.height = "";
     };
     fit();
     // In a narrower or wider box the same text takes other lines.
