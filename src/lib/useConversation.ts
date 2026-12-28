@@ -21,7 +21,7 @@ function entryOf(sessionId: string): Entry {
   return entry;
 }
 
-async function read(sessionId: string, cli: ReplyCli, cwd: string, quick: boolean) {
+async function read(sessionId: string, cli: ReplyCli, cwd: string, quick: boolean, status: AgentStatus) {
   const entry = entryOf(sessionId);
   if (entry.busy || (quick && Date.now() - entry.readAt < 1000)) return;
   entry.busy = true;
@@ -29,7 +29,8 @@ async function read(sessionId: string, cli: ReplyCli, cwd: string, quick: boolea
   try {
     // Nothing was said yet under the id the CLI gives now, so what it came with may still be the one.
     const known = entry.data?.turns.length === 0 ? (movedConversation(sessionId) ?? entry.known) : entry.known;
-    const found = await readReplies(sessionId, cli, cwd, terminalText(sessionId), known, quick);
+    const taken = [...entries].flatMap(([id, e]) => (id !== sessionId && e.data?.turns.length ? [e.data.id] : []));
+    const found = await readReplies(sessionId, cli, cwd, terminalText(sessionId), known, quick, status === "working" || status === "blocked", taken);
     next = withKnownTurns(entry.data, found);
     if (next?.turns.length && next.id !== lastConversation(sessionId)) saveLastConversation(sessionId, next.id);
     entry.known = next?.id ?? entry.known;
@@ -90,18 +91,18 @@ export function useConversation(
   const { sessionId, cli, cwd, status } = session;
   useEffect(() => {
     if (!enabled) return;
-    void read(sessionId, cli, cwd, false);
+    void read(sessionId, cli, cwd, false, status);
     // The CLI writes its record a moment after the status changes.
-    const again = setTimeout(() => void read(sessionId, cli, cwd, false), 1200);
+    const again = setTimeout(() => void read(sessionId, cli, cwd, false, status), 1200);
     return () => clearTimeout(again);
   }, [sessionId, cli, cwd, status, enabled]);
   useEffect(() => {
     if (!enabled || every === null) return;
     const timer = setInterval(
-      () => void read(sessionId, cli, cwd, entryOf(sessionId).known !== null),
+      () => void read(sessionId, cli, cwd, entryOf(sessionId).known !== null, status),
       every
     );
     return () => clearInterval(timer);
-  }, [sessionId, cli, cwd, enabled, every]);
+  }, [sessionId, cli, cwd, status, enabled, every]);
   return useSyncExternalStore(subscribe, () => entries.get(sessionId)?.data);
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { WorkSummary } from "./Activity";
-import { Composer } from "./Composer";
+import { Composer, writeMessage } from "./Composer";
 import { LineIcon, StatusMark } from "./Icons";
 import { CopyButton, Markdown } from "./Markdown";
 import { TurnChanges } from "./TurnChanges";
@@ -8,15 +8,20 @@ import type { CheckpointCompare } from "../lib/fileTabs";
 import { PinnedAnswer } from "./PinnedAnswer";
 import { tr } from "../lib/i18n";
 import type { UiLanguage } from "../lib/settings";
-import type { AgentStatus } from "../lib/tauri";
-import type { ReplyCli } from "../lib/terminalText";
+import { writeSession, type AgentStatus } from "../lib/tauri";
+import { terminalText, type ReplyCli } from "../lib/terminalText";
+import { ListCard } from "./ListCard";
 import { QuestionCard } from "./QuestionCard";
+import { isPage, isShown, useCliList } from "../lib/useCliList";
+import { ScreenCard } from "./ScreenCard";
 import { forgetPlace, keepPlace, wayBack } from "../lib/chatPlace";
 import { sendNow } from "../lib/sendNow";
-import { resultText, useCommandNotes, watchCommand, type CommandNote } from "../lib/commandNotes";
+import { placed, resultText, stoppedText, useCommandNotes, watchCommand, type CommandNote } from "../lib/commandNotes";
 import { isEmpty } from "../lib/renew";
 import { noteTakenBack, withoutTakenBack } from "../lib/takenBack";
+import { whyStopped } from "../lib/failure";
 import { answerOf, partsOf, wentOnWith } from "../lib/turns";
+import { isHeld } from "../lib/heldMessage";
 import { beginsWithin, keepSent, sentTo, stillPending, type SentMessage } from "../lib/sentMessages";
 import { usePinnedAnswer } from "../lib/pinnedAnswer";
 import { readEarlier, readEarlierUntil, useConversation } from "../lib/useConversation";
@@ -97,8 +102,18 @@ export default function ChatPane({
   const lastRef = useRef<HTMLElement | null>(null);
   // One that is taken back is no reason to move the page.
   const lastPrompt = recorded.length > 0 ? `${replies?.id}:${recorded[recorded.length - 1].at}` : null;
+  const { list, read } = useCliList(sessionId, cli, status);
+  /** Changes when the keyboard should go back to the message box after a list. */
+  const [listDone, setListDone] = useState(0);
   const isNew = fresh || (!!replies && isEmpty(replies));
   const working = status === "working" || status === "blocked";
+  /** When it was seen to come to rest. The record of a stopped turn gets its end a moment later. */
+  const [restedAt, setRestedAt] = useState<number | null>(null);
+  const [wasWorking, setWasWorking] = useState(working);
+  if (wasWorking !== working) {
+    setWasWorking(working);
+    setRestedAt(working ? null : Date.now());
+  }
   // Opened during work, it shows what is being written now, as the terminal did.
   const followRef = useRef(working);
   const openedRef = useRef(false);
@@ -193,7 +208,9 @@ export default function ChatPane({
     [sessionId]
   );
   const pending = stillPending(sent, turns);
-  const notes = useCommandNotes(sessionId);
+  const noted = useCommandNotes(sessionId);
+  const notes = useMemo(() => placed(noted, turns), [noted, turns]);
+  const openCommand = notes.find((n) => n.open)?.command ?? null;
   // A command that was dealt with is not waited for.
   useEffect(() => {
     const left = sentTo(sessionId).filter((m) => !notes.some((n) => n.command === m.text && n.after === m.after));
@@ -203,7 +220,12 @@ export default function ChatPane({
   const pendingRef = useRef<HTMLElement | null>(null);
   const seenPending = useRef(pending.length);
   useEffect(() => {
-    if (pending.length === 0) return void (seenPending.current = 0);
+    if (pending.length === 0) {
+      seenPending.current = 0;
+      // Taken up. Kept any longer, they could seem to wait again once their turns are out of sight.
+      if (sentTo(sessionId).length > 0) setSent([]);
+      return;
+    }
     // One that was sent before the chat was left does not take the reader away from their place.
     if (pending.length > seenPending.current) {
       openedAt.current = null;
@@ -221,9 +243,32 @@ export default function ChatPane({
   }, [pending.length, starting, status, setSent, sessionId]);
   const statusRef = useRef(status);
   statusRef.current = status;
-  // The other CLIs have no key for it.
-  const canSendNow = cli === "claude" && status === "working";
-  const takeUpNow = () => void sendNow(sessionId, () => statusRef.current === "working").catch(() => {});
+  // A question that came just as a message was typed holds it back, and cannot be answered before it is
+  // sent. The daemon never presses Enter then, for that could approve something. Here the screen says that
+  // the box comes first, twice in a row, and holds exactly what was sent from this chat.
+  useEffect(() => {
+    if (cli !== "claude" || status !== "blocked") return;
+    let seen = 0;
+    const timer = setInterval(() => {
+      seen = isHeld(terminalText(sessionId), sentTo(sessionId)) ? seen + 1 : 0;
+      if (seen < 2) return;
+      // Once for each question. If it does not help, the user is sent to the terminal.
+      clearInterval(timer);
+      void writeSession(sessionId, "\r").catch(() => {});
+    }, 300);
+    return () => clearInterval(timer);
+  }, [cli, status, sessionId]);
+  const canSendNow = status === "working";
+  const takeUpNow = () => {
+    const waiting = () => sentTo(sessionId).filter((m) => m.waiting).map((m) => m.text);
+    void sendNow(sessionId, cli, lang, () => statusRef.current === "working", waiting)
+      .then((left) => {
+        if (left === null) return;
+        setSent([]);
+        writeMessage(sessionId, left);
+      })
+      .catch(() => {});
+  };
 
   /** When the reader last did something that scrolls; Infinity while a button of the mouse is down. */
   const inputAt = useRef(0);
@@ -263,7 +308,8 @@ export default function ChatPane({
       requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(look, 300)));
     };
     const key = (e: KeyboardEvent) => {
-      const writes = (e.target as Element | null)?.closest?.("textarea, input");
+      // Nor do the keys of a card with choices, or the page would be left where the card made it stop.
+      const writes = (e.target as Element | null)?.closest?.("textarea, input, [data-choices], [data-screen-card]");
       if (!writes && SCROLL_KEYS.has(e.key) && inputAt.current !== Infinity) acts();
     };
     const down = (e: Event) => {
@@ -420,6 +466,7 @@ export default function ChatPane({
                         <WorkSummary
                           lang={lang}
                           turn={part}
+                          restedAt={newest && last ? restedAt : null}
                           working={newest && last && !starting && (status === "working" || status === "blocked")}
                         />
                         {part.reply && (
@@ -451,12 +498,14 @@ export default function ChatPane({
                       wentOnWith(turn, turns[i + 1]) && (
                         <p className="text-xs text-zinc-500">{tr(lang, "답변을 멈추고 아래 지시로 이어졌습니다", "Stopped here to go on with the message below")}</p>
                       )
-                    : !last &&
-                      !answerOf(turn) && (
+                    : !answerOf(turn) &&
+                      (last ? !!turn.stopped && !working : true) && (
                         <p className="text-xs text-zinc-500">
                           {wentOnWith(turn, turns[i + 1])
                             ? tr(lang, "아래 지시로 이어졌습니다", "Went on with the message below")
-                            : tr(lang, "답변 없이 끝났습니다", "Ended without an answer")}
+                            : turn.stopped
+                              ? tr(lang, "중단했습니다", "You stopped it")
+                              : tr(lang, "답변 없이 끝났습니다", "Ended without an answer")}
                         </p>
                       )}
                   <TurnChanges
@@ -465,7 +514,7 @@ export default function ChatPane({
                     cli={cli}
                     cwd={cwd}
                     turn={turn}
-                    nextAt={turns[i + 1]?.at ?? null}
+                    near={turns.slice(Math.max(0, i - 5), i + 6)}
                     finished={!last || (status !== "working" && status !== "blocked")}
                     agentBusy={agentBusy}
                     onOpen={onOpenChange}
@@ -543,9 +592,25 @@ export default function ChatPane({
           </div>
         </div>
       )}
-      {status === "blocked" && (
-        <QuestionCard lang={lang} sessionId={sessionId} cli={cli} message={statusMessage} onShowTerminal={onShowTerminal} />
+      {isShown(list) && (
+        <ListCard
+          lang={lang}
+          sessionId={sessionId}
+          cli={cli}
+          list={list}
+          read={read}
+          command={openCommand}
+          onShowTerminal={onShowTerminal}
+          onDone={() => setListDone((n) => n + 1)}
+        />
       )}
+      {isPage(list, openCommand) && (
+        <ScreenCard lang={lang} sessionId={sessionId} cli={cli} command={openCommand} onShowTerminal={onShowTerminal} onDone={() => setListDone((n) => n + 1)} />
+      )}
+      {status === "blocked" && !isShown(list) && !isPage(list, openCommand) && (
+        <QuestionCard lang={lang} sessionId={sessionId} cli={cli} message={statusMessage} onShowTerminal={onShowTerminal} onDone={() => setListDone((n) => n + 1)} />
+      )}
+      {status === "failed" && <WhyStopped lang={lang} read={() => whyStopped(sessionId, cli, statusMessage)} reply={turns[turns.length - 1]?.reply ?? ""} />}
       <Composer
         lang={lang}
         sessionId={sessionId}
@@ -557,16 +622,19 @@ export default function ChatPane({
           setSent([]);
         }}
         onSendNow={canSendNow ? takeUpNow : null}
-        focusRequest={focusRequest}
+        focusRequest={focusRequest === null ? null : focusRequest + listDone}
         scale={scale}
         first={turns.length === 0}
         onSent={(text, before) => {
           onTaken();
           const after = turns[turns.length - 1]?.at ?? null;
           setSent([...pending, { text, after, waiting: status === "working", at: Date.now() }]);
-          if (text.startsWith("/")) void watchCommand(sessionId, cli, text, after, before);
+          if (text.startsWith("/")) {
+            const free = status !== "working";
+            void watchCommand(sessionId, cli, text, after, before, () => free && statusRef.current === "working");
+          }
         }}
-        openList={notes.find((n) => n.open)?.command ?? null}
+        openList={isShown(list) || isPage(list, openCommand) ? null : openCommand}
         onShowTerminal={onShowTerminal}
         onRenew={onRenew}
       />
@@ -707,9 +775,36 @@ function useReadingPlace(
   return { note, hold };
 }
 
+/** An error ended the work, such as a subscription that is used up. Claude Code says so as its answer. */
+function WhyStopped({ lang, read, reply }: { lang: UiLanguage; read: () => string | null; reply: string }) {
+  const [reason, setReason] = useState(read);
+  const readRef = useRef(read);
+  readRef.current = read;
+  useEffect(() => {
+    // The CLI may write it a moment after it said that it stopped.
+    const look = () => setReason((before) => readRef.current() ?? before);
+    look();
+    const timer = setInterval(look, 500);
+    return () => clearInterval(timer);
+  }, []);
+  if (reason && reply.includes(reason)) return null;
+  return (
+    <div className="shrink-0 px-7 pt-2">
+      <div role="status" data-failed className="max-w-[720px] mx-auto px-4 py-2 rounded-2xl bg-zinc-800 flex items-center gap-x-3 text-[13px]">
+        <LineIcon name="warning" className="w-3.5 h-3.5 text-amber-300" />
+        <span className="flex-1 min-w-0 line-clamp-3 break-words text-zinc-200">
+          {reason ?? tr(lang, "오류로 멈췄습니다. 이유는 터미널에 있습니다.", "Stopped by an error. The terminal says why.")}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 /** Commands without an answer and what became of them, drawn like the rest of the conversation. */
 function CommandNotes({ lang, notes }: { lang: UiLanguage; notes: CommandNote[] }) {
-  return notes.map((n, i) => (
+  return notes.map((n, i) => n.helpers !== undefined ? (
+    <p key={i} data-stopped className="pt-3 text-xs text-zinc-500">{stoppedText(lang, n.helpers)}</p>
+  ) : (
     <div key={i} data-command className="pt-9">
       <Asked lang={lang} text={n.command} />
       <p className="text-[13px] leading-relaxed text-zinc-400 break-words">{resultText(lang, n)}</p>

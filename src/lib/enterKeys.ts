@@ -8,8 +8,8 @@ export function enterSequence(ev: Pick<KeyboardEvent, "key" | "shiftKey" | "ctrl
 
 /**
  * Terminals send the same for Enter, Shift+Enter and Ctrl+Enter, unless the program turns on the
- * kitty keyboard protocol, which xterm.js does not know. Claude Code asks whether it is there and
- * offers other keys if not (Ctrl+X Ctrl+S in place of Ctrl+Enter). Only Enter is told apart here;
+ * kitty keyboard protocol, which xterm.js does not know. The CLIs ask whether it is there. Without it
+ * Shift+Enter sends the message in Copilot and omp, and Claude Code offers other keys for Ctrl+Enter. Only Enter is told apart here;
  * programs keep reading the usual form of all other keys. `asked` says whether it was turned on by a
  * program that started before Reynr was opened.
  */
@@ -23,6 +23,13 @@ export function attachEnterKeys(term: Terminal, answers: () => boolean, asked: (
     }),
     term.parser.registerCsiHandler({ prefix: ">", final: "u" }, () => {
       known = depth() + 1;
+      return true;
+    }),
+    // Copilot sets it instead of adding to what was there: flags, then 1 set, 2 add or 3 take away.
+    term.parser.registerCsiHandler({ prefix: "=", final: "u" }, (params) => {
+      const [flags, how] = [Number(params[0]) || 0, Number(params[1]) || 1];
+      if (how === 1) known = flags > 0 ? 1 : 0;
+      else if (flags > 0) known = how === 2 ? Math.max(1, depth()) : 0;
       return true;
     }),
     term.parser.registerCsiHandler({ prefix: "<", final: "u" }, (params) => {

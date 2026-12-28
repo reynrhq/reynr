@@ -7,6 +7,8 @@ import { arrowKey, boxIsEmpty, boxText, listIsOpen, screenLines, terminalText, t
 const LOOK_MS = 80;
 /** How long the CLI may take to show the next commands. */
 const SETTLE_MS = 600;
+/** The same in looks at the screen. The page can stand still for longer than that, with the answer waiting. */
+const SETTLE_LOOKS = Math.ceil(SETTLE_MS / LOOK_MS);
 /** How long letters that were taken back may stay on the screen. */
 const CLEAR_MS = 1000;
 /** After this the user is told that no list came. */
@@ -44,7 +46,7 @@ export function useSlashMenu(sessionId: string, cli: ReplyCli, written: string |
   /** What this has written into the terminal. */
   const typedRef = useRef("");
   /** Which one the CLI has chosen in its list, and how far to go for more. */
-  const at = useRef({ row: 0, bigSteps: true, waitsUntil: 0, ended: false });
+  const at = useRef({ row: 0, bigSteps: true, looks: 0, ended: false });
 
   const loadMoreRef = useRef(() => {});
 
@@ -83,7 +85,7 @@ export function useSlashMenu(sessionId: string, cli: ReplyCli, written: string |
       const reason = inTheWay();
       if (reason) return reason;
       begun = true;
-      at.current = { row: 0, bigSteps: true, waitsUntil: 0, ended: false };
+      at.current = { row: 0, bigSteps: true, looks: 0, ended: false };
       write(query).catch(() => (typedRef.current = ""));
       return null;
     };
@@ -92,7 +94,7 @@ export function useSlashMenu(sessionId: string, cli: ReplyCli, written: string |
       const seen = readSlashMenu(screenLines(sessionId), cli, query);
       const known = menuRef.current;
       const now = at.current;
-      if (now.waitsUntil === 0) {
+      if (now.looks === 0) {
         // The CLI may still be reading its commands.
         if (!seen && fresh) return;
         fresh = false;
@@ -101,15 +103,15 @@ export function useSlashMenu(sessionId: string, cli: ReplyCli, written: string |
       }
       const more = seen && known && addBelow(known, seen);
       if (more) {
-        now.waitsUntil = 0;
+        now.looks = 0;
         // From now on the known ones stay, whatever part of them the CLI shows.
         now.row = Math.max(now.row, 1);
         show(more);
-      } else if (Date.now() > now.waitsUntil) {
+      } else if (--now.looks <= 0) {
         // Too far, back at its start. Then the last ones come one by one.
         now.ended = !now.bigSteps;
         now.bigSteps = false;
-        now.waitsUntil = 0;
+        now.looks = 0;
         loadMoreRef.current();
       }
     };
@@ -124,9 +126,9 @@ export function useSlashMenu(sessionId: string, cli: ReplyCli, written: string |
         return;
       }
       const now = at.current;
-      if (now.row === 0 || now.waitsUntil > 0) look();
+      if (now.row === 0 || now.looks > 0) look();
       const seen = menuRef.current;
-      if (!busy || !seen || now.waitsUntil > 0) return;
+      if (!busy || !seen || now.looks > 0) return;
       if (seen.more === 0 || now.ended || Date.now() - started > WHOLE_MS) {
         whole.set(sessionId, { menu: seen, at: Date.now() });
         setReads((n) => n + 1);
@@ -151,7 +153,7 @@ export function useSlashMenu(sessionId: string, cli: ReplyCli, written: string |
   const loadMore = useCallback(() => {
     const now = at.current;
     const known = menuRef.current;
-    if (!known || now.ended || now.waitsUntil > 0 || typedRef.current === "" || known.more === 0) return;
+    if (!known || now.ended || now.looks > 0 || typedRef.current === "" || known.more === 0) return;
     const shown = readSlashMenu(screenLines(sessionId), cli, typedRef.current)?.items.length ?? 0;
     if (shown === 0) return;
     const step = now.bigSteps ? Math.max(1, Math.min(Math.floor(shown / 2) - 1, known.more ?? Infinity)) : 1;
@@ -160,14 +162,14 @@ export function useSlashMenu(sessionId: string, cli: ReplyCli, written: string |
     const again = !now.bigSteps && now.row >= 0 ? typedRef.current : "";
     const from = again ? 0 : now.row;
     now.row = target;
-    now.waitsUntil = Date.now() + SETTLE_MS;
+    now.looks = SETTLE_LOOKS;
     const keys = arrowKey(sessionId, "down").repeat(target - from);
     void (async () => {
       if (again) {
         await writeSession(sessionId, "\x7f".repeat(again.length) + again);
         await new Promise((r) => setTimeout(r, 150));
         if (typedRef.current !== again) return;
-        now.waitsUntil = Date.now() + SETTLE_MS;
+        now.looks = SETTLE_LOOKS;
       }
       await writeSession(sessionId, keys);
     })().catch(() => {});

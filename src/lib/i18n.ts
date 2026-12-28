@@ -100,6 +100,8 @@ export function statusLabel(lang: UiLanguage, status: AgentStatus): string {
       return t(lang, "statusWorking");
     case "done":
       return t(lang, "statusDone");
+    case "failed":
+      return tr(lang, "오류로 멈춤", "Stopped by an error");
     default:
       return t(lang, "statusIdle");
   }

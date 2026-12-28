@@ -1,4 +1,6 @@
 import { useEffect, useRef } from "react";
+import { readList } from "./cliList";
+import { isStartQuestion } from "./useCliList";
 import { boxText, listIsOpen, screenLines, terminalText, type ReplyCli } from "./terminalText";
 
 const LOOK_MS = 250;
@@ -19,6 +21,17 @@ export function startScreen(lines: string[], cli: ReplyCli): "ready" | "asks" | 
   if (lines.some((l) => CHOICE.test(l))) return "asks";
   if (boxText(lines, cli)) return "ready";
   return lines.some((l) => !SHELL_GREETING.test(l) && WANTS.test(l)) ? "asks" : null;
+}
+
+/** Copilot loads its skills and the like with the box already there. On Windows this line can stay. */
+export const LOADS_MS = 5000;
+/**
+ * Whether a CLI that was just started shows its box and has loaded. Copilot says it is idle long before,
+ * while it draws its logo. `shownMs` is how long the box has been there.
+ */
+export function canTakeFirst(lines: string[], cli: ReplyCli, shownMs: number): boolean {
+  if (startScreen(lines, cli) !== "ready") return false;
+  return cli !== "copilot" || shownMs >= LOADS_MS || !lines.some((l) => /^\s*●\s*L\s?oading:/.test(l));
 }
 
 /**
@@ -48,6 +61,8 @@ export function StartWatch({ sessionId, cli, working, onAsks, onReady, onDone }:
       const seen = startScreen(screenLines(sessionId), cli) ?? (late ? "asks" : null);
       // Seen twice: a screen can be read half drawn.
       if (seen && seen === before) {
+        // Whether to trust the folder can be answered in the chat.
+        if (seen === "asks" && isStartQuestion(readList(terminalText(sessionId), cli))) return;
         if (seen === "asks") calls.current.onAsks();
         else if (!listIsOpen(terminalText(sessionId))) {
           wasReady = true;

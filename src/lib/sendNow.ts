@@ -1,19 +1,74 @@
 import { readQuestion } from "./cliQuestion";
-import { isWindows, writeSession } from "./tauri";
-import { terminalText } from "./terminalText";
+import type { UiLanguage } from "./settings";
+import { isWindows, promptSession, writeSession } from "./tauri";
+import { terminalText, type ReplyCli } from "./terminalText";
 
-const WAITING = /^\s*⎿\s+Queued · .+ to send now/m;
+/** How each CLI shows that a message waits. */
+const WAITING: Record<ReplyCli, RegExp> = {
+  claude: /^\s*⎿\s+Queued · .+ to send now/m,
+  codex: /^• Messages to be submitted after next\b/m,
+  copilot: /^ {2}(?:❯| ) .*\(pending\b/m,
+  omp: /^\s*Steering · \d+\s*$/m,
+};
+const LINES = 40;
+const end = (screen: string) => screen.split("\n").slice(-LINES);
+export const messageWaits = (screen: string, cli: ReplyCli): boolean => end(screen).some((l) => WAITING[cli].test(l));
+
+const plain = (text: string) => text.normalize("NFC").replace(/\s+/g, "");
+/** What waits in Copilot, which draws several messages as one, without its spaces. */
+export function copilotWaiting(screen: string): string | null {
+  // The scroll bar is on the right.
+  const lines = end(screen).map((l) => l.replace(/\s+┃\s*$/, ""));
+  const last = lines.map((l) => l.includes("(pending")).lastIndexOf(true);
+  const first = lines.slice(0, last + 1).map((l) => /^ {2}❯ /.test(l)).lastIndexOf(true);
+  if (last < 0 || first < 0) return null;
+  // The time is on the first line.
+  const block = [lines[first].replace(/^ {2}❯ /, "").replace(/\s{2,}\d{1,2}:\d{2}(?: [AP]M)?\s*$/, ""), ...lines.slice(first + 1, last + 1)];
+  return plain(block.join("\n").replace(/\(pending[^]*$/, ""));
+}
+
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * Has Claude Code take up a waiting message at once instead of after its current step, with its own
- * key. The message is typed by the daemon a moment after it was sent, so its notice is awaited; the
- * key does nothing when no message waits.
+ * Has the CLI take up a waiting message at once instead of after its current step. The message is typed
+ * by the daemon a moment after it was sent, so its notice is awaited. `waiting` are the messages that
+ * wait: Copilot has no key for this and drops them when it is stopped, so they are sent again. Returns
+ * the text that could not be sent again.
  */
-export async function sendNow(sessionId: string, stillWorks: () => boolean): Promise<void> {
-  for (let i = 0; i < 20 && !WAITING.test(terminalText(sessionId)); i++) await wait(100);
+export async function sendNow(
+  sessionId: string,
+  cli: ReplyCli,
+  lang: UiLanguage,
+  stillWorks: () => boolean,
+  waiting: () => string[]
+): Promise<string | null> {
+  const waits = () => messageWaits(terminalText(sessionId), cli);
+  for (let i = 0; i < 20 && !waits(); i++) await wait(100);
   // It could answer a question that has just appeared.
-  if (!stillWorks() || readQuestion(terminalText(sessionId), "claude")) return;
-  // Ctrl+Enter. The console of Windows does not pass that on; Ctrl+X Ctrl+S means the same.
-  await writeSession(sessionId, isWindows() ? "\x18\x13" : "\x1b[13;5u");
+  if (!stillWorks() || readQuestion(terminalText(sessionId), cli)) return null;
+  if (cli === "claude") {
+    // Ctrl+Enter. The console of Windows does not pass that on; Ctrl+X Ctrl+S means the same. It does
+    // nothing when no message waits.
+    await writeSession(sessionId, isWindows() ? "\x18\x13" : "\x1b[13;5u");
+    return null;
+  }
+  // Without a waiting message these keys would stop the work.
+  if (!waits()) return null;
+  if (cli !== "copilot") {
+    await writeSession(sessionId, cli === "codex" ? "\x1b" : "\r");
+    return null;
+  }
+  const texts = waiting();
+  // One that was sent in the terminal, or that is shown only in part, would be lost.
+  if (texts.length === 0 || copilotWaiting(terminalText(sessionId)) !== plain(texts.join(""))) return null;
+  await writeSession(sessionId, "\x03");
+  for (let i = 0; i < 50 && (waits() || stillWorks()); i++) await wait(100);
+  if (waits()) return null;
+  const text = texts.join("\n\n");
+  try {
+    await promptSession(sessionId, text, lang, { cli });
+    return null;
+  } catch {
+    return text;
+  }
 }

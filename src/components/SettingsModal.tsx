@@ -379,8 +379,8 @@ export function SettingsModal({
                   <div className="font-medium text-zinc-200">{isKo ? "구독 사용량 표시" : "Subscription usage"}</div>
                   <div className="mt-0.5 text-xs text-zinc-400">
                     {isKo
-                      ? "Claude Code와 Codex가 알려 준 값만 왼쪽 아래에 보여 줍니다. 새로 시작한 작업부터 적용됩니다."
-                      : "Shows what Claude Code and Codex report, at the bottom left. Applies to new tasks."}
+                      ? "Claude Code, Codex, Copilot, omp가 스스로 알려 준 값만 왼쪽 아래에 보여 줍니다. 새로 시작한 작업부터 적용됩니다."
+                      : "Shows what Claude Code, Codex, Copilot and omp report themselves, at the bottom left. Applies to new tasks."}
                   </div>
                 </div>
                 <input

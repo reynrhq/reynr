@@ -336,6 +336,8 @@ impl Mailbox {
             Some((AgentStatus::Blocked, _)) => return Err("reynr:prompt-question"),
             Some((AgentStatus::Working, StatusSource::Osc)) if by_user && self.had_turn => {}
             Some((AgentStatus::Working, _)) => return Err("reynr:prompt-busy"),
+            // With its limit reached it would only fail again. The user can try whenever they like.
+            Some((AgentStatus::Failed, _)) if !by_user => return Err("reynr:prompt-busy"),
             Some((_, StatusSource::Osc)) => {}
             _ => return Err("reynr:prompt-unknown"),
         }
@@ -356,6 +358,18 @@ impl Mailbox {
             return Err("reynr:prompt-question");
         }
         Ok(())
+    }
+
+    /// What is typed in now as one message. Two messages of the user must not become one, so the second
+    /// waits for its own turn. Those of other agents wait until the agent is done.
+    fn take_next(&mut self, working: bool) -> Vec<Mail> {
+        let mut users = 0;
+        let (now, later): (Vec<Mail>, Vec<Mail>) = self.inbox.drain(..).partition(|m| {
+            users += usize::from(m.by_user);
+            if m.by_user { users == 1 } else { !working && users == 0 }
+        });
+        self.inbox.extend(later);
+        now
     }
 
     fn ready(&self, status: Option<(&AgentStatus, &StatusSource)>, screen: impl Fn() -> String) -> bool {
@@ -474,7 +488,7 @@ fn find<'a>(state: &'a DaemonState, project: &str, task: &str) -> Result<&'a Ses
 
 fn last_answers(meta: &SessionMeta, screen: &str, count: usize) -> Option<String> {
     let command = meta.command.as_deref()?;
-    let turns = replies_of_task(&meta.session_id, command, &meta.cwd, &strip_ansi(screen), None, false)?.turns;
+    let turns = replies_of_task(&meta.session_id, command, &meta.cwd, &strip_ansi(screen), None, false, false, &[])?.turns;
     let from = turns.len().saturating_sub(count.clamp(1, 10));
     let text: Vec<String> = turns[from..]
         .iter()
@@ -522,6 +536,7 @@ pub fn handle(
                         Some(AgentStatus::Working) => "working",
                         Some(AgentStatus::Blocked) => "waiting for the user",
                         Some(AgentStatus::Done) => "done",
+                        Some(AgentStatus::Failed) => "stopped by an error",
                         _ => "idle",
                     };
                     let place = m.worktree_branch.as_deref().unwrap_or("project folder");
@@ -625,6 +640,7 @@ pub fn handle(
                 worktree_branch,
                 project_id: project.clone(),
                 model_args: model_args.clone(),
+                folder: None,
             };
             let mut prompt = request_text(ko, Some(&me), by_user, &text);
             if let Some(notes) = notes {
@@ -767,8 +783,7 @@ pub fn deliver(state: &Arc<Mutex<DaemonState>>) {
             continue;
         }
         let working = matches!(status, Some((AgentStatus::Working, _)));
-        let (mails, later): (Vec<Mail>, Vec<Mail>) = sess.mail.inbox.drain(..).partition(|m| m.by_user || !working);
-        sess.mail.inbox.extend(later);
+        let mails = sess.mail.take_next(working);
         let text = mails.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");
         let _ = sess.writer.write_all(format!("\x1b[200~{text}\x1b[201~").as_bytes());
         let _ = sess.writer.flush();
@@ -1015,9 +1030,22 @@ mod tests {
         assert_eq!(m.free(Some((&AgentStatus::Idle, &osc)), blank, false), Ok(()));
         m.typed("draft", false);
         assert_eq!(m.free(Some((&AgentStatus::Done, &osc)), blank, false), Err("reynr:prompt-draft"));
+        assert_eq!(m.free(Some((&AgentStatus::Failed, &osc)), blank, false), Err("reynr:prompt-busy"), "after an error others wait");
         m.typed("\r", false);
         assert!(!m.typed("1", true) && m.typed("y\r", true));
         assert_eq!(m.free(Some((&AgentStatus::Done, &osc)), blank, false), Ok(()));
+    }
+
+    #[test]
+    fn two_messages_of_the_user_are_never_typed_in_as_one() {
+        let mail = |text: &str, by_user| Mail { ask: None, text: text.into(), by_user };
+        let texts = |mails: Vec<Mail>| mails.into_iter().map(|m| m.text).collect::<Vec<_>>();
+        let mut m = Mailbox::new(None);
+        m.inbox.extend([mail("agent", false), mail("first", true), mail("second", true), mail("other agent", false)]);
+        assert_eq!(texts(m.take_next(true)), ["first"]);
+        assert_eq!(texts(m.take_next(false)), ["agent", "second"]);
+        assert_eq!(texts(m.take_next(false)), ["other agent"]);
+        assert!(m.inbox.is_empty());
     }
 
     #[test]

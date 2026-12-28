@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from "react";
+import { readQuestion } from "./cliQuestion";
 import { tr } from "./i18n";
 import type { UiLanguage } from "./settings";
-import { writeSession } from "./tauri";
+import { commandAtEnter } from "./slashMenu";
+import { writeSession, type ReplyTurn } from "./tauri";
 import { listIsOpen, screenLines, terminalText, type ReplyCli } from "./terminalText";
 
 /** What became of a command that gets no answer, such as /model. Kept until the app is closed. */
@@ -9,10 +11,14 @@ export interface CommandNote {
   command: string;
   /** The last turn when it was sent (`ReplyTurn.at`). */
   after: string | null;
+  /** When it was written in the terminal, where the last turn is not known. `placed` finds `after`. */
+  typedAt?: number;
   /** Its list waits in the terminal for the user to choose. */
   open: boolean;
   /** What the CLI wrote about it, in its own words. Null when it wrote nothing that can be read. */
   result: string | null;
+  /** Not a command: subagents that were stopped after the answer. Null when the CLI does not say how many. */
+  helpers?: number | null;
 }
 
 const NONE: CommandNote[] = [];
@@ -30,10 +36,49 @@ const put = (sessionId: string, note: CommandNote, next: CommandNote | null) => 
 export const useCommandNotes = (sessionId: string): CommandNote[] =>
   useSyncExternalStore(subscribe, () => notes.get(sessionId) ?? NONE);
 
+/** The notes with the turn they belong below, also those of commands written in the terminal. */
+export function placed(all: CommandNote[], turns: Pick<ReplyTurn, "at">[]): CommandNote[] {
+  if (all.every((n) => n.typedAt === undefined)) return all;
+  return all.map((n) => {
+    const { typedAt } = n;
+    if (typedAt === undefined) return n;
+    return { ...n, after: turns.filter((t) => t.at && Date.parse(t.at) <= typedAt).pop()?.at ?? null };
+  });
+}
+
+/** Leaves a line that subagents were stopped, for the answer above it may still promise their results. */
+export function noteStoppedHelpers(sessionId: string, helpers: number | null): void {
+  const note: CommandNote = { command: "", after: null, typedAt: Date.now(), open: false, result: null, helpers };
+  put(sessionId, note, note);
+}
+export function stoppedText(lang: UiLanguage, helpers: number | null): string {
+  if (helpers === null) return tr(lang, "보조 에이전트를 중단했습니다", "You stopped the subagents");
+  return tr(lang, `보조 에이전트 ${helpers}개를 중단했습니다`, `You stopped ${helpers} subagent${helpers === 1 ? "" : "s"}`);
+}
+
 const LONGEST = 3;
+/** Where the line of a result begins. omp draws its own frame and what was said with other indents. */
+const BEGINS = { copilot: /^ ● (?!MCP Servers reloaded)(\S.*)$/, omp: /^ (?:Warning: |Error: )?([^\s│╭╰├⏱⎋π⠀-⣿].*)$/u };
+function newLine(lines: string[], before: string[], cli: "copilot" | "omp"): string | null {
+  const count = (all: string[], line: string) => all.filter((l) => l === line).length;
+  const isNew = (line: string) => count(lines, line) > count(before, line);
+  // Below it are the folder and the box.
+  const box = lines.map((l) => (cli === "omp" ? /^ \S.* > ⬢ / : /^[╻▄]/).test(l)).lastIndexOf(true);
+  const shown = box < 0 ? lines : lines.slice(0, box);
+  const at = shown.findIndex((l) => BEGINS[cli].test(l) && isNew(l));
+  if (at < 0) return null;
+  const text = [BEGINS[cli].exec(shown[at])![1].trim()];
+  for (const line of shown.slice(at + 1)) {
+    const more = (cli === "omp" ? /^ ([^\s│╭╰├⏱⎋π].*)$/u : /^ {3}(\S.*)$/).exec(line);
+    if (!more || !isNew(line)) break;
+    text.push(more[1].trim());
+  }
+  // More than that is a page of its own.
+  return text.length > LONGEST ? null : text.join(" ");
+}
 /**
- * The result of a command on the screen. Claude Code writes it below the command, Codex as a line of
- * its own that was not there before. The other two write nothing.
+ * The result of a command on the screen. Claude Code writes it below the command, the others as a
+ * line of its own that was not there before. omp says nothing about a model that was chosen.
  */
 export function resultOf(lines: string[], before: string[], cli: ReplyCli, command: string): string | null {
   if (cli === "codex") {
@@ -41,7 +86,7 @@ export function resultOf(lines: string[], before: string[], cli: ReplyCli, comma
     const line = lines.filter((l) => /^• \S/.test(l) && count(lines, l) > count(before, l)).pop();
     return line?.slice(2).trim() ?? null;
   }
-  if (cli !== "claude") return null;
+  if (cli === "copilot" || cli === "omp") return newLine(lines, before, cli);
   const at = lines.map((l) => l.startsWith("❯") && l.slice(1).trim() === command).lastIndexOf(true);
   const first = /^\s*⎿\s+(\S.*)$/.exec(at < 0 ? "" : (lines[at + 1] ?? ""))?.[1];
   if (!first || first === "(no content)") return null;
@@ -54,25 +99,97 @@ export function resultOf(lines: string[], before: string[], cli: ReplyCli, comma
   return rest.length >= LONGEST ? null : [first, ...rest].join(" ");
 }
 
+/** Tasks whose command may have a list or a page open that is shown in the chat. */
+const roomy = new Set<string>();
+/**
+ * Whether the terminal behind the chat needs its usual size at least. In a smaller one the CLIs cut off
+ * keys, so that a list is not known to be open, and names, so that one can't be told from another.
+ */
+export const useNeedsRoom = (sessionId: string): boolean => useSyncExternalStore(subscribe, () => roomy.has(sessionId));
+function giveRoom(sessionId: string, on: boolean) {
+  if (on === roomy.has(sessionId)) return;
+  if (on) roomy.add(sessionId);
+  else roomy.delete(sessionId);
+  listeners.forEach((notify) => notify());
+}
+
+/** Tasks whose agent asks something in a form, of which the terminal shows only what fits. */
+const tall = new Set<string>();
+export const useNeedsHeight = (sessionId: string): boolean => useSyncExternalStore(subscribe, () => tall.has(sessionId));
+export function giveHeight(sessionId: string, on: boolean) {
+  if (on === tall.has(sessionId)) return;
+  if (on) tall.add(sessionId);
+  else tall.delete(sessionId);
+  listeners.forEach((notify) => notify());
+}
+
+/** A command that makes the agent work has said so by then. */
+const WORKS_MS = 600;
 const OPENS_MS = 3000;
+/** How long what was typed may take to be drawn. */
+const ECHO_MS = 300;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Follows a command in the terminal, also while the chat is not shown. `before` is the screen before it. */
-export async function watchCommand(sessionId: string, cli: ReplyCli, command: string, after: string | null, before: string[]) {
+export async function watchCommand(
+  sessionId: string,
+  cli: ReplyCli,
+  command: string,
+  after: string | null,
+  before: string[],
+  /** The command made the agent work, as a skill does. What it writes then is its answer. */
+  works: () => boolean
+) {
   const isOpen = () => listIsOpen(terminalText(sessionId));
   let opened = false;
-  for (const end = Date.now() + OPENS_MS; !opened && Date.now() < end; ) {
+  // Counted in looks, for the page can stand still while the list is on its way.
+  for (let looks = OPENS_MS / 150; !opened && looks > 0; looks--) {
     await wait(150);
+    if (cli !== "claude" && works()) return giveRoom(sessionId, false);
     opened = isOpen();
+    if (opened || (!works() && looks * 150 <= OPENS_MS - WORKS_MS)) giveRoom(sessionId, true);
   }
   const note: CommandNote = { command, after, open: opened, result: null };
-  if (opened) {
-    put(sessionId, note, note);
-    // One list can follow another, such as how much to think after the model.
-    for (let closed = 0; closed < 3; closed = isOpen() ? 0 : closed + 1) await wait(300);
-  }
-  const result = resultOf(screenLines(sessionId), before, cli, command);
+  if (opened) await untilClosed(sessionId, note);
+  const result = cli !== "claude" && works() ? null : resultOf(screenLines(sessionId), before, cli, command);
+  giveRoom(sessionId, false);
   if (opened || result) put(sessionId, note, { ...note, open: false, result });
+}
+
+/** Shows that the list of `note` is open, until it has been closed. */
+async function untilClosed(sessionId: string, note: CommandNote) {
+  put(sessionId, note, note);
+  // One list can follow another, such as how much to think after the model.
+  for (let closed = 0; closed < 3; closed = listIsOpen(terminalText(sessionId)) ? 0 : closed + 1) await wait(300);
+}
+
+const typing = new Map<string, object>();
+
+/**
+ * Enter was pressed in the terminal of an agent. A command that opens a list or a page there is noted
+ * as one from the chat is. Anything else that is written in the terminal is not.
+ */
+export async function watchTyped(sessionId: string, cli: ReplyCli, works: () => boolean) {
+  const turn = {};
+  typing.set(sessionId, turn);
+  const typedAt = Date.now();
+  const before = screenLines(sessionId);
+  let command = commandAtEnter(before, cli);
+  let opened = false;
+  // The last letters may not be on the screen yet.
+  for (const end = typedAt + OPENS_MS; !opened && Date.now() < end; ) {
+    await wait(30);
+    if (typing.get(sessionId) !== turn) return;
+    const screen = terminalText(sessionId);
+    opened = listIsOpen(screen) && readQuestion(screen, cli) === null;
+    if (!opened && Date.now() < typedAt + ECHO_MS) command = commandAtEnter(screenLines(sessionId), cli) ?? command;
+  }
+  // An open one is followed already, such as one from the chat.
+  if (!opened || !command || (notes.get(sessionId) ?? NONE).some((n) => n.open)) return;
+  const note: CommandNote = { command, after: null, typedAt, open: true, result: null };
+  await untilClosed(sessionId, note);
+  const result = cli !== "claude" && works() ? null : resultOf(screenLines(sessionId), before, cli, command);
+  put(sessionId, note, { ...note, open: false, result });
 }
 
 /** Leaves the list without choosing, as the CLI itself says at its end. */

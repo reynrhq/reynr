@@ -65,7 +65,8 @@ function codeText(text: string): string {
  */
 export function rangeText(range: Range): string {
   const root = range.commonAncestorContainer;
-  if (root.nodeType === Node.TEXT_NODE) return range.toString();
+  // Without the end of the line, which would run a command that is pasted.
+  if (root.nodeType === Node.TEXT_NODE) return range.toString().replace(/\n+$/, "");
   const fromSource = (page: Element): string | null => {
     const text = sources.get(page);
     const parts = text === undefined ? null : sourceParts(text);
@@ -195,14 +196,82 @@ function rangeHtml(range: Range): string {
   return box.innerHTML;
 }
 
+/**
+ * Pressing three times selects a line up to the start of what comes next, so a range may reach out of a
+ * block of code without a letter of anything else. Only the code is meant then, not its marks.
+ */
+function insideCode(range: Range): Range {
+  const root = range.commonAncestorContainer;
+  if (!(root instanceof Element) || root.closest("pre")) return range;
+  const picked = [...root.querySelectorAll("pre")].filter((pre) => range.intersectsNode(pre) && letters(pre, range).inside.trim());
+  if (picked.length !== 1) return range;
+  const all = document.createRange();
+  all.selectNodeContents(picked[0]);
+  const count = (r: Range) => r.toString().replace(/\s/g, "").length;
+  const start = range.compareBoundaryPoints(Range.START_TO_START, all) < 0;
+  const end = range.compareBoundaryPoints(Range.END_TO_END, all) > 0;
+  const inner = range.cloneRange();
+  if (start) inner.setStart(all.startContainer, all.startOffset);
+  if (end) inner.setEnd(all.endContainer, all.endOffset);
+  const around = document.createRange();
+  around.setStart(range.startContainer, range.startOffset);
+  around.setEnd(inner.startContainer, inner.startOffset);
+  if (count(around)) return range;
+  around.setStart(inner.endContainer, inner.endOffset);
+  around.setEnd(range.endContainer, range.endOffset);
+  return count(around) ? range : inner;
+}
+
 const selected = (): Range | null => {
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
   const range = selection.getRangeAt(0);
   const at = range.commonAncestorContainer;
   const element = at instanceof Element ? at : at.parentElement;
-  return element?.closest(".reynr-chat, .reynr-prose") || element?.querySelector(".reynr-prose") ? range : null;
+  return element?.closest(".reynr-chat, .reynr-prose") || element?.querySelector(".reynr-prose") ? insideCode(range) : null;
 };
+
+/**
+ * Pressing a line of code three times selects its letters. The browser would also take the end of the
+ * line and the space below the code, and paint all of it.
+ */
+export function selectLine(event: { button: number; detail: number; clientX: number; clientY: number; currentTarget: Element; preventDefault: () => void }): void {
+  if (event.button !== 0 || event.detail < 3) return;
+  const code = event.currentTarget;
+  const at = document.caretRangeFromPoint(event.clientX, event.clientY);
+  if (!at || !code.contains(at.startContainer)) return;
+  const before = document.createRange();
+  before.selectNodeContents(code);
+  before.setEnd(at.startContainer, at.startOffset);
+  const text = code.textContent ?? "";
+  const offset = before.toString().length;
+  const from = text.lastIndexOf("\n", offset - 1) + 1;
+  const end = text.indexOf("\n", offset);
+  const to = end < 0 ? text.length : end;
+  // An empty line has nothing to select.
+  if (from >= to) return;
+  const line = document.createRange();
+  const walk = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+  let seen = 0;
+  let started = false;
+  while (walk.nextNode()) {
+    const node = walk.currentNode;
+    const length = node.nodeValue!.length;
+    if (!started && from < seen + length) {
+      line.setStart(node, from - seen);
+      started = true;
+    }
+    if (to <= seen + length) {
+      line.setEnd(node, to - seen);
+      break;
+    }
+    seen += length;
+  }
+  event.preventDefault();
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(line);
+}
 
 /** What the user selected, as it should be copied. */
 export function selectedText(): string {

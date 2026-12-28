@@ -1,4 +1,5 @@
 import logoUrl from "./assets/reynr-logo.png";
+import { BackToChat } from "./lib/backToChat";
 import { TopBar } from "./components/TopBar";
 import { paletteItems, type RightTab } from "./lib/paletteItems";
 import { MIN_CENTER_WIDTH, usePanelWidths } from "./lib/usePanelWidths";
@@ -13,7 +14,7 @@ import { HandOffDialog } from "./components/HandOffDialog";
 import { MoveDialog } from "./components/MoveDialog";
 import { moveDraft } from "./components/Composer";
 import { FirstRunGuide } from "./components/FirstRunGuide";
-import { saveJson } from "./lib/storage";
+import { loadRecord, saveJson } from "./lib/storage";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { LocalPreviewPanel } from "./components/LocalPreviewPanel";
 import {
@@ -49,11 +50,13 @@ import { forgetPlace } from "./lib/chatPlace";
 import { keepSent } from "./lib/sentMessages";
 import { loadCollabProjects, saveCollabProjects, setCollab } from "./lib/collab";
 import { defaultRoles, loadRoles, modelArgs, REVIEW_ROLE, saveRoles, usableRoles, type Role } from "./lib/roles";
+import { plainError } from "./lib/failure";
 import { loadFirstRun, saveFirstRun, type FirstRun } from "./lib/firstRun";
 import { t, tr } from "./lib/i18n";
 import { closeMenu, openMenu, openMenuBelow, type MenuEntry } from "./lib/contextMenu";
 import { clampRatio, loadRatio, saveRatio, type SplitSide } from "./lib/split";
-import { saveTaskName, taskName } from "./lib/taskNames";
+import { useStackedSplit } from "./lib/useStackedSplit";
+import { saveTaskName, taskLabel, taskName, folderLabel, shortPath } from "./lib/taskNames";
 import { saveMovedConversation } from "./lib/knownConversations";
 import { copyAsShown, selectedText } from "./lib/copyText";
 import { insertPath } from "./lib/drop";
@@ -149,6 +152,8 @@ interface InAppToast {
 const isBusy = (status: string) => status === "working" || status === "blocked";
 
 const NOTIFY_STORAGE_KEY = "reynr.notifications.v1";
+/** The task that was open in each project. */
+const ACTIVE_TASKS_KEY = "reynr.activeTasks.v1";
 const CHAT_VIEWS_KEY = "reynr.chatViews.v1";
 function loadChatViews(): ReadonlySet<string> {
   try {
@@ -195,7 +200,8 @@ export default function App() {
   const sessionsRef = useRef<TerminalSession[]>(sessions);
   sessionsRef.current = sessions;
   const [interrupted, setInterrupted] = useState<SessionMeta[]>([]);
-  const [activeSessionByProject, setActiveSessionByProject] = useState<Record<string, string>>({});
+  const [activeSessionByProject, setActiveSessionByProject] = useState<Record<string, string>>(() => loadRecord<string>(ACTIVE_TASKS_KEY));
+  useEffect(() => saveJson(ACTIVE_TASKS_KEY, activeSessionByProject), [activeSessionByProject]);
   const [secondarySessionByProject, setSecondarySessionByProject] = useState<
     Record<string, string | null>
   >({});
@@ -310,8 +316,10 @@ export default function App() {
       });
       setActiveSessionByProject((prev) => {
         const next = { ...prev };
+        // The one that was open last time may be gone.
+        const there = new Set([...sessionsRef.current, ...added].map((s) => s.id));
         for (const s of added) {
-          if (!next[s.projectId]) next[s.projectId] = s.id;
+          if (!there.has(next[s.projectId])) next[s.projectId] = s.id;
         }
         return next;
       });
@@ -782,7 +790,8 @@ export default function App() {
     !isBusy(update.status) &&
     !(visibleIdsRef.current.has(s.id) && document.hasFocus());
 
-  const handleStatusChange = useCallback((sessionId: string, update: StatusUpdate) => {
+  const handleStatusChange = useCallback((sessionId: string, sent: StatusUpdate) => {
+    const update = sent.status === "failed" && sent.message ? { ...sent, message: plainError(sent.message) } : sent;
     setSessions((prev) => {
       const target = prev.find((s) => s.id === sessionId);
       // Output alone doesn't tell what an unfamiliar CLI is doing.
@@ -790,7 +799,7 @@ export default function App() {
       if (
         target &&
         target.status !== update.status &&
-        (update.status === "blocked" || update.status === "done") &&
+        (update.status === "blocked" || update.status === "done" || update.status === "failed") &&
         notifyEnabledRef.current
       ) {
         const isBackgroundSession = !visibleIdsRef.current.has(sessionId);
@@ -801,11 +810,15 @@ export default function App() {
         const title =
           update.status === "blocked"
             ? tr(langRef.current, `${target.name ?? target.title} 확인 필요 (${projName})`, `${target.name ?? target.title} needs attention (${projName})`)
+            : update.status === "failed"
+            ? tr(langRef.current, `${target.name ?? target.title} 오류로 멈춤 (${projName})`, `${target.name ?? target.title} stopped by an error (${projName})`)
             : tr(langRef.current, `${target.name ?? target.title} 작업 완료 (${projName})`, `${target.name ?? target.title} finished (${projName})`);
         const body =
           update.message ??
           (update.status === "blocked"
             ? tr(langRef.current, "승인 또는 입력을 기다리고 있습니다.", "Waiting for your approval or input.")
+            : update.status === "failed"
+            ? tr(langRef.current, "채팅에서 이유를 볼 수 있습니다.", "The chat says why.")
             : tr(langRef.current, "작업이 마무리되었습니다.", "The task is done."));
 
         if (isWindowUnfocused || isBackgroundSession) {
@@ -813,7 +826,7 @@ export default function App() {
         }
 
         if (!isWindowUnfocused && isBackgroundSession) {
-          const notifyKind: "blocked" | "done" = update.status;
+          const notifyKind = update.status === "failed" ? "error" : update.status;
           addToast({ projectId: target.projectId, sessionId: target.id, title, body, kind: notifyKind });
         }
       }
@@ -833,6 +846,23 @@ export default function App() {
       );
     });
   }, []);
+
+  // Tasks without a project are told apart by their folder, in a shell also after `cd`.
+  const hasQuickTask = sessions.some((s) => folderLabel(settings.language, s) !== null);
+  useEffect(() => {
+    if (!hasQuickTask) return;
+    const look = async () => {
+      if (document.hidden) return;
+      const folders = new Map((await listSessions().catch(() => [])).map((m) => [m.session_id, m.folder]));
+      setSessions((prev) =>
+        prev.some((s) => folders.get(s.id) && folders.get(s.id) !== (s.folder ?? s.cwd))
+          ? prev.map((s) => (folders.get(s.id) ? { ...s, folder: folders.get(s.id) } : s))
+          : prev
+      );
+    };
+    const timer = setInterval(() => void look(), 2000);
+    return () => clearInterval(timer);
+  }, [hasQuickTask]);
 
   const [quickFolder, setQuickFolder] = useState<string | null>(loadQuickFolder);
   useEffect(() => saveQuickFolder(quickFolder), [quickFolder]);
@@ -924,13 +954,15 @@ export default function App() {
   secondPaneRef.current = effectiveSecondaryId;
 
   // Bringing the task of the second pane to the front swaps the two, so that both stay on screen.
-  const lastActiveRef = useRef<{ workspace: string | null; id: string | null }>({ workspace: null, id: null });
+  // Remembered for each project, for the other task can also be picked from outside of it.
+  const lastActiveRef = useRef(new Map<string, string | null>());
   useLayoutEffect(() => {
-    const last = lastActiveRef.current;
-    lastActiveRef.current = { workspace: activeWorkspaceId, id: activeSessionId };
-    if (!split || !activeWorkspaceId || last.workspace !== activeWorkspaceId || last.id === activeSessionId) return;
-    if (savedSecondary !== activeSessionId || !activeProjectSessions.some((s) => s.id === last.id)) return;
-    setSecondarySessionByProject((prev) => ({ ...prev, [activeWorkspaceId]: last.id }));
+    if (!activeWorkspaceId) return;
+    const last = lastActiveRef.current.get(activeWorkspaceId) ?? null;
+    lastActiveRef.current.set(activeWorkspaceId, activeSessionId);
+    if (!split || !last || last === activeSessionId) return;
+    if (savedSecondary !== activeSessionId || !activeProjectSessions.some((s) => s.id === last)) return;
+    setSecondarySessionByProject((prev) => ({ ...prev, [activeWorkspaceId]: last }));
   });
 
   const nextVisible = new Set<string>();
@@ -1005,7 +1037,16 @@ export default function App() {
       return next;
     });
   }, []);
-  const showAnswers = useCallback((sessionId: string, on: boolean) => {
+  /** Tasks whose terminal was opened from their chat, to answer or choose something there. */
+  const [fromChat, setFromChat] = useState<ReadonlySet<string>>(new Set());
+  const showAnswers = useCallback((sessionId: string, on: boolean, returns = false) => {
+    setFromChat((prev) => {
+      if (prev.has(sessionId) === returns) return prev;
+      const next = new Set(prev);
+      if (returns) next.add(sessionId);
+      else next.delete(sessionId);
+      return next;
+    });
     setStart(sessionId, null);
     setAnswerViews((prev) => {
       const next = new Set(prev);
@@ -1257,14 +1298,23 @@ export default function App() {
     setRightTab(tab);
     setRightOpen(!(rightOpen && rightTab === tab));
   };
+  const splitAreaRef = useRef<HTMLElement | null>(null);
+  const newSplit = useStackedSplit(splitAreaRef, split === "right" ? activeWorkspaceId : null, () =>
+    showNotice(
+      tr(settings.language, "너비가 좁아 아래에 나눴습니다", "Split below, as there is little room"),
+      tr(settings.language, "넓히면 오른쪽으로 옮겨집니다", "It moves to the right when there is more")
+    )
+  );
   const setSplit = (side: SplitSide | null) => {
     if (!activeWorkspaceId || !activeSessionId) return;
+    newSplit(activeWorkspaceId);
     setSplitByProject((prev) => ({ ...prev, [activeWorkspaceId]: side }));
     showTerminal();
   };
   const toggleSplit = (side: SplitSide) => setSplit(split === side ? null : side);
   /** Show a task next to the one in front of its project. */
   const openBeside = (s: TerminalSession, side: SplitSide) => {
+    if (splitByProject[s.projectId] !== side) newSplit(s.projectId);
     setActiveProjectId(s.projectId);
     setSecondarySessionByProject((prev) => ({ ...prev, [s.projectId]: s.id }));
     setSplitByProject((prev) => ({ ...prev, [s.projectId]: side }));
@@ -1651,7 +1701,7 @@ export default function App() {
               onClose={fileTabs.close}
             />
           )}
-          <main className={`flex-1 flex min-w-0 min-h-0 relative ${split === "down" ? "flex-col" : split ? "@max-[560px]:flex-col" : ""}`}>
+          <main ref={splitAreaRef} className={`flex-1 flex min-w-0 min-h-0 relative ${split === "down" ? "flex-col" : split ? "@max-[560px]:flex-col" : ""}`}>
           {!activeWorkspaceId ? (
             <div className="reynr-glow flex-1 flex items-center justify-center p-6 text-zinc-100">
               <div className="max-w-md w-full space-y-5">
@@ -1831,7 +1881,7 @@ export default function App() {
                           openMenuBelow(
                             e.currentTarget,
                             otherSessions.map((opt) => ({
-                              label: taskName(settings.language, opt),
+                              label: taskLabel(settings.language, opt),
                               disabled: opt.id === s.id,
                               onSelect: () => setSecondarySessionByProject((prev) => ({ ...prev, [activeWorkspaceId]: opt.id })),
                             }))
@@ -1839,12 +1889,17 @@ export default function App() {
                         }
                         className="min-w-0 -mx-1 px-1 h-6 rounded-md flex items-center gap-1 font-medium hover:bg-zinc-800 transition"
                       >
-                        <span className="truncate">{taskName(settings.language, s)}</span>
+                        <span className="truncate">{taskLabel(settings.language, s)}</span>
                         <ChevronIcon open />
                       </button>
                     ) : (
                       <span className="font-medium truncate">
-                        {taskName(settings.language, s)}
+                        {folderLabel(settings.language, s) ?? taskName(settings.language, s)}
+                        {folderLabel(settings.language, s) && (
+                          <span className="ml-2 font-normal text-zinc-500">
+                            {taskName(settings.language, s)} · {shortPath(s.folder ?? s.cwd)}
+                          </span>
+                        )}
                       </span>
                     )}
                     <StatusMark status={s.status} lang={settings.language} unknown={isStatusUnknown(s)} />
@@ -2037,6 +2092,11 @@ export default function App() {
                   onStatusChange={(u) => handleStatusChange(s.id, u)}
                   onUrlDetected={(url) => handleUrlDetected(s.id, url)}
                   menu={() => paneMenu(s)}
+                  behindChat={answers}
+                  onExit={(early) => {
+                    // A shell that was left can't be used again. One that failed to start says why.
+                    if (!s.command && !early) closeSession(s.id);
+                  }}
                 />
                 {cli && starting.has(s.id) && (
                   <StartWatch
@@ -2050,6 +2110,9 @@ export default function App() {
                     }}
                     onDone={() => setStart(s.id, null)}
                   />
+                )}
+                {cli && !answers && isVisible && !starting.has(s.id) && (
+                  <BackToChat sessionId={s.id} cli={cli} status={s.status} fromChat={fromChat.has(s.id)} onBack={() => showAnswers(s.id, true)} />
                 )}
                 {/* Covers the terminal, which keeps running at the same size underneath. */}
                 {answers && isVisible && (
@@ -2068,7 +2131,7 @@ export default function App() {
                       scale={fontSize / DEFAULT_SETTINGS.fontSize}
                       fresh={untouched.current.has(s.id)}
                       onTaken={() => setStart(s.id, null)}
-                      onShowTerminal={() => showAnswers(s.id, false)}
+                      onShowTerminal={() => showAnswers(s.id, false, true)}
                       onRenew={() => setRenewing(true)}
                       onOpenChange={(path, checkpoint) => fileTabs.open(path, "diff", undefined, checkpoint)}
                       onOpenFile={openNamed}
@@ -2132,7 +2195,7 @@ export default function App() {
                         className="w-full h-8 px-2.5 rounded-lg flex items-center gap-2 text-left text-[13px] text-zinc-200 hover:bg-zinc-800 transition"
                       >
                         <SessionKindIcon command={s.command} title={s.title} hasWorktree={Boolean(s.worktreePath)} />
-                        <span className="flex-1 truncate">{taskName(settings.language, s)}</span>
+                        <span className="flex-1 truncate">{taskLabel(settings.language, s)}</span>
                         <StatusMark status={s.status} lang={settings.language} unknown={isStatusUnknown(s)} />
                       </button>
                     ))}
@@ -2400,6 +2463,7 @@ export default function App() {
                     hideFiles();
                     insertPath(activeSessionId, path);
                   }}
+                  refreshTrigger={gitRefreshTick}
                   findFile={findFile}
                   onFindFile={() => setFindFile(false)}
                   foundName={foundName}

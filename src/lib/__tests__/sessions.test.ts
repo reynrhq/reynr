@@ -3,8 +3,7 @@ import {
   QUICK_CHAT_PROJECT_ID,
   sessionsFromMetas,
   withResumeArgs,
-  type TerminalSession,
-} from "../sessions";
+  type TerminalSession, waitsFor } from "../sessions";
 import type { SessionMeta } from "../tauri";
 
 const session = (id: string, extra: Partial<TerminalSession> = {}): TerminalSession => ({
@@ -67,4 +66,11 @@ describe("sessionsFromMetas", () => {
     expect(sessions.map((s) => s.projectId)).toEqual(["p", "x", "x", QUICK_CHAT_PROJECT_ID]);
     expect(newProjects.map((p) => p.name)).toEqual(["new"]);
   });
+});
+
+it("leaves out the words of a CLI that say no more than the status", () => {
+  expect(waitsFor("dialog open")).toBeNull();
+  expect(waitsFor("approve Bash: npm test")).toBe("Bash: npm test");
+  expect(waitsFor("feature/approve")).toBe("feature/approve");
+  expect(waitsFor(null)).toBeNull();
 });

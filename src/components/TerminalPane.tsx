@@ -1,3 +1,5 @@
+import { useNeedsHeight, useNeedsRoom } from "../lib/commandNotes";
+import { enterPressed } from "../lib/backToChat";
 import { useEffect, useRef, useState } from "react";
 import { LineIcon } from "./Icons";
 import { Terminal } from "@xterm/xterm";
@@ -59,7 +61,10 @@ export interface TerminalPaneProps {
   focusRequest?: number | null;
   onStatusChange?: (update: StatusUpdate) => void;
   onUrlDetected?: (url: string) => void;
-  onExit?: (code: number | null) => void;
+  /** The chat covers it. */
+  behindChat?: boolean;
+  /** `early`: it ended right after its start, so what it says matters. */
+  onExit?: (early: boolean) => void;
   /** Opens a file of the project that was pressed in the terminal. */
   onOpenFile?: OpenFile;
   /** Rows of the right-click menu below those of the terminal itself. */
@@ -67,7 +72,21 @@ export interface TerminalPaneProps {
 }
 
 // 밝은 테마에서는 배경 대비가 낮아 잘 안 보이므로 xterm 이 글자색을 대비 4.5:1 이상으로 보정한다.
+/** A program that ends sooner than this did not start properly. */
+const EARLY_MS = 2000;
 const MIN_CONTRAST = { dark: 3, light: 4.5 } as const;
+
+/** The size for 80 letters and 30 lines. What a letter takes is rounded to pixels, so it is read from the page. */
+function roomFor(term: Terminal | null, fontSize: number, tall: boolean): { minWidth: number; minHeight: number } {
+  const drawn = term?.element?.querySelector<HTMLElement>(".xterm-screen")?.style;
+  const width = (parseFloat(drawn?.width ?? "") || 0) / (term?.cols || 80);
+  const height = (parseFloat(drawn?.height ?? "") || 0) / (term?.rows || 24);
+  // The scroll bar takes up to 15 px.
+  return {
+    minWidth: Math.max(fontSize * 47, Math.ceil(82 * width) + 15),
+    minHeight: Math.max(fontSize * (tall ? 100 : 37), Math.ceil(30 * height)),
+  };
+}
 
 const DEFAULT_FONT_FAMILY =
   'Menlo, "SFMono-Regular", ui-monospace, "JetBrains Mono", "Cascadia Code", "D2Coding", Consolas, monospace';
@@ -103,9 +122,12 @@ export function TerminalPane({
   onStatusChange,
   onUrlDetected,
   onExit,
+  behindChat = false,
   onOpenFile,
   menu,
 }: TerminalPaneProps) {
+  const tall = useNeedsHeight(sessionId) && behindChat;
+  const roomy = (useNeedsRoom(sessionId) || tall) && behindChat;
   // Only what it is started with matters here. What runs later must not start it again.
   const command = useRef(runsNow).current;
   const colorNoticeRef = useRef<ReturnType<typeof attachColorNotice> | null>(null);
@@ -212,11 +234,11 @@ export function TerminalPane({
     const windows = isWindows();
     const hangul = attachHangulInput(term, container);
     const passwordHint = attachPasswordHint(term, setKoreanAt);
-    const isClaude = () => replyCli(runsNowRef.current) === "claude";
+    const runsAgent = () => replyCli(runsNowRef.current) !== null;
     // What it asked the terminal when it started may be too far back to be read again.
-    const askedBefore = () => reattached && isClaude();
-    const colorNotice = attachColorNotice(term, askedBefore);
-    const enterKeys = attachEnterKeys(term, isClaude, askedBefore);
+    const askedBefore = () => reattached && runsAgent();
+    const colorNotice = attachColorNotice(term, () => reattached && ["claude", "omp"].includes(replyCli(runsNowRef.current) ?? ""));
+    const enterKeys = attachEnterKeys(term, runsAgent, askedBefore);
 
     // Keyboard shortcuts & Korean IME composition safety (WebKit + WebView2)
     term.attachCustomKeyEventHandler((ev) => {
@@ -293,6 +315,7 @@ export function TerminalPane({
     });
 
     let disposed = false;
+    const openedAt = Date.now();
     let oscSupported = false;
     let heuristicState: "idle" | "working" | "blocked" = "idle";
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -326,7 +349,10 @@ export function TerminalPane({
     let replaying = false;
     const dataDisposable = term.onData((data) => {
       if (replaying) return;
-      if (data === "\r") markEntered(sessionId);
+      if (data === "\r") {
+        markEntered(sessionId);
+        enterPressed(sessionId);
+      }
       // When user answers a heuristic blocked prompt, clear blocked state back to working.
       if (!oscSupported && heuristicState === "blocked" && (data.includes("\r") || data.length > 0)) {
         heuristicState = "working";
@@ -444,7 +470,7 @@ export function TerminalPane({
           term.writeln(
             `\r\n\x1b[90m[${tr(langRef.current, "프로세스가 종료되었습니다", "Process exited")}${payload.code !== null ? ` (exit ${payload.code})` : ""}]\x1b[0m`
           );
-          onExitRef.current?.(payload.code);
+          onExitRef.current?.(!reattached && Date.now() - openedAt < EARLY_MS);
         }
       });
 
@@ -714,13 +740,18 @@ export function TerminalPane({
 
       {/* Keep padding on outer wrapper so FitAddon measures containerRef's exact inner height without clipping the bottom row */}
       <div
-        className="flex-1 min-h-0 min-w-0 pl-5 pr-3 pt-4 pb-2 flex flex-col"
+        className={`flex-1 min-h-0 min-w-0 pl-5 pr-3 pt-4 pb-2 flex flex-col ${roomy ? "overflow-hidden" : ""}`}
         onClick={() => termRef.current?.focus()}
         onMouseDownCapture={(e) => isMenuClick(e) && e.stopPropagation()}
         onContextMenuCapture={openTerminalMenu}
       >
         <div className="relative flex-1 min-h-0 min-w-0 flex flex-col">
-          <div ref={containerRef} className="flex-1 min-h-0 min-w-0 overflow-hidden" />
+          <div
+            ref={containerRef}
+            className="flex-1 min-h-0 min-w-0 overflow-hidden"
+            // At least about 80 letters and 30 lines, whatever the pane has. The chat covers it.
+            style={roomy ? roomFor(termRef.current, fontSize, tall) : undefined}
+          />
           {koreanAt && (
             <p
               role="status"

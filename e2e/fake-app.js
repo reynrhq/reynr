@@ -70,7 +70,7 @@ const H={
  prompt_session:()=>null,can_update:()=>D.canUpdate??false,
  install_update:async a=>{const send=(m,i)=>cbs.get(a.onProgress.id)({index:i,message:m});send({received:50,total:100},0);await new Promise(r=>D.failUpdate=r);throw 'reynr:update-failed: bad signature'},
  git_ignore_file:a=>{D.large=D.large.filter(f=>f.path!==a.filePath);return null},
- report_info:()=>({os:'macOS 27.2 (aarch64)',git:'git version 2.50.1',clis:[['claude','2.1.355 (Claude Code)']]}),read_usage:()=>[],
+ report_info:()=>({os:'macOS 27.2 (aarch64)',git:'git version 2.50.1',clis:[['claude','2.1.355 (Claude Code)']]}),read_usage:()=>window.__demo.usage??[],show_copilot_usage:()=>null,
  gh_pr_status:()=>({installed:false,authenticated:false,pr:null}),
  team_board:()=>({requests:[],notes:[],guided:[]}),
 };

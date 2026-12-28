@@ -9,7 +9,7 @@ import type { UiLanguage } from "../lib/settings";
 import { undoGitTurn, type ReplyTurn } from "../lib/tauri";
 import type { ReplyCli } from "../lib/terminalText";
 import { broughtBackBy, noteBroughtBack, noteUndone, useUndone } from "../lib/undone";
-import { useTurnDiff } from "../lib/useTurnDiff";
+import { useTurnDiff, type NearTurn } from "../lib/useTurnDiff";
 
 const InlineDiff = lazy(() => import("./InlineDiff"));
 
@@ -25,7 +25,7 @@ export function TurnChanges({
   cli,
   cwd,
   turn,
-  nextAt,
+  near,
   finished,
   agentBusy,
   onOpen,
@@ -36,15 +36,15 @@ export function TurnChanges({
   cli: ReplyCli;
   cwd: string;
   turn: ReplyTurn;
-  /** When the instruction after this one was given. */
-  nextAt: string | null;
+  /** The messages around this one: some work goes on from one to the next. */
+  near: NearTurn[];
   finished: boolean;
   /** An agent is changing this folder, so nothing is put back under it. */
   agentBusy: boolean;
   onOpen: (path: string, checkpoint: CheckpointCompare) => void;
   onChanged: () => void;
 }) {
-  const diff = useTurnDiff(cwd, cli, turn, finished, sessionId, nextAt);
+  const diff = useTurnDiff(cwd, cli, turn, finished, sessionId, near);
   const [open, setOpen] = useState<string | null>(null);
   const [all, setAll] = useState(false);
   const [busy, setBusy] = useState(false);

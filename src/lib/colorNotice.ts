@@ -12,7 +12,13 @@ export function attachColorNotice(term: Terminal, asked: () => boolean) {
       // xterm.js still handles the other modes.
       return false;
     });
-  const handlers = [listen("h"), listen("l")];
+  // omp asks first whether the terminal can do it: 1 on, 2 off.
+  const known = term.parser.registerCsiHandler({ prefix: "?", intermediates: "$", final: "p" }, (params) => {
+    if (params[0] !== 2031) return false;
+    term.input(`\x1b[?2031;${wanted ? 1 : 2}$y`, false);
+    return true;
+  });
+  const handlers = [listen("h"), listen("l"), known];
   return {
     changed: (dark: boolean) => {
       if (wanted ?? asked()) term.input(`\x1b[?997;${dark ? 1 : 2}n`, false);

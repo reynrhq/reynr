@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { pathInMessage, quotePath } from "../drop";
 import { formatPicks, linkedPath, readPicked } from "../preview";
-import { currentUsage, untilReset, windowName } from "../usage";
+import { copilotPlan, currentUsage, untilReset, windowName } from "../usage";
 
 describe("dropped paths", () => {
   it("stay one word in the shells of each system", () => {
@@ -57,8 +57,17 @@ describe("usage", () => {
     const now = currentUsage(list, 3000);
     expect(now.map((u) => [u.cli, u.limits.map((l) => l.minutes)])).toEqual([["claude", [10080]]]);
   });
+  it("reads what Copilot writes below its box", () => {
+    const screen = (last: string) => ["  ❯ hello", " ANSWER", " ~/work [⎇ main]", "┃", ` ${last}`, ""];
+    expect(copilotPlan(screen("Plan: 25% used                                claude-sonnet-4.5"))).toBe(25);
+    expect(copilotPlan(screen("← open sidebar · Plan: 228/300 (76% used) · x"))).toBe(76);
+    expect(copilotPlan(screen("Plan: 100% used, resets on Jan 6 at 12 AM"))).toBe(100);
+    expect(copilotPlan(screen("Plan: no limit"))).toBeNull();
+    // Said further up by the agent.
+    expect(copilotPlan([" Plan: 10% used", "a", "b", "c", "d"])).toBeNull();
+  });
   it("names times", () => {
-    expect([300, 10080, 1440, 90].map((m) => windowName("ko", m))).toEqual(["5시간", "1주", "1일", "90분"]);
+    expect([300, 10080, 1440, 90, 43200].map((m) => windowName("ko", m))).toEqual(["5시간", "1주", "1일", "90분", "월"]);
     expect(untilReset("ko", 3 * 3600 + 120)).toBe("3시간 2분 뒤 초기화");
   });
 });

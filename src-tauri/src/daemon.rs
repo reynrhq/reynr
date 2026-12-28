@@ -48,6 +48,9 @@ pub struct SessionMeta {
     /// Options that chose its model, used again when the session is resumed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_args: Vec<String>,
+    /// Where its first program is now: a shell goes elsewhere with `cd`. Only in the list of sessions, and only on macOS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,6 +206,27 @@ pub enum DaemonResponse {
     BoardChanged {
         project_id: String,
     },
+}
+
+/// The folder a process is in.
+#[cfg(target_os = "macos")]
+fn folder_of(pid: u32) -> Option<String> {
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+    let read = unsafe {
+        libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDVNODEPATHINFO, 0, (&raw mut info).cast(), size)
+    };
+    if read != size {
+        return None;
+    }
+    let bytes: Vec<u8> = info.pvi_cdir.vip_path.iter().flatten().map(|c| *c as u8).take_while(|c| *c != 0).collect();
+    String::from_utf8(bytes).ok().filter(|p| !p.is_empty())
+}
+
+/// Windows has no call for this that is meant for other programs.
+#[cfg(not(target_os = "macos"))]
+fn folder_of(_pid: u32) -> Option<String> {
+    None
 }
 
 pub(crate) struct ReplayBuffer {
@@ -1006,15 +1030,10 @@ pub(crate) fn spawn_in_daemon(
                                                 turn_began(&mut guard, &session_id)
                                             }
                                             AgentStatus::Blocked => {}
-                                            AgentStatus::Done | AgentStatus::Idle => {
+                                            AgentStatus::Done | AgentStatus::Failed | AgentStatus::Idle => {
                                                 turn_ended(&mut guard, &state_ref, &session_id)
                                             }
                                         }
-                                        update
-                                    }
-                                    OscEvent::Failed(update) => {
-                                        saw_osc = true;
-                                        turn_ended(&mut guard, &state_ref, &session_id);
                                         update
                                     }
                                     // Back to guessing for whatever runs next in this terminal.
@@ -1301,7 +1320,15 @@ fn handle_client(
                     DaemonRequest::ListSessions => {
                         let sessions = state
                             .lock()
-                            .map(|g| g.sessions.values().map(|s| s.meta.clone()).collect())
+                            .map(|g| {
+                                g.sessions
+                                    .values()
+                                    .map(|s| SessionMeta {
+                                        folder: s.first_pid.and_then(folder_of),
+                                        ..s.meta.clone()
+                                    })
+                                    .collect()
+                            })
                             .unwrap_or_default();
                         let _ = sub_tx.send(DaemonResponse::Sessions { sessions });
                     }
@@ -1351,6 +1378,7 @@ fn handle_client(
                             detected_url: None,
                             status: None,
                             model_args,
+                            folder: None,
                         };
                         match spawn_in_daemon(Arc::clone(&state), meta, &args, None, cols, rows) {
                             Ok(()) => {
@@ -1650,6 +1678,7 @@ mod tests {
             detected_url: None,
             status: None,
             model_args: Vec::new(),
+            folder: None,
         };
         spawn_in_daemon(Arc::clone(&state), meta, &[], None, 80, 24).unwrap();
         let type_in = |text: &str| state.lock().unwrap().sessions.get_mut("s").unwrap().type_in(text).unwrap();
@@ -1804,6 +1833,7 @@ mod tests {
             worktree_branch: None,
             detected_url: None,
             status: None,
+            folder: None,
         };
         spawn_in_daemon(Arc::clone(&state), meta, &[], None, 80, 24).unwrap();
         let wait_for = |what: &str, ok: &dyn Fn(&mut LiveSession) -> bool| {
@@ -1904,6 +1934,7 @@ process.stdout.write('\x1b]7501;?\x1b\\HELLO \ud55c\uae00\x1b]7501;state=idle:ap
                 detected_url: None,
                 status: None,
             model_args: Vec::new(),
+            folder: None,
             };
             let args: Vec<String> = if stay { vec!["stay".into()] } else { Vec::new() };
             spawn_in_daemon(Arc::clone(&state), meta, &args, Some((request.into(), Ask { reply_to: "x".into(), request: 1 })), 100, 30).unwrap();
@@ -1964,6 +1995,7 @@ process.stdout.write('\x1b]7501;?\x1b\\HELLO \ud55c\uae00\x1b]7501;state=idle:ap
             detected_url: None,
             status: None,
             model_args: Vec::new(),
+            folder: None,
         };
         let before = DaemonState {
             interrupted: vec![meta("a", &dir), meta("b", &dir), meta("gone", &dir.join("x"))],
@@ -2016,5 +2048,16 @@ process.stdout.write('\x1b]7501;?\x1b\\HELLO \ud55c\uae00\x1b]7501;state=idle:ap
 
         let (_shell_cmd, no_boot) = build_session_command(None, &[]);
         assert!(no_boot.is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn knows_where_a_shell_went() {
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let mut child = std::process::Command::new("sleep").arg("5").current_dir(&dir).spawn().unwrap();
+        assert_eq!(folder_of(child.id()).as_deref(), dir.to_str());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(folder_of(child.id()), None);
     }
 }

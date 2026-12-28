@@ -1,4 +1,5 @@
 import { UsageMeter } from "./UsageMeter";
+import { replyCli } from "../lib/terminalText";
 import { AGENT_CLIS, type CliId } from "../lib/clis";
 import { isStatusUnknown } from "../lib/customClis";
 import { useEffect, useState } from "react";
@@ -8,10 +9,11 @@ import { placeEntries, startOrderDrag } from "../lib/order";
 import { openMenu, type MenuEntry } from "../lib/contextMenu";
 import { displaySessionTitle, t } from "../lib/i18n";
 import type { SplitSide } from "../lib/split";
-import { taskName } from "../lib/taskNames";
+import { taskName, taskLabel, folderLabel } from "../lib/taskNames";
 import { folderNameFromPath, type Project } from "../lib/projects";
 import {
   canMove, QUICK_CHAT_PROJECT_ID,
+  waitsFor,
   type TerminalSession,
 } from "../lib/sessions";
 import type { UiLanguage } from "../lib/settings";
@@ -241,19 +243,22 @@ export function ProjectSidebar({
           onClick={() => onSelectSession(projectId, s.id)}
           aria-current={s.id === activeSessionId || undefined}
           title={
-            projectId === QUICK_CHAT_PROJECT_ID ? `${name}\n${s.cwd}` : s.worktreeBranch ? `${name} (${s.worktreeBranch})` : name
+            projectId === QUICK_CHAT_PROJECT_ID ? `${name}\n${s.folder ?? s.cwd}` : s.worktreeBranch ? `${name} (${s.worktreeBranch})` : name
           }
           className="w-full px-2.5 py-1.5 text-left"
         >
           <span className="flex items-center gap-2 min-w-0">
             <SessionKindIcon command={s.command} title={s.title} hasWorktree={Boolean(s.worktreePath)} />
-            <span className="flex-1 text-[13px] truncate">{name}</span>
+            <span className="flex-1 text-[13px] truncate">
+              {folderLabel(lang, s) ?? name}
+              {folderLabel(lang, s) && <span className="ml-1.5 text-xs text-zinc-500">{name}</span>}
+            </span>
             <span className="flex items-center gap-1.5 transition group-hover:opacity-0">
               <StatusMark status={s.status} lang={lang} unknown={isStatusUnknown(s)} />
             </span>
           </span>
-          {s.statusMessage && (
-            <span className="block mt-0.5 pl-[22px] text-xs text-zinc-500 truncate">{s.statusMessage}</span>
+          {waitsFor(s.statusMessage) && (
+            <span className="block mt-0.5 pl-[22px] text-xs text-zinc-500 truncate">{waitsFor(s.statusMessage)}</span>
           )}
         </button>
         <button
@@ -294,13 +299,13 @@ export function ProjectSidebar({
                   <button
                     type="button"
                     onClick={() => onOpenQueued(s)}
-                    title={s.statusMessage ?? undefined}
+                    title={waitsFor(s.statusMessage) ?? undefined}
                     className="w-full h-7 px-2.5 rounded-lg flex items-center gap-2 text-left text-xs hover:bg-raised/50 transition"
                   >
                     <SessionKindIcon command={s.command} title={s.title} />
                     <span className="flex-1 min-w-0 truncate text-zinc-200">
                       {projects.find((p) => p.id === s.projectId)?.name ?? t(lang, "quickChat")}
-                      <span className="text-zinc-400"> · {taskName(lang, s)}</span>
+                      <span className="text-zinc-400"> · {taskLabel(lang, s)}</span>
                     </span>
                     {s.status === "blocked" ? (
                       <span className="shrink-0 text-amber-300">{t(lang, "statusBlocked")}</span>
@@ -600,7 +605,7 @@ export function ProjectSidebar({
       </div>
 
       {outdated && !later && <FinishUpdate lang={lang} onRenew={onRenew} onLater={() => setLater(true)} />}
-      {showUsage && <UsageMeter lang={lang} refresh={usageRefresh} />}
+      {showUsage && <UsageMeter lang={lang} refresh={usageRefresh} copilots={sessions.filter((s) => replyCli(s.command) === "copilot").map((s) => s.id)} />}
       <div className="px-1.5 py-1 flex items-center gap-0.5 shrink-0">
         <button type="button" onClick={onOpenSettings} className="reynr-icon-btn flex-1 !justify-start">
           <LineIcon name="sliders" />

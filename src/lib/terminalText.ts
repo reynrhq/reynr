@@ -52,6 +52,56 @@ function isFaint(cell: IBufferCell): boolean {
   return Math.max(...parts) - Math.min(...parts) <= 8 && parts[0] >= 0x40 && parts[0] <= 0xc0;
 }
 
+export interface StyledPart {
+  text: string;
+  look: "marked" | "faint" | "strong" | "color" | null;
+}
+
+/** Whether a letter has a colour of its own, not only a grey or a white. */
+function isColored(cell: IBufferCell): boolean {
+  const color = cell.getFgColor();
+  if (cell.isFgPalette()) return color < 16 ? color % 8 !== 0 && color % 8 !== 7 : color >= 16 && color < 232;
+  if (!cell.isFgRGB()) return false;
+  const parts = [color >> 16, (color >> 8) & 255, color & 255];
+  return Math.max(...parts) - Math.min(...parts) > 48;
+}
+
+/**
+ * The screen from this line on as it is drawn, with what its colours say: a page can show only by them
+ * what is chosen.
+ */
+export function styledLines(sessionId: string, from = 0): StyledPart[][] {
+  const term = terminals.get(sessionId);
+  const buffer = term?.buffer.active;
+  if (!term || !buffer) return [];
+  const ground = (cell: IBufferCell) => (cell.isBgDefault() ? "" : `${cell.getBgColorMode()}:${cell.getBgColor()}`);
+  // Codex gives the whole page a colour. The one behind most of it says nothing.
+  const count = new Map<string, number>();
+  const shown = Array.from({ length: Math.max(0, term.rows - from) }, (_, y) => buffer.getLine(buffer.baseY + from + y));
+  for (const line of shown) {
+    for (let x = 0; line && x < line.length; x++) {
+      const cell = line.getCell(x);
+      if (cell) count.set(ground(cell), (count.get(ground(cell)) ?? 0) + 1);
+    }
+  }
+  const usual = [...count].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+  const rows = shown.map((line) => {
+    const parts: StyledPart[] = [];
+    for (let x = 0; line && x < line.length; x++) {
+      const cell = line.getCell(x);
+      if (!cell || cell.getWidth() === 0) continue;
+      const look = cell.isInverse() || (ground(cell) !== usual && ground(cell) !== "") ? "marked" : isFaint(cell) ? "faint" : cell.isBold() ? "strong" : isColored(cell) ? "color" : null;
+      const last = parts[parts.length - 1];
+      if (last?.look === look) last.text += cell.getChars() || " ";
+      else parts.push({ text: cell.getChars() || " ", look });
+    }
+    while (parts.length && parts[parts.length - 1].look !== "marked" && !parts[parts.length - 1].text.trim()) parts.pop();
+    return parts;
+  });
+  while (rows.length && !rows[rows.length - 1].length) rows.pop();
+  return rows;
+}
+
 /**
  * What omp predicts as the next message, or null. It stands in the empty box in a grey of its own with
  * the cursor before it; text of the user is black or white. The colour of the frame says nothing, it
@@ -114,7 +164,7 @@ export function suggestedMessage(sessionId: string): string | null {
 }
 
 /** The start of the line to write in. */
-const PROMPT: Record<CliId, RegExp> = { claude: /^❯(?=\s|$)/, codex: /^›(?=\s|$)/, copilot: /^┃(?=\s|$)/, omp: /^╰─(?=\s|$)/ };
+const PROMPT: Record<CliId, RegExp> = { claude: /^❯(?=\s|$)/, codex: /^›(?=\s|$)/, copilot: /^[┃❯](?=\s|$)/, omp: /^╰─(?=\s|$)/ };
 
 /** Lines on the screen of the terminal, not those scrolled away. */
 export function screenLines(sessionId: string): string[] {
@@ -130,7 +180,8 @@ export function boxText(lines: string[], cli: CliId): { row: number; text: strin
     if (!PROMPT[cli].test(lines[row])) continue;
     // The conversation has lines that start like this too.
     if (cli === "claude" && !/^\s*(?:[─╌]{3}|[─╌]+$)/.test(lines[row - 1] ?? "")) continue;
-    if (cli === "copilot" && !/^\s*╻/.test(lines[row - 1] ?? "")) continue;
+    // On Windows it draws lines above and below instead of a bar at the side.
+    if (cli === "copilot" && !(lines[row].startsWith("❯") ? /^─{10,}/ : /^\s*╻/).test(lines[row - 1] ?? "")) continue;
     return { row, text: lines[row].replace(PROMPT[cli], "").trim() };
   }
   return null;
@@ -171,21 +222,46 @@ export function boxIsEmpty(sessionId: string, cli: CliId): boolean {
 }
 
 const FRAME = /^[─╌━╭╮╰╯├┤│┃╹╻▄▀\s]*$/;
-const WAY_OUT = /(\besc|⎋)\s+(to\s+)?(close|cancel|back|go back|exit|deny)\b/i;
+/** Claude Code's note below its box that it goes on when the limit is over. Its Esc closes no list. */
+const GOES_ON_LATER = /^\s*Continuing automatically at .* esc to cancel\s*$/i;
+const WAY_OUT = /(\besc|⎋)\s+(to\s+)?(save & close|close|clear|cancel|back|go back|exit|deny|decline)\b/i;
+/** The pages of omp, whose keys are cut off before the one that closes them in a narrow terminal. */
+const CUT_OFF = /^│ (?:\[?(?:[⏎⌫⌦↑↓←→␣⇥⎋⌃⌥]|F\d|PgUp)\S* .*…|\S+ → .*\[ .+ \].*)\s*│$/;
+/** A page of Claude Code that is longer than the terminal has its keys further down. */
+const GOES_ON = /^\s*▔{20,}\s*$[^▔]*\s{3}↓\s*$/m;
+
+/** A page of Copilot that is taller than the terminal: its frame goes on to the last line, and its keys are out of view. */
+export function isCutOff(screen: string): boolean {
+  const last = screen.trimEnd().split("\n").slice(-8);
+  return last.length === 8 && last.every((l) => /^│ .{40,} │$/.test(l) && l.length === last[0].length);
+}
+
+/** A list Codex shows in the middle, above its box, which can still be seen: its lines, moved to the left. */
+export function popupText(screen: string): string | null {
+  const lines = screen.trimEnd().split("\n");
+  const end = lines.reduce((at, l, i) => (/^\s{4,}enter \w+ · esc \w+\s*$/.test(l) ? i : at), -1);
+  const box = lines.findIndex((l, i) => i > end && l.trim());
+  if (end < 0 || !/^›(?=\s|$)/.test(lines[box] ?? "")) return null;
+  let start = end;
+  while (start > 0 && /^(?:\s{4,}\S.*|\s*)$/.test(lines[start - 1])) start--;
+  const own = lines.slice(start, end + 1);
+  const indent = Math.min(...own.filter((l) => l.trim()).map((l) => l.search(/\S/)));
+  return own.map((l) => l.slice(indent)).join("\n");
+}
 
 /**
  * Whether the CLI shows a list or a settings page, such as after /model or /resume. It tells nobody,
  * but text and Enter would choose something there. All of them say at the very end how to leave.
  */
 export function listIsOpen(screen: string): boolean {
-  const last = screen.split("\n").filter((l) => !FRAME.test(l)).slice(-2);
-  return WAY_OUT.test(last.join(" "));
+  const last = screen.split("\n").filter((l) => !FRAME.test(l) && !GOES_ON_LATER.test(l)).slice(-2);
+  return popupText(screen) !== null || isCutOff(screen) || WAY_OUT.test(last.join(" ")) || GOES_ON.test(screen.trimEnd().split("\n").slice(-200).join("\n")) || CUT_OFF.test(last[last.length - 1]?.trim() ?? "");
 }
 
 /** What an arrow key sends in the mode the program chose. */
-export function arrowKey(sessionId: string, key: "up" | "down"): string {
+export function arrowKey(sessionId: string, key: "up" | "down" | "left" | "right"): string {
   const application = terminals.get(sessionId)?.modes.applicationCursorKeysMode;
-  return `\x1b${application ? "O" : "["}${key === "up" ? "A" : "B"}`;
+  return `\x1b${application ? "O" : "["}${{ up: "A", down: "B", right: "C", left: "D" }[key]}`;
 }
 
 /** Whether a program has the whole screen, so nothing it showed before can be scrolled back to. */

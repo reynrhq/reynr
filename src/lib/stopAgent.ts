@@ -1,4 +1,5 @@
 import { readQuestion } from "./cliQuestion";
+import { noteStoppedHelpers } from "./commandNotes";
 import { writeSession } from "./tauri";
 import { boxIsEmpty, terminalText, type ReplyCli } from "./terminalText";
 
@@ -59,12 +60,38 @@ export async function clearPutBack(sessionId: string, cli: ReplyCli, asked: stri
   return back;
 }
 
-/** Whether Claude Code has answered and only waits for its subagents, which its Esc does not stop. */
-export const waitsForHelpers = (screen: string): boolean =>
-  /^\s*\S\s+Waiting for \d+ background agents? to finish/m.test(screen.split("\n").slice(-30).join("\n"));
-/** Whether it has answered and only a command it started goes on, which neither its Esc nor those keys stop. */
-export function onlyCommandRuns(screen: string): boolean {
+const WAITS = /^\s*\S\s+Waiting for (\d+) background agents? to finish/;
+/** How many subagents Claude Code waits for after its answer. The line stays further up when that is over. */
+function awaited(screen: string): number {
   const lines = screen.split("\n");
+  const box = lines.flatMap((l, i) => (RULE.test(l) ? [i] : [])).at(-2);
+  // Below its last line there may be one more with a hint.
+  const [first, last] = lines.slice(0, box).filter((l) => l.trim()).slice(-2);
+  const line = [last, /^\s*(?:❯|\S\s+\S+… |\S\s+\S+ for )/.test(last ?? "") ? "" : first].find((l) => WAITS.test(l ?? ""));
+  return Number(WAITS.exec(line ?? "")?.[1] ?? 0);
+}
+/** Whether Claude Code has answered and only waits for its subagents, which its Esc does not stop. */
+export const waitsForHelpers = (screen: string): boolean => awaited(screen) > 0;
+/** How many subagents go on although the agent itself has answered. Null when the CLI names no number, 0 for none. */
+export function helpersLeft(screen: string, cli: ReplyCli): number | null {
+  if (cli === "omp") return ompHelpers(screen).length;
+  const lines = screen.split("\n");
+  if (cli === "copilot") return lines.filter((l) => l.trim()).slice(-2).some((l) => /^\s*\S Waiting for background agents\b/.test(l)) ? null : 0;
+  return cli === "claude" ? awaited(screen) : 0;
+}
+/** Says in the chat that they were stopped, once the terminal no longer shows them. */
+async function noteWhenGone(sessionId: string, cli: ReplyCli, helpers: number | null): Promise<void> {
+  if (helpers === 0) return;
+  for (let i = 0; i < 25; i++) {
+    if (helpersLeft(terminalText(sessionId), cli) === 0) return noteStoppedHelpers(sessionId, helpers);
+    await wait(200);
+  }
+}
+/** Whether it has answered and only a command it started goes on, which no key of the CLI stops. */
+export function onlyCommandRuns(screen: string, cli: ReplyCli): boolean {
+  const lines = screen.split("\n");
+  if (cli === "copilot") return lines.filter((l) => l.trim()).slice(-2).some((l) => /^\s*\S Waiting for background shells\b/.test(l));
+  if (cli !== "claude") return false;
   const box = lines.flatMap((l, i) => (RULE.test(l) ? [i] : [])).at(-2);
   // Below its last line there may be one more with a hint.
   const above = lines.slice(0, box).filter((l) => l.trim()).slice(-2);
@@ -88,6 +115,41 @@ async function stopHelpers(sessionId: string): Promise<void> {
   }
 }
 
+/** The subagents of omp that work, as listed above its box. */
+export function ompHelpers(screen: string): string[] {
+  const lines = screen.split("\n");
+  const from = lines.map((l) => /^\s*Subagents · \d+ running\b/.test(l)).lastIndexOf(true);
+  if (from < 0) return [];
+  const names: string[] = [];
+  for (const line of lines.slice(from + 1)) {
+    const name = /^\s*[├└]─ \S+ ([\w.-]+)(?:\s|$)/.exec(line)?.[1];
+    if (!name) break;
+    names.push(name);
+  }
+  return names;
+}
+
+/** Esc only makes omp stop waiting for its subagents. Its own command ends each of them. */
+async function stopOmpHelpers(sessionId: string): Promise<number> {
+  const asked = new Set<string>();
+  // The list follows a moment after Esc, and may not have room for all of them.
+  for (let quiet = 0; quiet < 6; ) {
+    await wait(200);
+    const screen = terminalText(sessionId);
+    const next = ompHelpers(screen).find((name) => !asked.has(name));
+    if (next === undefined || /^\s*⎋ /m.test(screen.split("\n").slice(-6).join("\n"))) {
+      quiet++;
+      continue;
+    }
+    // Text of the user would become part of the command.
+    if (readQuestion(screen, "omp") || !boxIsEmpty(sessionId, "omp")) return 0;
+    quiet = 0;
+    asked.add(next);
+    await writeSession(sessionId, `/jobs kill ${next}\r`);
+  }
+  return asked.size;
+}
+
 /**
  * Stops what the agent does, as its own key would. Returns the message Claude Code or omp puts back into
  * its box when it had not begun to answer: left there, the next message would be added to it.
@@ -98,6 +160,7 @@ export async function stopAgent(sessionId: string, cli: ReplyCli, asked: string[
   if (readQuestion(screen, cli)) return null;
   if (cli === "claude" && waitsForHelpers(screen)) {
     await stopHelpers(sessionId);
+    void noteWhenGone(sessionId, cli, helpersLeft(screen, cli));
     return null;
   }
   const empty = boxIsEmpty(sessionId, cli);
@@ -113,7 +176,9 @@ export async function stopAgent(sessionId: string, cli: ReplyCli, asked: string[
     await writeSession(sessionId, "\x03");
     return back;
   }
-  // Esc stops only Claude Code itself: subagents it has just started would go on.
+  // Esc stops only the agent itself: subagents it has just started would go on. Copilot stops them too.
   if (cli === "claude") await stopHelpers(sessionId);
+  if (cli === "omp") void noteWhenGone(sessionId, cli, await stopOmpHelpers(sessionId));
+  if (cli === "copilot") void noteWhenGone(sessionId, cli, helpersLeft(screen, cli));
   return null;
 }

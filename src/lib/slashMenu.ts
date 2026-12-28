@@ -46,6 +46,30 @@ export function readSlashMenu(lines: string[], cli: ReplyCli, typed: string): Sl
   return cli === "omp" ? below() : above();
 }
 
+/**
+ * The command that Enter runs now, or null when that is not certain: with arguments what is written,
+ * else the one marked in the list, which can be another than the letters say.
+ */
+export function commandAtEnter(lines: string[], cli: ReplyCli): string | null {
+  const box = boxText(lines, cli);
+  // Behind it the CLI may show in grey what can follow, such as "[plan|auto|<model-id>]".
+  const written = box?.text.replace(/\s+[[<].*$/, "") ?? "";
+  const text = /^\/[\w:.-]+(?:\s.*)?$/.test(written) ? written : null;
+  if (!box || !text || /\s/.test(text)) return text;
+  // Copilot lists forms with arguments too ("/model plan"), all in the frame of its box.
+  const framed = cli === "copilot" && lines.map((l) => /^┃\s*❯\s*\/([\w:.-]+)/.exec(l)?.[1]).find((name) => name);
+  if (framed) return `/${framed}`;
+  const menu = readSlashMenu(lines, cli, text);
+  if (!menu) return text;
+  const names = new Set(menu.items.filter((i) => !i.cut).map((i) => i.name));
+  const marked = lines
+    .filter((l, y) => y !== box.row && /^\s*┃?\s*[❯›]\s/.test(l))
+    .map((l) => ROW[cli].exec(l.replace(/\s*[│█]+\s*$/, ""))?.[1])
+    .filter((name) => name !== undefined && names.has(name))
+    .pop();
+  return marked ? `/${marked}` : null;
+}
+
 function readRows(lines: string[], cli: ReplyCli, below: boolean): SlashMenu | null {
   const items: SlashItem[] = [];
   let more: number | null = null;

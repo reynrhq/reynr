@@ -26,6 +26,8 @@ export interface ProjectExplorerPanelProps {
   onInsertPath?: (path: string) => void;
   /** File shown in the centre, highlighted in the tree. */
   activePath: string | null;
+  /** Changes when files were changed by the app itself, such as by an undo. */
+  refreshTrigger: number;
   /** The user asked to open a file by name: put the cursor in the search. */
   findFile: boolean;
   onFindFile: () => void;
@@ -43,6 +45,7 @@ export function ProjectExplorerPanel({
   onSendToAgent,
   onInsertPath,
   activePath,
+  refreshTrigger,
   findFile,
   onFindFile,
   onOpenFile,
@@ -157,8 +160,7 @@ export function ProjectExplorerPanel({
   useEffect(() => {
     if (!projectPath) return;
     let cancelled = false;
-    const timer = setInterval(() => {
-      if (!document.hasFocus()) return;
+    const look = () => {
       for (const dir of loadedDirsRef.current) {
         void listProjectFiles(projectPath, dir || undefined)
           .then((list) => {
@@ -169,12 +171,14 @@ export function ProjectExplorerPanel({
           })
           .catch(() => {});
       }
-    }, 5000);
+    };
+    look();
+    const timer = setInterval(() => document.hasFocus() && look(), 5000);
     return () => {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [projectPath]);
+  }, [projectPath, refreshTrigger]);
 
   const toggleDir = (relPath: string) => {
     setExpandedDirs((prev) => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerInWords, chooseOption, readQuestion, sameQuestion, type CliQuestion } from "../cliQuestion";
+import { answerField, answerInWords, chooseOption, readQuestion, sameQuestion, submitChosen, type CliQuestion } from "../cliQuestion";
 import type { ReplyCli } from "../terminalText";
 // Screens of the real CLIs.
 import screens from "./screens/questions.json";
@@ -20,6 +20,10 @@ describe("questions on the screen", () => {
     expect(read("codex-ask")!.subject).toContain("$ touch made.txt");
     expect(read("copilot-ask")!.subject).toBe("x\n\ntouch made.txt");
     expect(read("copilot-ask")!.options).toHaveLength(3);
+    // In a narrow terminal there is an empty line in the frame below the keys.
+    expect(read("copilot-narrow")).toMatchObject({ subject: "x\n\necho step >> b.txt; sleep 0.2", options: ["Yes", expect.stringContaining("(~/work/데모 앱)"), expect.stringMatching(/\(Esc to stop\)$/)] });
+    // Copilot approves nothing while a part of the command is out of view.
+    expect(read("copilot-narrow", (s) => s.replace("↑/↓ to navigate · enter to select · esc to cancel     ", "↑/↓ to navigate · pgup/pgdn view 1 more to approve · ").replace(/(view 1 more.*\n)/, "$1│ enter to select · esc to cancel                        │\n"))).toBeNull();
     expect(read("omp-ask")).toEqual({
       ask: "Allow tool: bash",
       subject: "Command: touch made.txt",
@@ -97,7 +101,7 @@ describe("choices the agent offers", () => {
   it("reads one choice with its explanations", () => {
     const q = read("claude-choice")!;
     expect(q.ask).toMatch(/^Downloads 폴더에 .* h2 데이터베이스 폴더, .* 길게 설명할까요\?$/);
-    expect(q.options).toEqual(["최근 파일만 (Recommended)", "최상위 파일 전체", "부동산·인테리어 자료", "다른 폴더", "Type something else"]);
+    expect(q.options).toEqual(["최근 파일만 (Recommended)", "최상위 파일 전체", "부동산·인테리어 자료", "다른 폴더", ""]);
     expect(q.choice!.notes[0]).toMatch(/^최근 한 달 .* 이어서 읽습니다$/);
     expect(q.choice).toMatchObject({ checked: null, other: 4, review: false });
     expect(q.current).toBe(0);
@@ -163,5 +167,144 @@ describe("choices the agent offers", () => {
     expect(await answerInWords(read("claude-choice")!, "초록", broken, now)).toBe(false);
     expect(broken.keys).not.toContain("enter");
     expect(await answerInWords(read("claude-choice-typed")!, "초록", terminal("claude-choice-typed"), now)).toBe(false);
+  });
+});
+
+describe("choices of the other CLIs", () => {
+  it("reads those of Copilot", () => {
+    const one = read("copilot-choice")!;
+    expect(one).toMatchObject({ subject: "", current: 0, options: ["최근 파일만 (Recommended)", "최상위 파일 전체", "부동산·인테리어 자료", "다른 폴더", ""] });
+    expect(one.ask).toMatch(/^Downloads .* 길게 설명할까요\?$/);
+    expect(one.choice).toMatchObject({ checked: null, other: 4, wordsEnd: true });
+    expect(read("copilot-two")).toMatchObject({ ask: "어떤 색으로 할까요?", options: ["빨강", "파랑", ""] });
+    expect(read("copilot-many")!.choice!.checked).toEqual([false, false, false, false]);
+    expect(read("copilot-typed")).toMatchObject({ current: 3, options: ["테스트", "문서", "정리", "빌드도"], choice: { checked: [true, false, false, false] } });
+    expect(read("copilot-long-option")).toMatchObject({ options: [expect.stringMatching(/^지금 있는 .* 조금씩 옮기는 방법으로 합니다$/), "한 번에 바꾸기", "나중에", ""] });
+    // The rest of a long option looks like the name of a field: some options would be missing.
+    expect(read("copilot-long-option", (s) => s.replace("방법으로 합니다", "방법:"))).toBeNull();
+    expect(read("copilot-choice", (s) => s.replace("enter accept", "enter newline"))).toBeNull();
+  });
+
+  it("reads those of omp", () => {
+    const one = read("omp-choice")!;
+    expect(one.options).toHaveLength(5);
+    expect(one.options[0]).toMatch(/^최근 파일만 .* 이어서 읽습니다$/);
+    expect(one.choice).toMatchObject({ checked: null, other: 4 });
+    expect(read("omp-two")).toMatchObject({ ask: "어떤 색으로 할까요?", subject: "", options: ["빨강 - 따뜻한 색", "파랑 - 차가운 색", ""] });
+    expect(read("omp-typed")).toMatchObject({ options: expect.arrayContaining(["빌드도"]), choice: { checked: [true, false, false, true] } });
+    expect(read("omp-submit")).toMatchObject({ options: ["Submit"], choice: { review: true } });
+    expect(read("omp-submit")!.subject).toContain("✓ 크게");
+    // Agents write words between their questions, which are not part of the one that is open.
+    expect(read("omp-two", (s) => s.replace("○ 크기는요?   ", "Name: ____   "))).toMatchObject({ ask: "어떤 색으로 할까요?", options: ["빨강 - 따뜻한 색", "파랑 - 차가운 색", ""] });
+  });
+
+  it("sends what is chosen with Enter on one of them", async () => {
+    const q = read("omp-typed")!;
+    const keys: string[] = [];
+    const live = { read: () => structuredClone(q), press: async (k: string) => void (keys.push(k), (q.current += k === "up" ? -1 : k === "down" ? 1 : 0)) };
+    expect(await submitChosen(structuredClone(q), live, async () => {})).toBe(true);
+    expect(keys).toEqual(["up", "up", "up", "enter"]);
+    const none = read("copilot-many")!;
+    expect(await submitChosen(none, { read: () => none, press: live.press }, async () => {})).toBe(false);
+  });
+});
+
+describe("fields to fill in", () => {
+  it("reads what is asked, what the field holds and what it suggests", () => {
+    expect(read("omp-both")).toMatchObject({ ask: "어떤 작업을 할까요?", options: ["버그 고치기", "새 기능", ""] });
+    expect(read("omp-both-field")).toMatchObject({ ask: "더 알려 줄 것이 있나요?", choice: { field: { value: "", hint: "", list: null } } });
+    expect(read("omp-text")).toMatchObject({ ask: "어떤 작업을 할까요?", choice: { field: { value: "", hint: "예: 로그인 고치기" } } });
+    expect(read("omp-area")).toMatchObject({ ask: "자세히 써 주세요", choice: { field: { value: "" } } });
+    expect(read("omp-select")).toMatchObject({ ask: "어떤 언어인가요?", choice: { field: { value: "TypeScript", list: "1/4" } } });
+    expect(read("omp-number")).toMatchObject({ choice: { field: { value: "3", list: null } } });
+    expect(read("omp-lone")).toMatchObject({ options: ["테스트도 돌릴까요?"], choice: { checked: [false], optional: true } });
+  });
+
+  it("reads omp's cards, which are answered with one key each", async () => {
+    const card = read("omp-deck-card")!;
+    expect(card).toMatchObject({ ask: "Which findings should I fix? (1/3)", options: ["Fix", "Ignore", "Skip", "Note"], choice: { keys: ["right", "left", "skip", "up"] } });
+    expect(card.subject).toBe("N+1 queries in /orders make the page slow when\na customer has many orders, and the fix needs\na new index on the table\n주문이 많은 고객에게서 느려집니다. 색인을 하나\n더 만들어야 합니다.");
+    expect(read("omp-deck")).toMatchObject({ ask: "어느 것을 고칠까요? (1/2)", subject: "느린 조회", options: ["고침", "넘김", "Skip", "Note"] });
+    expect(read("omp-deck-next")).toMatchObject({ ask: expect.stringContaining("(2/3)"), subject: "배지 숫자가 로그아웃 뒤에도 남습니다", options: ["Fix", "Ignore", "Skip", "Note", "Back"] });
+    expect(read("omp-deck-note")).toMatchObject({ options: [""], choice: { note: true, field: { value: "" } } });
+    expect(read("omp-deck-written")).toMatchObject({ choice: { note: true, field: { value: "메모입니다" } } });
+    expect(read("omp-deck-noted")!.subject).toMatch(/\n✎ 메모입니다$/);
+    expect(read("omp-deck-end")).toMatchObject({ subject: "3 Fix", options: ["Send", "Back"], choice: { review: true, keys: ["enter", "down"] } });
+    const long = read("omp-deck-long")!;
+    expect(long.ask).toBe("어떤 것을 고칠까요? 카드마다 하나씩 정해 주세요. 급하지 않은 것은 건너뛰어도 됩니다. 나중에 다시 물어보겠습니다. (1/2)");
+    expect(long.subject).toMatch(/^\.env 파일이 커밋됨\n주문이 .*\nconst a = 1;\nif \(a - 1 === 0\) \{\nrun\(\);\n\}$/s);
+    // What does not fit is not left out unseen.
+    expect(read("omp-deck-back")!.subject).toMatch(/^\.env 파일이 커밋됨\n.*\n…$/s);
+    const keys: string[] = [];
+    const press = async (key: string) => void keys.push(key);
+    expect(await chooseOption(card, 1, { read: () => card, press }, async () => {})).toBe(true);
+    expect(await chooseOption(card, 0, { read: () => read("omp-deck-next"), press }, async () => {})).toBe(false);
+    expect(keys).toEqual(["left"]);
+  });
+
+  it("reads forms as agents write them: with words above a field, and more than fits", () => {
+    expect(read("omp-ai-field")).toMatchObject({ ask: "하고 싶은 작업", subject: expect.stringMatching(/^2\. 지금 .* 적어 주세요\.$/), choice: { field: { value: "", hint: "예: 간단한 할 일 관리 CLI를 만들고 싶어요" } } });
+    expect(read("omp-ai-long")).toMatchObject({ ask: "기능 설명", subject: expect.stringMatching(/^새 기능을 .*\n\n1\. 어떤 기능을 /s), choice: { field: { value: "" } } });
+    expect(read("omp-ai-joined")).toMatchObject({ ask: expect.stringMatching(/^어떤 기능을 .* 적어 주세요\.$/), choice: { field: { value: "" } } });
+    const many = read("omp-ai-many")!;
+    expect(many.ask).toBe("로그인 방식 (여러 개 선택 가능)");
+    expect(many.options).toHaveLength(5);
+    expect(many.choice!.checked).toEqual([true, false, false, false, false]);
+    // Its options go on below what is shown.
+    expect(read("omp-ai-many", (s) => s.split("\n").filter((l) => !/Other: type|^│ +│ │$|✓|로그인 유지|│ │$/.test(l)).join("\n"))).toBeNull();
+  });
+
+  it("knows an answer that Copilot has chosen beforehand, and more questions of Claude Code", () => {
+    expect(read("copilot-preset")).toMatchObject({ ask: "인증 구현 방법", options: [expect.any(String), expect.any(String), "직접 구현", "추천해 줘", ""], subject: expect.not.stringContaining("←") });
+    expect(read("claude-many", (s) => s.replace("       Submit\n", "       Next\n"))).toMatchObject({ options: expect.arrayContaining(["Next"]), choice: { checked: [false, false, false, false, null] } });
+  });
+
+  it("reads them in Copilot's form too", () => {
+    expect(read("copilot-field")).toMatchObject({ ask: "더 알려 줄 것이 있나요?", subject: "답해 주세요", choice: { field: { value: "", list: null } } });
+    expect(read("copilot-text")).toMatchObject({ ask: "어떤 작업을 할까요?", choice: { field: { value: "" } } });
+    expect(read("copilot-number")).toMatchObject({ ask: "몇 개를 만들까요?", choice: { field: { value: "3" } } });
+    expect(read("copilot-field-typed")!.choice!.field!.value).toMatch(/^가나다라.* 끝$/);
+    expect(sameQuestion(read("copilot-text"), read("copilot-field-typed"))).toBe(true);
+    expect(read("copilot-lone")).toMatchObject({ ask: "테스트도 돌릴까요?", options: ["Yes", "No", ""] });
+    expect(read("copilot-text", (s) => `${s}\n\n ● Done`)).toBeNull();
+  });
+
+  const terminal = (name: keyof typeof screens, shows = (text: string) => text) => {
+    const q = structuredClone(read(name)!);
+    const keys: string[] = [];
+    const put = (v: string) => {
+      q.options[0] = v;
+      q.choice!.field!.value = v;
+    };
+    return {
+      keys,
+      read: () => structuredClone(q),
+      press: async (key: string) => {
+        keys.push(key);
+        if (key === "erase") put(q.options[0].slice(0, -1));
+      },
+      type: async (text: string) => {
+        keys.push(text);
+        put(shows(text));
+      },
+    };
+  };
+  const now = async () => {};
+
+  it("sends a field once it holds the answer", async () => {
+    const empty = terminal("omp-both-field");
+    expect(await answerField(read("omp-both-field")!, "로그인", empty, now)).toBe(true);
+    expect(empty.keys).toEqual(["로그인", "enter"]);
+    const kept = terminal("omp-number");
+    expect(await answerField(read("omp-number")!, "3", kept, now)).toBe(true);
+    expect(kept.keys).toEqual(["enter"]);
+    const other = terminal("omp-number");
+    expect(await answerField(read("omp-number")!, "12", other, now)).toBe(true);
+    expect(other.keys).toEqual(["erase", "12", "enter"]);
+    const long = terminal("omp-area", (t) => t.slice(-5));
+    expect(await answerField(read("omp-area")!, "아주 긴 답의 끝부분", long, now)).toBe(true);
+    const wrong = terminal("omp-text", () => "something");
+    expect(await answerField(read("omp-text")!, "로그인", wrong, now)).toBe(false);
+    expect(wrong.keys).not.toContain("enter");
   });
 });

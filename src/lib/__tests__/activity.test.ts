@@ -43,9 +43,9 @@ describe("activity", () => {
     expect(helperAlive(helper({ done: true }), true, T0)).toBe(false);
   });
 
+  const record = (ms: number, together: string[] = []) =>
+    ({ ref_name: `r${ms}`, turn: { kind: "turn", command: "/bin/claude", started_ms: T0 + ms, together } }) as unknown as GitCheckpoint;
   it("counts changed lines only from a record that is surely this turn", () => {
-    const record = (ms: number, together: string[] = []) =>
-      ({ ref_name: `r${ms}`, turn: { kind: "turn", command: "/bin/claude", started_ms: T0 + ms, together } }) as unknown as GitCheckpoint;
     expect(recordOf([record(900)], "claude", turn(0, 5))?.ref_name).toBe("r900");
     expect(recordOf([record(60_000)], "claude", turn(0, 5))).toBeNull();
     expect(recordOf([record(900, ["other"])], "claude", turn(0, 5))).toBeNull();
@@ -59,7 +59,22 @@ describe("activity", () => {
     // Two instructions three seconds apart: the change belongs to the second.
     const second = record(3100);
     expect(recordOf([second], "claude", turn(0, 1))).toBeNull();
-    expect(recordOf([second], "claude", turn(0, null), undefined, at(3))).toBeNull();
+    expect(recordOf([second], "claude", turn(0, null), undefined, [turn(0, null), turn(3, 5)])).toBeNull();
     expect(recordOf([second], "claude", turn(3, 5))).toBe(second);
+  });
+  it("puts work that went on with the next message below the last one only", () => {
+    // Written at 0, the next one taken up at 2 while a question was open, all of it done at 24.
+    const long = record(300);
+    long.turn!.ended_ms = Date.parse(at(24));
+const used = (from: number, to: number, tools: number) => ({ ...turn(from, to), tools });
+    const place = (...all: ReturnType<typeof used>[]) => all.map((t) => recordOf([long], "claude", t, undefined, all) !== null);
+    expect(place(used(0, 2, 1), used(2.3, 24, 1))).toEqual([false, true]);
+    // Also when the next one came long after the start, or the first one is not read any more.
+    expect(place(used(0, 15, 1), used(15, 24, 1))).toEqual([false, true]);
+    expect(place(used(15, 24, 1))).toEqual([true]);
+    // One that was only answered changed nothing.
+    expect(place(used(0, 15, 1), used(15, 24, 0))).toEqual([true, false]);
+    // The next message that came after it was done has its own.
+    expect(place(used(0, 24, 1), used(24.1, 30, 1))).toEqual([true, false]);
   });
 });

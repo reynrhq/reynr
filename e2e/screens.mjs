@@ -180,6 +180,7 @@ await Promise.all([
     await page.reload();
     await t.row("p1").waitFor();
     ok("kept after a restart", await until(async () => (await t.ids("p")) === "p1p4p2p3" && (await t.ids("s")) === "s3s2s1"), [await t.ids("p"), await t.ids("s")]);
+    ok("the task that was open is open again", await until(async () => (await active()) === "s1"), await active());
   }),
 
   test("order-tall", {}, async (t) => {
@@ -365,6 +366,21 @@ await Promise.all([
     for (const name of ["Plan", "Edit roles", "Close"]) t.ok(`leaves ${name} in a dialog free`, await open(dialog.getByRole("button", { name, exact: true }).first()));
     t.ok("is still there", await notice.isVisible());
   }),
+  // An error is no question: nothing turns any more and the next message goes out.
+  test("failed", { setup: `window.__demo.metas[2].status = { status: "failed", message: '429 {"error":{"message":"The limit is reached"}}', source: "osc" };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const why = page.locator("[data-failed]").filter({ visible: true });
+    ok("says why it stopped", await until(async () => (await why.innerText().catch(() => "")).trim() === "The limit is reached"), await why.allInnerTexts());
+    ok("nothing turns", (await page.locator(".reynr-chat .animate-spin").count()) === 0);
+    ok("the list shows it too", (await page.getByRole("img", { name: "Stopped by an error" }).filter({ visible: true }).count()) > 0);
+    ok("in words only", !(await page.locator("aside").first().innerText()).includes("429"));
+    await t.look?.("failed");
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    await box.fill("go on");
+    await box.press("Enter");
+    ok("the next message is sent", await until(async () => (await t.calls("prompt_session")).length === 1), await t.calls("prompt_session"));
+  }),
   test("stop-helpers", { setup: `window.__demo.metas[2].status.status = "working"; window.__demo.screens.s3 = "❯ go\\r\\n⏺ Started\\r\\n✻ Waiting for 2 background agents to finish\\r\\n${"─".repeat(40)}\\r\\n❯ \\r\\n${"─".repeat(40)}\\r\\n  ⏸ manual mode on\\r\\n";` }, async (t) => {
     await t.row("s3").click();
     await t.button(EN.chat).click();
@@ -373,6 +389,12 @@ await Promise.all([
     t.ok("asks Claude Code to stop its agents", await until(async () => (await keys()) === 1), await t.calls("write_session"));
     await t.page.evaluate(() => window.__demo.out("s3", "ctrl+x ctrl+k again to stop background agents\r\n"));
     t.ok("and says so again when asked", await until(async () => (await keys()) === 2), await t.calls("write_session"));
+    const said = t.page.locator("[data-stopped]").filter({ visible: true });
+    await t.page.waitForTimeout(700);
+    t.ok("says nothing while they still work", (await said.count()) === 0);
+    await t.page.evaluate((line) => window.__demo.out("s3", `\x1b[2J\x1b[3J\x1b[H❯ go\r\n⏺ Started\r\n✻ Churned for 9s\r\n${line}\r\n❯ \r\n${line}\r\n  ⏸ manual mode on\r\n`), "─".repeat(40));
+    t.ok("says that they were stopped", await until(async () => (await said.allInnerTexts()).join() === "You stopped 2 subagents"), await said.allInnerTexts());
+    await t.look?.("stop-helpers");
   }),
   test("stop-both", { setup: `window.__demo.metas[2].status.status = "working"; window.__demo.screens.s3 = "❯ go\\r\\n⏺ 2 background agents launched\\r\\n✳ Thinking… (3s)\\r\\n${"─".repeat(40)}\\r\\n❯ \\r\\n${"─".repeat(40)}\\r\\n  ⏸ manual mode on\\r\\n";` }, async (t) => {
     await t.row("s3").click();
@@ -523,6 +545,15 @@ await Promise.all([
   }),
 
   // On a slow computer the page can grow after the reader scrolled up but before the app is told of it.
+  test("waits-after-restart", { setup: `window.__demo.metas[2].status.status = "working"; window.__demo.talk = [{ prompt: "Long work", reply: "", at: new Date(1767000000000).toISOString(), ended: null, from: 1, tools: 0, steps: [], helpers: [] }]; if (!localStorage.getItem("reynr.sentWaiting.v1")) localStorage.setItem("reynr.sentWaiting.v1", JSON.stringify([["s3", [{ text: "also the tests", after: new Date(1767000000000).toISOString(), waiting: true, at: Date.now() }]]]));` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    const talk = page.locator(".reynr-chat").filter({ visible: true });
+    ok("a message that waits is shown after the app was closed", await until(() => talk.getByText("also the tests").isVisible()));
+    await page.evaluate(() => window.__demo.talk.push({ prompt: "also the tests", reply: "Done.", at: new Date(1767000009000).toISOString(), ended: null, from: 9, tools: 0, steps: [], helpers: [] }));
+    ok("and once when it was taken up", await until(async () => (await talk.getByText("Done.").isVisible()) && (await talk.getByText("also the tests").count()) === 1));
+    ok("and no longer kept", await until(() => page.evaluate(() => localStorage.getItem("reynr.sentWaiting.v1") === null)));
+  }),
   test("chat-works-on", { setup: `window.__demo.metas[2].status.status = "working"; const T = (s) => new Date(1767000000000 + s * 1000).toISOString(); const step = (l, s) => ({ kind: "run", label: l, detail: null, at: T(s), ended: T(s + 1), failed: false }); const whole = { prompt: "Why do they differ?", reply: "The **first answer** in full.", at: T(0), ended: T(20), from: 1, tools: 1, steps: [step("looked", 1)], helpers: [], earlier: [] }; const { prompt, helpers, from, earlier, ...first } = whole; window.__demo.talk = [whole]; window.__on = (reply, n) => { window.__demo.talk = [{ ...whole, reply, tools: n, ended: T(30 + n), since: T(30), steps: Array.from({ length: n }, (_, i) => step("later " + i, 30 + i)), earlier: [first] }]; };` }, async (t) => {
     const { page, ok } = t;
     await chat(t, EN, "working");
@@ -684,6 +715,23 @@ await Promise.all([
     if (pictures) await page.screenshot({ path: join(pictures, "places-quick.png") });
   }),
 
+  // A busy computer stops the page for a moment. That is not the end of the list.
+  test("slash-stalls", { setup: `const line = "─".repeat(60), all = Array.from({ length: 30 }, (_, i) => "cmd-" + (i + 1)).concat("model", "compact"); let text = "", at = 0;
+    const draw = () => { const q = text.slice(1), list = text.startsWith("/") ? all.filter((c) => c.startsWith(q)) : []; at = Math.min(at, Math.max(0, list.length - 1)); const from = Math.max(0, Math.min(at - 4, list.length - 8)); const left = list.length - from - 8;
+      return "\\x1b[2J\\x1b[H\\r\\n" + line + "\\r\\n❯ " + (text || "\\x1b[2mTry it\\x1b[0m") + "\\r\\n" + line + "\\r\\n" + list.slice(from, from + 8).map((c, i) => (from + i === at ? "  ❯ /" : "    /") + c.padEnd(20) + "About " + c).join("\\r\\n") + (left > 0 ? "\\r\\n    ↓ " + left + " more" : ""); };
+    window.__demo.screens.s3 = draw(); window.__typed = () => text; window.__keys = "";
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys += a.data; if (a.data === "\\x1b") return null; for (const k of a.data.match(/\\x1b[[O]./g) ? a.data.match(/\\x1b[[O]./g) : a.data) { if (k.length > 1) at += /B/.test(k) ? 1 : 0; else { text = k === "\\x7f" ? text.slice(0, -1) : text + k; at = 0; } } setTimeout(() => window.__demo.out("s3", draw()), 20); if (a.data.includes("B")) for (const end = Date.now() + 750; Date.now() < end; ); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    const options = async () => (await page.getByRole("option").allInnerTexts()).map((o) => o.trim().split("\n")[0]);
+    await box.click();
+    await box.press("/");
+    ok("lists what the CLI lists", await until(async () => (await options())[0] === "/cmd-1"), await options());
+    for (let i = 0; i < 25; i++) { await box.press("ArrowDown"); await page.waitForTimeout(40); }
+    ok("goes on to the last one though the page stands still now and then", await until(async () => { await box.press("ArrowDown"); return (await options()).length === 32; }, 8), await options());
+  }),
+
   // After a slash the chat shows the list the CLI itself draws, here by a stand-in for Claude Code.
   test("slash", { setup: `const line = "─".repeat(60), all = Array.from({ length: 30 }, (_, i) => "cmd-" + (i + 1)).concat("model", "compact"); let text = "", at = 0;
     const draw = () => { const q = text.slice(1), list = text.startsWith("/") ? all.filter((c) => c.startsWith(q)) : []; at = Math.min(at, Math.max(0, list.length - 1)); const from = Math.max(0, Math.min(at - 4, list.length - 8)); const left = list.length - from - 8;
@@ -714,7 +762,8 @@ await Promise.all([
     await box.press("Enter");
     ok("written in full it is sent", await until(async () => (await t.calls("prompt_session")).at(-1)?.text === "/model"), await t.calls("prompt_session"));
     await page.waitForTimeout(200);
-    await page.evaluate(() => window.__demo.out("s3", "\x1b[2J\x1b[H Select a model\r\n 1. One\r\n\r\n Enter to confirm · Esc to cancel"));
+    // In the time of the page, so that it comes after what the stand-in still has to draw.
+    await page.evaluate(() => setTimeout(() => window.__demo.out("s3", "\x1b[2J\x1b[H Select a model\r\n 1. One\r\n\r\n Enter to confirm · Esc to cancel"), 60));
     const open = page.getByRole("status").filter({ hasText: "The list of /model is open in the terminal" });
     ok("tells about the list that it opened", await until(() => open.isVisible(), 4));
     ok("and stays in the chat", (await t.button("Chat").getAttribute("aria-pressed")) === "true" && (await box.isVisible()));
@@ -739,6 +788,205 @@ await Promise.all([
     await box.press("Enter");
     ok("the next message is sent at once", await until(() => page.evaluate(() => window.__keys === "next one\r"), 3), await page.evaluate(() => window.__keys));
     await t.look?.("slash-list-done");
+  }),
+
+  // The list a command opens is used in the chat. The fake terminal moves as Claude Code does.
+  test("list-typed", { setup: `const rule = "─".repeat(60); let typed = "", open = false, done = ""; window.__demo.metas[2].status.status = "done";
+    const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n  Select model\\r\\n\\r\\n  ❯ 1. Opus\\r\\n    2. Sonnet\\r\\n\\r\\n  ↑/↓ to navigate · enter to save · esc to cancel" : "\\r\\n" + done + (typed.startsWith("/") ? "  ❯ /model          Switch model\\r\\n    /mobile         Show a code\\r\\n" : "") + rule + "\\r\\n❯ " + typed + "\\r\\n" + rule);
+    window.__demo.screens.s3 = draw();
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { const d = a.data; if (open && d === "\\x1b") { open = false; done = "❯ /model\\r\\n  ⎿  Kept model as Opus\\r\\n\\r\\n"; } else if (d === "\\r") { open = typed.startsWith("/"); typed = ""; } else if (d >= " ") typed += d; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const notes = page.locator("[data-command]").filter({ visible: true });
+    await t.button("Terminal").click();
+    await page.waitForTimeout(500);
+    await page.keyboard.type("just words", { delay: 20 });
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(400);
+    await page.keyboard.type("/mo", { delay: 30 });
+    await page.waitForTimeout(200);
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(900);
+    await page.keyboard.press("Escape");
+    ok("the chat comes back", await until(async () => (await t.button("Chat").getAttribute("aria-pressed")) === "true", 6));
+    ok("with the command and its result", await until(async () => /\/model[\s\S]*Kept model as Opus/.test(await notes.allInnerTexts().then((x) => x.join("|")).catch(() => "")), 4), await notes.allInnerTexts().catch(() => ""));
+    ok("once, and nothing else that was written", (await notes.count()) === 1, await notes.allInnerTexts().catch(() => ""));
+  }),
+  // A question that comes up can't be answered by a key that was meant for the message box.
+  // A field of a form is answered in the chat, and the keys of the card don't leave the chat above its end.
+  test("question-field", { setup: `window.__demo.metas[2].status.status = "blocked"; window.__demo.metas[2].command = "omp"; window.__keys = []; let value = "", open = true; const wide = (s) => "│ " + s.padEnd(56) + " │"; const draw = () => "\\x1b[2J\\x1b[H" + (open ? ["╭─ Ask " + "─".repeat(52) + "╮", wide("❯ What should it do?"), wide("  │" + (value ? " " + value : "  for example: log in")), wide(""), wide("  Submit"), "╰" + "─".repeat(58) + "╯", "  ⎋ Working…", "╰─"].join("\\r\\n") : ""); window.__demo.screens.s3 = draw(); const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (a.data === "\\r") open = false; else if (!a.data.startsWith("\\x1b")) value += a.data; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await page.locator('[data-session-pane="s3"]').getByRole("button", { name: EN.chat, exact: true }).click();
+    const field = page.locator("[data-answer]");
+    ok("the field is in the chat", await until(() => field.isVisible(), 6));
+    ok("with what it suggests", (await field.getAttribute("placeholder")) === "for example: log in");
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    await page.waitForTimeout(700);
+    await box.click();
+    await page.keyboard.press("ArrowDown");
+    ok("an arrow goes to it", await until(() => field.evaluate((f) => f === document.activeElement)));
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(300);
+    ok("Enter sends nothing while it is empty", !(await page.evaluate(() => window.__keys.includes("\r"))));
+    await page.keyboard.type("fix it");
+    await t.look?.("question-field");
+    await page.keyboard.press("Enter");
+    ok("the answer is written and sent", await until(async () => /fix it,\r$/.test(await page.evaluate(() => window.__keys.filter((k) => !k.startsWith("\x1b[?")).join()))), await page.evaluate(() => window.__keys));
+  }),
+  test("question-keys", { setup: `window.__demo.metas[2].status.status = "blocked"; window.__keys = []; let at = 0; const names = ["Yes", "Yes, and switch to auto mode · auto mode handles these prompts for you", "No"]; const draw = () => "\\x1b[2J\\x1b[H" + "─".repeat(60) + "\\r\\n Bash command\\r\\n x\\r\\n\\r\\n" + "╌".repeat(60) + "\\r\\n touch made.txt\\r\\n" + "╌".repeat(60) + "\\r\\n\\r\\n Do you want to proceed?\\r\\n" + names.map((n, i) => (i === at ? " ❯ " : "   ") + (i + 1) + ". " + n).join("\\r\\n") + "\\r\\n\\r\\n tab to amend · esc to cancel"; window.__demo.screens.s3 = draw(); const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (/\\[B|OB/.test(a.data)) at++; else if (/\\[A|OA/.test(a.data)) at--; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    const card = page.locator("[data-choices]");
+    const keys = () => page.evaluate(() => window.__keys.filter((k) => !k.startsWith("\x1b[?")).map((k) => (/\[B|OB/.test(k) ? "down" : k === "\r" ? "enter" : k)).join());
+    ok("the question is in the chat", await until(() => card.isVisible(), 5));
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    await box.click();
+    await page.waitForTimeout(700);
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("1");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(500);
+    ok("Enter and a number in the message box don't answer it", (await keys()) === "" && (await box.inputValue()) === "1", await keys());
+    await box.fill("");
+    await page.keyboard.press("ArrowDown");
+    ok("an arrow goes to it", await until(() => card.evaluate((c) => c === document.activeElement)));
+    ok("and marks the first one at once", (await card.locator("button.bg-zinc-700").innerText().catch(() => "")).includes("Yes"));
+    await page.keyboard.type("hm");
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(400);
+    ok("Enter after other words does nothing", (await keys()) === "", await keys());
+    await page.keyboard.press("ArrowUp");
+    ok("the last one is marked", (await card.locator("button.bg-zinc-700").innerText().catch(() => "")).includes("No"));
+    await t.look?.("question-keys");
+    await page.keyboard.press("Enter");
+    ok("and Enter takes it", await until(async () => /^(?:down,down,enter|3)$/.test(await keys())), await keys());
+  }),
+  test("list-keys", { width: 1500, setup: `const rule = "▔".repeat(60); let at = 0, open = true; const names = ["Default (recommended)", "Opus", "Sonnet"];
+    const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + n.padEnd(24) + (i ? "" : "✔") + "  About " + n).join("\\r\\n") + "\\r\\n\\r\\n  ◐ Medium effort (default) ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
+    window.__demo.screens.s3 = draw(); window.__keys = [];
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (/\\[B|OB/.test(a.data)) at++; else if (/\\[A|OA/.test(a.data)) at--; else if (/^(\\r|s|\\x1b)$/.test(a.data)) open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const card = page.locator("[data-list-card]");
+    const keys = () => page.evaluate(() => window.__keys.filter((k) => !k.startsWith("\x1b[?")).map((k) => (/\[B|OB/.test(k) ? "down" : /\[A|OA/.test(k) ? "up" : /\[C|OC/.test(k) ? "right" : k === "\r" ? "enter" : k)).join());
+    ok("the list is in the chat", await until(() => card.isVisible(), 5));
+    ok("and has the keyboard", await until(() => card.evaluate((c) => c === document.activeElement)));
+    await page.waitForTimeout(500);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowUp");
+    ok("the arrows mark a choice", /Opus/.test(await card.locator("button.bg-zinc-700").innerText().catch(() => "")), await card.locator("button.bg-zinc-700").allInnerTexts());
+    ok("and take nothing yet", (await keys()) === "", await keys());
+    await t.look?.("list-keys");
+    await page.keyboard.press("ArrowRight");
+    ok("left and right change how much it thinks", await until(async () => (await keys()) === "right"), await keys());
+    // A busy computer takes longer, and the card takes one key at a time.
+    await until(() => card.getByRole("button", { name: "Raise" }).isEnabled());
+    await page.keyboard.press("Enter");
+    ok("Enter takes the marked one", await until(async () => (await keys()) === "right,down,enter"), await keys());
+    ok("the card goes", await until(async () => (await card.count()) === 0));
+    ok("and the message box has the keyboard", await until(() => page.evaluate(() => Boolean(document.activeElement?.closest(".reynr-composer")))));
+  }),
+  test("list-number", { width: 1500, setup: `const rule = "▔".repeat(60); let at = 0, open = true; const names = ["Default (recommended)", "Opus", "Sonnet"];
+    const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + n.padEnd(24) + (i ? "" : "✔") + "  About " + n).join("\\r\\n") + "\\r\\n\\r\\n  ◐ Medium effort (default) ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
+    window.__demo.screens.s3 = draw(); window.__keys = [];
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (/\\[B|OB/.test(a.data)) at++; else if (/\\[A|OA/.test(a.data)) at--; else if (/^(\\r|s|\\x1b)$/.test(a.data)) open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const card = page.locator("[data-list-card]");
+    await until(() => card.isVisible(), 5);
+    await page.waitForTimeout(600);
+    await page.keyboard.press("3");
+    ok("a number takes its choice", await until(async () => (await page.evaluate(() => window.__keys.filter((k) => /\[B|OB|^\r$/.test(k)).length)) === 3), await page.evaluate(() => window.__keys));
+  }),
+  test("list", { width: 1500, setup: `const rule = "▔".repeat(60); let at = 0, open = true; const names = ["Default (recommended)", "Opus", "Sonnet"];
+    const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + n.padEnd(24) + (i ? "" : "✔") + "  About " + n).join("\\r\\n") + "\\r\\n\\r\\n  ◐ Medium effort (default) ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
+    window.__demo.screens.s3 = draw(); window.__keys = [];
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (/\\[B|OB/.test(a.data)) at++; else if (/\\[A|OA/.test(a.data)) at--; else if (/^(\\r|s|\\x1b)$/.test(a.data)) open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const card = page.locator("[data-list-card]");
+    ok("the list is in the chat", await until(() => card.isVisible(), 5));
+    ok("with every choice", (await card.locator("li").count()) === 3 && (await card.innerText()).includes("About Opus"), await card.innerText().catch(() => ""));
+    await t.look?.("list");
+    await page.waitForTimeout(500);
+    await card.getByRole("button", { name: /Sonnet/ }).click();
+    ok("a press marks it", await until(async () => (await card.getByRole("button", { name: /Sonnet/ }).getAttribute("aria-pressed")) === "true"));
+    ok("and does not take it", await page.evaluate(() => !window.__keys.includes("\r")));
+    await page.waitForTimeout(200);
+    await card.getByRole("button", { name: "Save", exact: true }).click();
+    ok("Save takes it and the card goes", (await until(async () => (await card.count()) === 0)) && (await page.evaluate(() => window.__keys.at(-1))) === "\r");
+    ok("and stays in the chat", (await t.button("Chat").getAttribute("aria-pressed")) === "true");
+  }),
+  test("list-esc", { setup: `let open = true; const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + "▔".repeat(60) + "\\r\\n  Theme\\r\\n\\r\\n  ❯ ✔ Auto\\r\\n      Dark mode\\r\\n\\r\\n  ↑/↓ to navigate · enter to select · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60)); window.__demo.screens.s3 = draw(); window.__keys = [];
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (a.data === "\\x1b") open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const card = page.locator("[data-list-card]");
+    ok("the list is in the chat", await until(() => card.isVisible(), 5));
+    await page.getByRole("textbox", { name: EN.box }).filter({ visible: true }).press("Escape");
+    ok("Esc closes it with one key", (await until(async () => (await card.count()) === 0)) && (await page.evaluate(() => window.__keys.filter((k) => !k.startsWith("\x1b[?")).join())) === "\x1b", await page.evaluate(() => window.__keys));
+  }),
+  // A page with tabs is drawn as it is, and the keys go to it.
+  test("page", { setup: `let open = true, tab = 0, at = 0; const tabs = ["Status", "Config"]; const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + "▔".repeat(60) + "\\r\\n  Settings  " + tabs.map((n, i) => (i === tab ? "\\x1b[7m " + n + " \\x1b[27m" : " " + n + " ")).join(" ") + "\\r\\n\\r\\n" + ["Show tips", "Verbose"].map((n, i) => (at === i + 1 ? "  ❯ " : "    ") + n.padEnd(24) + "on").join("\\r\\n") + "\\r\\n\\r\\n  " + (at ? "↑/↓ to navigate · space to toggle" : "↓ to navigate · ←/→ to switch") + " · esc to close" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60)); window.__demo.screens.s3 = draw(); window.__open = () => { open = true; at = 0; window.__demo.out("s3", draw()); };
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { if (a.data === "\\x1b") open = false; else if (/^\\x1b.C$/.test(a.data)) tab = 1; else if (/^\\x1b.B$/.test(a.data)) at++; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const card = page.locator("[data-screen-card]");
+    const marked = () => card.locator("pre span.bg-zinc-700").allInnerTexts();
+    ok("the page is in the chat", await until(() => card.isVisible(), 5));
+    ok("and shows which tab is chosen", (await marked()).join().trim() === "Status", await marked());
+    await t.look?.("page");
+    await page.waitForTimeout(400);
+    await page.keyboard.press("ArrowRight");
+    ok("the keyboard goes to it", await until(async () => (await marked()).join().trim() === "Config"), await marked());
+    await card.getByRole("button", { name: "Down", exact: true }).click();
+    ok("so do its buttons", await until(async () => /❯ Show tips/.test(await card.innerText())));
+    await page.waitForTimeout(700);
+    ok("it stays the same card", await card.isVisible());
+    await page.keyboard.press("Escape");
+    ok("Esc closes it", await until(async () => (await card.count()) === 0));
+    ok("and the message box has the keyboard", await until(() => page.evaluate(() => document.activeElement?.tagName === "TEXTAREA" && !!document.activeElement.closest(".reynr-composer"))));
+    await t.button("Terminal").click();
+    await page.waitForTimeout(1500);
+    ok("the terminal stays when it is chosen", (await t.button("Terminal").getAttribute("aria-pressed")) === "true");
+    // Who goes on writing in the terminal after a page was closed stays there.
+    await page.evaluate(() => window.__open());
+    await page.waitForTimeout(900);
+    await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("write_session", { sessionId: "s3", data: "\x1b" }));
+    await page.waitForTimeout(100);
+    await page.evaluate(() => window.__demo.out("s3", "\x1b[A\x1b[3Gone"));
+    await page.waitForTimeout(1800);
+    ok("the terminal stays while something is written there", (await t.button("Terminal").getAttribute("aria-pressed")) === "true");
+    await page.evaluate(() => window.__open());
+    await page.waitForTimeout(900);
+    ok("also while a page is open there", (await t.button("Terminal").getAttribute("aria-pressed")) === "true");
+    await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("write_session", { sessionId: "s3", data: "\x1b" }));
+    ok("the chat is back after it", await until(async () => (await t.button("Chat").getAttribute("aria-pressed")) === "true", 5));
+  }),
+  test("usage", { settings: { showUsage: true }, setup: `const at = Math.floor(Date.now() / 1000); const l = (minutes, used_percent) => ({ minutes, used_percent, resets_at: at + 7200 }); window.__demo.usage = [{ cli: "claude", at, limits: [l(300, 31), l(10080, 85)] }, { cli: "codex", at, limits: [l(10080, 12)] }, { cli: "omp", provider: "anthropic", at, limits: [l(300, 40), l(10080, 62)] }, { cli: "omp", provider: "openai-codex", at, limits: [l(300, 9), l(10080, 20)] }]; window.__demo.metas[2].command = "copilot";` }, async (t) => {
+    const { page, ok } = t;
+    const meters = page.getByRole("meter");
+    ok("every subscription is shown", await until(async () => (await meters.count()) === 7), await meters.count());
+    ok("omp names whose it is", await page.getByRole("meter", { name: /omp · Codex/ }).first().isVisible());
+    await t.button("Show Copilot usage").click();
+    ok("it asks first", (await page.getByRole("alertdialog").isVisible()) && (await t.calls("show_copilot_usage")).length === 0);
+    
+    await t.button("Turn on").click();
+    ok("then turns it on", await until(async () => (await t.calls("show_copilot_usage")).length === 1 && (await page.getByText("Show Copilot usage").count()) === 0));
+    await t.look?.("usage");
+  }),
+
+  test("shell-folders", { setup: `for (const [i, f] of ["shop", "docs"].entries()) { const q = structuredClone(window.__demo.metas[2]); q.session_id = "q" + i; q.project_id = "__kitdeck_quick_chat__"; q.title = "Shell"; q.command = null; q.cwd = "/Users/me/projects/" + f; q.status.status = "idle"; window.__demo.metas.push(q); } for (const [i, c, n] of [[2, "claude", "Claude Code"], [3, "codex", "Codex CLI"]]) { const q = structuredClone(window.__demo.metas[2]); q.session_id = "q" + i; q.project_id = "__kitdeck_quick_chat__"; q.title = n; q.command = c; q.cwd = i === 2 ? "/Users/me/projects/blog" : "/Users/me"; q.status.status = "idle"; window.__demo.metas.push(q); }` }, async (t) => {
+    const { page, ok } = t;
+    ok("so do agents", /blog\s*Claude Code/.test(await t.row("q2").innerText()) && /Home folder\s*Codex CLI/.test(await t.row("q3").innerText()), await t.row("q2").innerText());
+    await t.row("q0").click();
+    ok("shells go by their folder", /shop/.test(await t.row("q0").innerText()) && /docs/.test(await t.row("q1").innerText()));
+    ok("the title bar shows the path", await until(() => page.getByText("Shell · ~/projects/shop").isVisible()));
+    await t.look?.("shell-folders");
+    await page.evaluate(() => { window.__demo.metas.find((m) => m.session_id === "q0").folder = "/Users/me/projects/shop/src"; });
+    ok("and follows cd", await until(() => page.getByText("Shell · ~/projects/shop/src").isVisible(), 6));
   }),
 
   // Claude Code lists the commands above its box when it has the whole screen. While it works only the slash is typed.
@@ -788,6 +1036,97 @@ await Promise.all([
     ok("waits for the agent to start", await until(() => page.getByRole("status").filter({ hasText: "is starting" }).isVisible()));
     await page.evaluate(() => { window.__ready = true; });
     ok("and sends it then", await until(async () => (await page.evaluate(() => window.__sent)) === "first words"), await page.evaluate(() => window.__tries));
+  }),
+  test("first-waits", { setup: `const quick = window.__TAURI_INTERNALS__.invoke; const line = "─".repeat(60); const show = (s) => window.__demo.out(window.__sid, "\\x1b[2J\\x1b[H" + line + "\\r\\n" + s); window.__sent = []; window.__asks = () => show(" Make auto mode your default permission mode?\\r\\n\\r\\n ❯ Yes, set auto mode as my default permission mode\\r\\n   No, keep manual mode\\r\\n\\r\\n enter to confirm · esc to decline"); window.__box = () => show("❯ \\r\\n" + line); window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "read_replies") return null; if (c === "spawn_session") { window.__sid = JSON.stringify(a).match(/sess-[a-z0-9-]+/)[0]; return null; } if (a?.sessionId && a.sessionId === window.__sid) { if (c === "prompt_session") { window.__sent.push(a.text); return null; } } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await page.locator("aside").first().getByRole("button", { name: /New task/i }).first().click();
+    const dialog = page.locator(".reynr-overlay .reynr-dialog");
+    await dialog.getByRole("radio", { name: /Claude Code/ }).click();
+    await dialog.locator(".reynr-btn-primary").last().click();
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    await until(() => box.isVisible());
+    await page.evaluate(() => window.__asks());
+    await page.waitForTimeout(700);
+    await box.fill("first words");
+    await box.press("Enter");
+    ok("says that it waits for the answer", await until(() => page.getByRole("status").filter({ hasText: "once you have answered" }).isVisible()));
+    await page.waitForTimeout(900);
+    ok("nothing goes into the question", (await page.evaluate(() => window.__sent.length)) === 0);
+    await box.fill("other words");
+    await page.evaluate(() => window.__box());
+    ok("sends what is written once it is answered", await until(async () => (await page.evaluate(() => window.__sent.join())) === "other words"), await page.evaluate(() => window.__sent));
+    await page.waitForTimeout(900);
+    ok("and only once", (await page.evaluate(() => window.__sent.length)) === 1);
+    ok("the box is empty then", (await box.inputValue()) === "");
+  }),
+
+  // omp shows its box a while before it takes anything. What the list of commands wrote into the box
+  // while a command waited there was in the way of that command, which was then never sent.
+  test("command-waits", { setup: `const quick = window.__TAURI_INTERNALS__.invoke; window.__box = ""; window.__sent = []; window.__late = ""; let sid, ready = false, waiting = false; const draw = () => window.__demo.out(sid, "\\x1b[2J\\x1b[H π > ⬢ Fake > app ─0.0%─\\r\\n╰─ " + window.__box); window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "read_replies") return null; if (c === "spawn_session") { sid = JSON.stringify(a).match(/sess-[a-z0-9-]+/)[0]; setTimeout(() => { ready = true; draw(); }, 2500); return null; } if (a?.sessionId && a.sessionId === sid) { if (c === "write_session") { if (waiting && /[^\\x7f]/.test(a.data)) window.__late += a.data; for (const ch of a.data) window.__box = ch === "\\x7f" ? window.__box.slice(0, -1) : window.__box + ch; if (ready) draw(); return null; } if (c === "prompt_session") { if (window.__box) throw "reynr:prompt-draft"; window.__sent.push(a.text); return null; } } return quick(c, a, ...r); }; window.__waiting = () => (waiting = true);` }, async (t) => {
+    const { page, ok } = t;
+    await page.locator("aside").first().getByRole("button", { name: /New task/i }).first().click();
+    const dialog = page.locator(".reynr-overlay .reynr-dialog");
+    await dialog.getByRole("radio", { name: /omp/i }).click();
+    await dialog.locator(".reynr-btn-primary").last().click();
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    await until(() => box.isVisible());
+    await box.pressSequentially("/model", { delay: 20 });
+    await box.press("Enter");
+    await page.waitForTimeout(100);
+    await page.evaluate(() => window.__waiting());
+    ok("it is sent once omp is ready", await until(async () => (await page.evaluate(() => window.__sent.join())) === "/model", 9), await page.evaluate(() => [window.__sent, window.__box]));
+    ok("nothing was written into its box meanwhile", (await page.evaluate(() => window.__late)) === "", await page.evaluate(() => window.__late));
+  }),
+
+  // In a narrow pane a CLI cuts off its keys and names, so a command has the terminal behind the chat
+  // take its usual size until its list is closed.
+  test("list-has-room", { width: 900, setup: `const quick = window.__TAURI_INTERNALS__.invoke; window.__sizes = []; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "resize_session" && a.sessionId === "s3") window.__sizes.push([a.cols, a.rows]); if (c === "prompt_session") { setTimeout(() => window.__demo.out("s3", "\\x1b[2J\\x1b[H Select a model\\r\\n ❯ 1. One\\r\\n   2. Two\\r\\n\\r\\n Enter to confirm · Esc to cancel"), 200); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await page.getByRole("button", { name: EN.chat, exact: true }).filter({ visible: true }).first().click();
+    const size = () => page.evaluate(() => window.__sizes[window.__sizes.length - 1] ?? [0, 0]);
+    await page.waitForTimeout(700);
+    const [narrow] = await size();
+    ok("the terminal is narrow at first", narrow > 0 && narrow < 60, await size());
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    await box.fill("/model x");
+    await box.press("Enter");
+    ok("it has room while the list is open", await until(async () => { const [c, r] = await size(); return c >= 80 && r >= 28; }), await size());
+    await page.waitForTimeout(800);
+    await page.evaluate(() => window.__demo.out("s3", "\x1b[2J\x1b[H❯ hello\r\n\r\n⏺ Hi\r\n\r\n" + "─".repeat(40) + "\r\n❯ \r\n" + "─".repeat(40) + "\r\n  auto mode on"));
+    ok("and is as before once it is closed", await until(async () => Math.abs((await size())[0] - narrow) <= 1, 6), [narrow, await size()]);
+  }),
+  // The columns must not depend on how a letter is rounded to pixels, as on a screen that is not Retina.
+  test("list-has-room-large", { width: 900, setup: `localStorage.setItem("reynr.settings.v1", JSON.stringify({ ...JSON.parse(localStorage.getItem("reynr.settings.v1") ?? "{}"), fontSize: 15, fontFamily: "menlo" })); const quick = window.__TAURI_INTERNALS__.invoke; window.__sizes = []; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "resize_session" && a.sessionId === "s3") window.__sizes.push([a.cols, a.rows]); if (c === "prompt_session") { setTimeout(() => window.__demo.out("s3", "\\x1b[2J\\x1b[H Select a model\\r\\n ❯ 1. One\\r\\n   2. Two\\r\\n\\r\\n Enter to confirm · Esc to cancel"), 200); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await page.getByRole("button", { name: EN.chat, exact: true }).filter({ visible: true }).first().click();
+    const size = () => page.evaluate(() => window.__sizes[window.__sizes.length - 1] ?? [0, 0]);
+    await page.waitForTimeout(700);
+    const [narrow] = await size();
+    ok("the terminal is narrow at first", narrow > 0 && narrow < 60, await size());
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    await box.fill("/model x");
+    await box.press("Enter");
+    ok("it has room while the list is open", await until(async () => { const [c, r] = await size(); return c >= 80 && r >= 28; }), await size());
+    await page.waitForTimeout(800);
+    await page.evaluate(() => window.__demo.out("s3", "\x1b[2J\x1b[H❯ hello\r\n\r\n⏺ Hi\r\n\r\n" + "─".repeat(40) + "\r\n❯ \r\n" + "─".repeat(40) + "\r\n  auto mode on"));
+    ok("and is as before once it is closed", await until(async () => Math.abs((await size())[0] - narrow) <= 1, 6), [narrow, await size()]);
+  }),
+
+  // A shell that was left can't be used again, so it goes. An agent stays, with its conversation.
+  test("shell-exit", { setup: `for (const [i, c] of [[0, null], [1, "claude"]]) { const q = structuredClone(window.__demo.metas[2]); q.session_id = "q" + i; q.project_id = "__kitdeck_quick_chat__"; q.title = c ? "Claude Code" : "Shell"; q.command = c; q.status.status = "idle"; window.__demo.metas.push(q); }` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("q0").click();
+    await page.waitForTimeout(600);
+    const exit = (id) => page.evaluate((id) => window.__demo.emit("pty-exit", { session_id: id, code: 0 }), id);
+    await exit("q0");
+    ok("the shell is gone from the list", await until(async () => (await t.row("q0").count()) === 0));
+    await t.row("q1").click();
+    await page.waitForTimeout(600);
+    await exit("q1");
+    await page.waitForTimeout(500);
+    ok("an agent stays", (await t.row("q1").count()) === 1);
   }),
 
   // A list that a command opens is no question before the start, though it looks like one.
@@ -904,6 +1243,132 @@ await Promise.all([
     t.ok("an answered one says neither", !/Went on|without/.test(await turn("Next one").innerText()));
   }),
 
+  // Taken up while a question was open, the next message shares the record of the work.
+  test("went-on-changes", { setup: `const D = window.__demo, from = Date.now() - 6e5, T = (s) => new Date(from + s * 1000).toISOString(); D.metas[2].status.status = "done";
+    const turn = (prompt, at, ended, reply, n) => ({ prompt, reply, at: T(at), ended: T(ended), tools: 1, steps: [], helpers: [], from: n });
+    D.talk = [turn("Write a line", 0, 2, "", 0), turn("Hello", 2.3, 24, "Written", 100)]; const base = D.turns[0];
+    D.turns = [{ ...structuredClone(base), id: "one", commit: "one", ref_name: "refs/reynr/turns/one", created_at: Math.floor(from / 1000) + 24, turn: { ...base.turn, session: "s3", together: [], started_ms: from + 300, ended_ms: from + 24000 } }];` }, async (t) => {
+    await chat(t, EN);
+    const cards = (text) => t.page.locator(".reynr-chat article").filter({ hasText: text }).getByRole("region", { name: "Files this task changed" });
+    t.ok("the changes are below the last message", await until(async () => (await cards("Hello").count()) === 1, 5));
+    await t.page.waitForTimeout(3000);
+    t.ok("and only there", (await cards("Write a line").count()) === 0 && (await cards("Hello").count()) === 1);
+    // The file tree shows an undo at once, not with its next look around.
+    await t.page.evaluate(() => { const quick = window.__TAURI_INTERNALS__.invoke; window.__looks = 0; window.__TAURI_INTERNALS__.invoke = async (c, ...a) => { if (c === "list_project_files") window.__looks = window.__looks || Date.now(); if (c === "git_undo_turn") { window.__looks = 0; window.__undone = Date.now(); return { conflicts: [], undone: 1, ref_name: "refs/reynr/turns/back" }; } return quick(c, ...a); }; });
+    await t.page.getByRole("button", { name: "Files", exact: true }).first().click().catch(() => {});
+    // Just after one of its regular looks, so that the next one is not taken for it.
+    await t.page.evaluate(() => { window.__looks = 0; });
+    await until(() => t.page.evaluate(() => window.__looks), 7);
+    await t.page.waitForTimeout(300);
+    await cards("Hello").getByRole("button", { name: "Undo only this" }).click();
+    await until(() => t.page.evaluate(() => window.__looks && window.__undone), 6);
+    const looked = await t.page.evaluate(() => window.__looks - window.__undone);
+    t.ok("the file tree looks again after an undo", looked >= 0 && looked < 900, looked);
+  }),
+
+  // The box grows while something long is written. What was in view at the end stays there.
+  test("box-grows", { setup: `window.__demo.metas[2].status.status = "done"; const T = (s) => new Date(1767000000000 + s * 1000).toISOString();
+    window.__demo.talk = Array.from({ length: 8 }, (_, i) => ({ prompt: "Question " + i, reply: "Answer " + i + "\\n\\nMore words", at: T(i * 100), ended: T(i * 100 + 9), tools: 0, steps: [], helpers: [], from: i * 100 }));` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    await page.getByText("Answer 7").waitFor();
+    await page.waitForTimeout(600);
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    const left = () => page.evaluate(() => { const c = [...document.querySelectorAll(".reynr-chat")].find((e) => e.clientHeight); return Math.round(c.scrollHeight - c.scrollTop - c.clientHeight); });
+    ok("it is at its end", (await left()) <= 3, await left());
+    await box.click();
+    for (let i = 0; i < 6; i++) { await box.pressSequentially("line " + i); await box.press("Shift+Enter"); }
+    await page.waitForTimeout(300);
+    ok("and stays there while the box grows", (await left()) <= 3, await left());
+    await box.fill("");
+    await page.waitForTimeout(300);
+    ok("and when it is small again", (await left()) <= 3, await left());
+    // Further up, the place of the reader is kept.
+    await page.locator(".reynr-chat").filter({ visible: true }).hover();
+    await page.mouse.wheel(0, -200);
+    await page.waitForTimeout(500);
+    const y = () => page.getByText("Answer 5").evaluate((e) => Math.round(e.getBoundingClientRect().top));
+    const before = await y();
+    await box.fill("a\nb\nc\nd\ne");
+    await page.waitForTimeout(300);
+    ok("further up nothing moves", Math.abs((await y()) - before) <= 2, [before, await y()]);
+  }),
+
+  // Too narrow for side by side, a split to the right is drawn below. It says so, once.
+  test("split-narrow", { width: 900 }, async (t) => {
+    const { page, ok } = t;
+    const said = page.getByText("Split below, as there is little room");
+    const apart = () => page.evaluate(() => { const [a, b] = [...document.querySelectorAll("[data-session-pane]")].filter((e) => e.checkVisibility() && e.getBoundingClientRect().width > 0).map((e) => e.getBoundingClientRect()); return a && b ? (Math.abs(a.top - b.top) < 3 ? "right" : "below") : "one"; });
+    await t.row("s1").click();
+    await t.row("s2").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Open on the right" }).click();
+    ok("it is below", await until(async () => (await apart()) === "below"), await apart());
+    ok("and that is said", await until(async () => (await said.count()) === 1), await said.count());
+    await page.setViewportSize({ width: 1500, height: 780 });
+    ok("with more room it is on the right", await until(async () => (await apart()) === "right"), await apart());
+    await said.waitFor({ state: "detached", timeout: 12000 });
+    await page.setViewportSize({ width: 900, height: 780 });
+    await until(async () => (await apart()) === "below");
+    await page.waitForTimeout(500);
+    ok("it is not said again for the same split", (await said.count()) === 0);
+  }),
+
+  test("split-wide", { width: 1500 }, async (t) => {
+    await t.row("s1").click();
+    await t.row("s2").click({ button: "right" });
+    await t.page.getByRole("menuitem", { name: "Open on the right" }).click();
+    await t.page.waitForTimeout(800);
+    t.ok("nothing is said with enough room", (await t.page.getByText("Split below").count()) === 0);
+  }),
+
+  // Two tasks side by side stay so, whichever is pressed after a look at another project.
+  test("split-comes-back", { setup: `window.__demo.metas.push({ ...window.__demo.metas[0], session_id: "s9", project_id: "p2", title: "Elsewhere", cwd: "/Users/me/projects/docs" });` }, async (t) => {
+    const { page, ok } = t;
+    const shown = () => page.evaluate(() => [...document.querySelectorAll("[data-session-pane]")].filter((e) => e.checkVisibility() && e.getBoundingClientRect().width > 0).map((e) => e.dataset.sessionPane).sort().join());
+    await t.row("s1").click();
+    await t.row("s2").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Open on the right" }).click();
+    ok("two are shown", await until(async () => (await shown()) === "s1,s2"), await shown());
+    await t.row("s2").click();
+    await page.waitForTimeout(300);
+    ok("also after pressing the other", (await shown()) === "s1,s2", await shown());
+    if (!(await t.row("s9").count())) await t.row("p2").click();
+    await t.row("s9").click();
+    ok("another project is alone", await until(async () => (await shown()) === "s9"), await shown());
+    await t.row("s1").click();
+    ok("both are back", await until(async () => (await shown()) === "s1,s2"), await shown());
+  }),
+
+  // Next to another task the chat is narrow. What the agent suggests must stay readable.
+  test("narrow-suggestion", { width: 900, setup: `window.__demo.screens.s3 += '${"─".repeat(40)}\\r\\n❯ \\x1b[7mr\\x1b[27m\\x1b[2mun the tests\\x1b[0m\\r\\n${"─".repeat(40)}\\r\\n  auto mode on\\r\\n';` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    await t.row("s2").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Open on the right" }).click();
+    const use = page.getByRole("button", { name: "Tab to use" }).filter({ visible: true });
+    await use.waitFor();
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    const m = await box.evaluate((e) => ({ width: e.clientWidth, card: e.closest(".reynr-card").clientWidth }));
+    ok("the message box has room for it", m.width >= 110, m);
+    const add = page.getByRole("button", { name: "+ Add" }).filter({ visible: true });
+    const cut = await add.evaluate((e) => { const r = e.getBoundingClientRect(), c = e.closest(".reynr-card").getBoundingClientRect(); return { right: Math.round(c.right - r.right), hit: document.elementFromPoint(r.right - 3, r.top + r.height / 2) === e }; });
+    ok("a quick prompt can be added without scrolling", cut.right >= 0 && cut.hit, cut);
+  }),
+
+  // Stopped by the user, the chat says so at once, not only when the next message comes.
+  test("stopped", { setup: `window.__demo.metas[2].status.status = "idle"; const T = (s) => new Date(1767000000000 + s * 1000).toISOString();
+    const one = (i, more) => ({ prompt: "Question " + i, reply: "", at: T(i * 100), ended: T(i * 100 + 1), tools: 1, steps: [{ kind: "run", label: "sleep", detail: null, at: T(i * 100), ended: T(i * 100 + 1), failed: false }], helpers: [], from: i * 100, ...more });
+    window.__demo.talk = [one(1, { cut: true, stopped: true }), one(2, { cut: true }), one(3, { stopped: true })];` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    const texts = () => page.locator(".reynr-chat article").allInnerTexts();
+    await page.getByText("Question 3").waitFor();
+    const all = await texts();
+    ok("the first says it was stopped", all[0].includes("You stopped it"), all[0]);
+    ok("one that only ended does not", all[1].includes("Ended without an answer"), all[1]);
+    ok("the last one says it without a next message", all[2].includes("You stopped it"), all[2]);
+  }),
+
   // Markdown has no way to break a line in a table, so models write <br>.
   test("answer-tags", { setup: `window.__demo.talk = [{ prompt: "List", reply: "| | How |\\n|---|---|\\n| 1 | First \`/mo\`<br>Then \`Enter\`<br/>Last |\\n\\nPress <kbd>Esc</kbd>, H<sub>2</sub>O, <b>bold</b>, \`<br>\` in code, <img src=\\"https://example.com/x.png\\">\\n\\n<details>\\n<summary>More</summary>\\n\\nInside\\n\\n</details>", at: new Date(1767000000000).toISOString(), ended: new Date(1767000060000).toISOString(), tools: 0, steps: [], helpers: [], from: 0 }];` }, async (t) => {
     await t.row("s3").click();
@@ -967,6 +1432,52 @@ await Promise.all([
     ok("dragged with the mouse", (await page.evaluate(() => window.__copied)) === "3. first `code`\n4. **second**\n   - inner\n   - other\n5. third", await page.evaluate(() => window.__copied ?? null));
   }),
 
+  // Pressing a line again and again selects it up to the start of what comes next, outside of the code.
+  test("copy-line", { setup: `window.__demo.talk = [{ prompt: "How?", reply: ${JSON.stringify("Run this:\n\n```sh\ncd shop\nnpm install\nnpm run remove --yes\n```\n\nThen this one:\n\n```sh\nnpm test\n```\n\nDone. See `a.ts` for more.\n\n```sh\nls the-end\n```")}, at: "2026-09-23T10:10:00Z", from: 0, steps: [], more_steps: 0, helpers: [] }];` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    if (!(await page.locator(".reynr-chat").isVisible().catch(() => false))) await t.button("Chat").click();
+    // Its colors come a moment later, in place of the plain words.
+    await page.locator(".reynr-prose pre code span").first().waitFor();
+    await page.evaluate(() => window.addEventListener("copy", (e) => (window.__copied = e.clipboardData?.getData("text/plain"))));
+    for (const [line, times] of [["cd shop", 3], ["npm install", 3], ["npm run remove --yes", 3], ["npm test", 3], ["ls the-end", 3], ["Done. See", 3]]) {
+      const at = await page.evaluate((words) => {
+        const walk = document.createTreeWalker(document.querySelector(".reynr-chat"), NodeFilter.SHOW_TEXT);
+        const all = [...document.querySelectorAll(".reynr-prose pre code, .reynr-prose p")].find((e) => e.textContent.includes(words));
+        let seen = 0;
+        const from = all.textContent.indexOf(words) + 1;
+        walk.currentNode = all;
+        while (walk.nextNode()) {
+          const n = walk.currentNode;
+          if (from < seen + n.length) {
+            const r = document.createRange();
+            r.setStart(n, from - seen);
+            r.setEnd(n, from - seen + 1);
+            r.startContainer.parentElement.scrollIntoView({ block: "center" });
+            const b = r.getBoundingClientRect();
+            return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+          }
+          seen += n.length;
+        }
+      }, line);
+      await page.evaluate(() => (window.__copied = undefined));
+      await page.mouse.click(at.x, at.y, { clickCount: times });
+      await page.keyboard.press("ControlOrMeta+c");
+      await until(() => page.evaluate(() => window.__copied !== undefined), 2);
+      const got = await page.evaluate(() => window.__copied);
+      if (line !== "Done. See") {
+        const drawn = await page.evaluate(() => {
+          const range = getSelection().getRangeAt(0);
+          const box = range.getBoundingClientRect();
+          const code = document.querySelector(".reynr-prose pre code").getBoundingClientRect();
+          return { text: getSelection().toString(), wide: box.width / code.width, high: box.height };
+        });
+        ok(`only its letters are marked: "${line}"`, drawn.text === line && drawn.wide < 0.6 && drawn.high < 26, drawn);
+      }
+      if (line === "npm run remove --yes") await t.look?.("copy-line");
+      ok(`only the line "${line}"`, got === (line === "Done. See" ? "Done. See `a.ts` for more." : line), got);
+    }
+  }),
   // The copy button gives the source. Dragging over the whole answer must give the very same text.
   test("copy-same", { setup: `window.__demo.talk = ${JSON.stringify(WRITTEN.map((reply, i) => ({ prompt: `Q${i}`, reply, at: `2026-09-23T10:${10 + i}:00Z`, from: i * 10, steps: [], more_steps: 0 })))}; const write = (text) => (window.__clip = text, Promise.resolve()); Object.defineProperty(navigator, "clipboard", { value: { writeText: write, readText: async () => window.__clip } });` }, async (t) => {
     const { page, ok } = t;

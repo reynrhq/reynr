@@ -20,6 +20,15 @@ it("lets any new turn replace a message to a free agent", () => {
   expect(stillPending([{ text: "/review", after: "1", waiting: false, at: 0 }], [first, turn("2", "Review the code")])).toEqual([]);
 });
 
+it("does not take the turn of the message before for the one of the next", () => {
+  const before = { text: "hello", after: "1", waiting: true, at: 0 };
+  for (const text of ["run it", "hello"]) {
+    const next = { text, after: "1", waiting: false, at: 1 };
+    expect(stillPending([before, next], [first, turn("2", "hello")])).toEqual([next]);
+    expect(stillPending([before, next], [first, turn("2", "hello"), turn("3", text)])).toEqual([]);
+  }
+});
+
 it("knows a dropped file name again, whose Hangul the record writes another way", () => {
   const text = '"/Users/me/Desktop/스크린샷 1.png" 왜 이래?';
   const sent = [{ text: text.normalize("NFD"), after: "1", waiting: true, at: 0 }];
