@@ -59,9 +59,42 @@ export async function showCopilotUsage(): Promise<void> {
 const PROVIDERS: Record<string, string> = { anthropic: "Claude", "openai-codex": "Codex", "github-copilot": "Copilot" };
 export const providerName = (provider: string): string => PROVIDERS[provider] ?? provider;
 
+const SOURCE: Partial<Record<ReplyCli, string>> = { claude: "anthropic", codex: "openai-codex" };
+/** How far apart two CLIs may give the end of the same window, in seconds. */
+const SAME_END = 600;
+const sameEnd = (a: UsageLimit, b: UsageLimit) => a.resets_at !== null && b.resets_at !== null && Math.abs(a.resets_at - b.resets_at) <= SAME_END;
+
+/**
+ * omp writes its figures down once an hour, so they fall behind those of Claude Code or Codex for the
+ * same subscription. No account is named. It is the same one when their longest windows, which begin
+ * with the first use of an account, end together. Then both show what was reported last.
+ */
+export function sameSubscription(list: CliUsage[]): CliUsage[] {
+  const longest = (u: CliUsage) => u.limits.reduce<UsageLimit | null>((most, l) => (most && most.minutes >= l.minutes ? most : l), null);
+  const isSame = (a: CliUsage, b: CliUsage) => {
+    const [mine, other] = [longest(a), longest(b)];
+    return mine !== null && other !== null && mine.minutes === other.minutes && sameEnd(mine, other);
+  };
+  return list.map((u) => {
+    const twin = list.find((o) => (u.cli === "omp" ? SOURCE[o.cli] !== undefined && SOURCE[o.cli] === u.provider : o.cli === "omp" && SOURCE[u.cli] !== undefined && SOURCE[u.cli] === o.provider));
+    if (!twin || !isSame(u, twin)) return u;
+    let at = u.at;
+    const limits = u.limits.map((l) => {
+      const other = twin.limits.find((t) => t.minutes === l.minutes);
+      // Within a window the figure only grows.
+      const newer = other && (sameEnd(l, other) ? other.used_percent > l.used_percent : (other.resets_at ?? 0) > (l.resets_at ?? 0));
+      if (newer) at = twin.at;
+      return newer ? other : l;
+    });
+    // What omp has not seen since the window started over is missing there.
+    for (const t of twin.limits) if (!limits.some((l) => l.minutes === t.minutes)) limits.push(t);
+    return { ...u, limits: limits.sort((a, b) => a.minutes - b.minutes), at };
+  });
+}
+
 /** Windows that have started over since the CLI reported them say nothing about now. */
 export function currentUsage(list: CliUsage[], nowSeconds: number): CliUsage[] {
-  return list
+  return sameSubscription(list)
     .map((u) => ({
       ...u,
       limits: u.limits.filter((l) =>

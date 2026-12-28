@@ -109,7 +109,7 @@ AI에게 코딩을 맡기고, 무엇이 바뀌었는지 확인하고, 마음에 
 - 상태 줄은 `~/.reynr/bin/reynr`를 거친다. 데몬을 띄운 앱이 옮겨지거나 지워지면 끊기므로 앱이 켜질 때와 사용량을 읽을 때 고친다(`repair_command`)
 - Codex: `~/.codex/sessions`의 최근 기록 끝부분에서 `rate_limits`만 읽는다. 형식은 공개된 것이 아니다
 - 열려 있는 Claude Code는 화면을 다시 그릴 때마다 자기 마지막 답변 때의 값을 다시 보낸다. 대화마다 마지막 값을 적어 두고, 달라진 값만 새 값으로 본다(`take_claude`)
-- omp: `omp usage --history --json --redact`를 1분에 한 번 실행한다. omp가 이 컴퓨터에 적어 둔 값만 나오고 이메일과 계정은 가려진다. 구독마다 한 줄이다
+- omp: `omp usage --history --json --redact`를 1분에 한 번 실행한다. omp가 이 컴퓨터에 적어 둔 값만 나오고 이메일과 계정은 가려진다. 구독마다 한 줄이다. omp는 1시간에 한 번만 적으므로 뒤처진다. 가장 긴 기간의 초기화 시각이 Claude Code나 Codex와 같으면 같은 구독으로 보고, 두 줄 모두 나중 값을 쓴다(`sameSubscription`)
 - Copilot: 값을 자기 화면에만 보여 준다. 터미널 맨 아래의 `Plan: 25% used`를 읽는다. 기본으로 꺼져 있어, 사용자가 `Copilot 사용량 켜기`를 누르고 확인했을 때만 공식 명령 `copilot config footer.showQuota on`으로 켠다
 - 이미 초기화 시각이 지난 값은 보여 주지 않는다. 설정에서 끌 수 있다
 
