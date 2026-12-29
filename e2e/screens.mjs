@@ -1110,7 +1110,7 @@ await Promise.all([
 
   // Claude Code lists the commands above its box when it has the whole screen. While it works only the slash is typed.
   test("slash-full-screen", { setup: `const line = "─".repeat(60); let text = ""; const all = ["add-dir", "compact", "mobile", "model"];
-    const draw = () => { const list = text.startsWith("/") ? all.filter((c) => c.startsWith(text.slice(1))) : []; return "\\x1b[2J\\x1b[H❯ hello\\r\\n\\r\\n⏺ Hi\\r\\n\\r\\n" + list.map((c, i) => (i ? "    /" : "  ❯ /") + c.padEnd(20) + "About " + c + "\\r\\n").join("") + line + "\\r\\n❯ " + text + "\\r\\n" + line + "\\r\\n  auto mode on"; };
+    const draw = () => { if (window.__broken) return "\\x1b[2J\\x1b[Hsomething else"; const list = text.startsWith("/") ? all.filter((c) => c.startsWith(text.slice(1))) : []; return "\\x1b[2J\\x1b[H❯ hello\\r\\n\\r\\n⏺ Hi\\r\\n\\r\\n" + list.map((c, i) => (i ? "    /" : "  ❯ /") + c.padEnd(20) + "About " + c + "\\r\\n").join("") + line + "\\r\\n❯ " + text + "\\r\\n" + line + "\\r\\n  auto mode on"; };
     window.__demo.screens.s3 = draw(); window.__typed = () => text; window.__keys = "";
     const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3" && !a.data.startsWith("\\x1b[?")) { window.__keys += a.data; for (const k of a.data.match(/\\x1b\\[.|./gs) ?? []) if (k === "\\x7f") text = text.slice(0, -1); else if (k.length === 1) text += k; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
     const { page, ok } = t;
@@ -1128,7 +1128,8 @@ await Promise.all([
     ok("types only the slash then", await page.evaluate(() => /^(\/|\x7f|\x1b\[B)*$/.test(window.__keys)), await page.evaluate(() => JSON.stringify(window.__keys)));
     await box.fill("");
     await page.waitForTimeout(400);
-    await page.evaluate(() => { window.__demo.status("s3", "done"); window.__demo.out("s3", "\x1b[2J\x1b[Hsomething else"); });
+    // A redraw of the made-up terminal that comes late must not put the box back.
+    await page.evaluate(() => { window.__demo.status("s3", "done"); window.__broken = true; window.__demo.out("s3", "\x1b[2J\x1b[Hsomething else"); });
     await page.waitForTimeout(300);
     await box.pressSequentially("/m", { delay: 60 });
     ok("says why there is no list", await until(() => page.getByRole("status").filter({ hasText: "couldn't be read" }).isVisible(), 6));
