@@ -64,6 +64,10 @@ describe("drawGraph", () => {
     expect([lane[NOW], lane.here, lane.m, lane.b, lane.a]).toEqual([0, 0, 0, 0, 0]);
     expect([lane["running x"], lane.there, lane.s2, lane.s1]).toEqual([1, 1, 1, 1]);
     expect([lanes, unplaced]).toEqual([2, 0]);
+    const color = Object.fromEntries(rows.map((r) => [r.node.id, r.color]));
+    expect([color[NOW], color.m, color.b, color.a]).toEqual([0, 0, 0, 0]);
+    expect(color.s2).toBeGreaterThan(0);
+    expect(color.s1).toBe(color.s2);
     unbroken(g, true);
   });
 
@@ -102,7 +106,13 @@ describe("drawGraph", () => {
       const records = [5, 17, 30].map((i) => record(`r${i}`, i * 10 + 5, `c${i}`));
       const g = graph({ commits, records, folders: [{ root: "/p", head: "c39", branch: "main" }, { root: "/w", head: "c37", branch: "x" }] });
       unbroken(g, true);
-      expect(drawGraph(g, true).rows).toHaveLength(44);
+      const { rows } = drawGraph(g, true);
+      expect(rows).toHaveLength(44);
+      // Lines side by side can be told apart as long as there are enough colours.
+      for (const { lines } of rows) {
+        const down = new Map(lines.filter((l) => l.part !== "in").map((l) => [l.lane, l.color]));
+        if (down.size <= 5) expect(new Set(down.values()).size).toBe(down.size);
+      }
     }
   });
 });

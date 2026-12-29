@@ -10,15 +10,15 @@ export type GraphNode =
 export interface GraphLine {
   lane: number;
   part: "through" | "in" | "out";
-  /** It belongs to the branch of the folder that is looked at. */
-  own: boolean;
+  /** 0 for the branch of the folder that is looked at, and 1 to LANE_COLORS for the others. */
+  color: number;
   /** Leads down from what isn't committed yet. */
   dashed: boolean;
 }
 export interface GraphRow {
   node: GraphNode;
   lane: number;
-  own: boolean;
+  color: number;
   lines: GraphLine[];
 }
 export interface GraphPicture {
@@ -29,6 +29,7 @@ export interface GraphPicture {
 }
 
 export const NOW = "now";
+export const LANE_COLORS = 5;
 const LATEST = Number.MAX_SAFE_INTEGER;
 
 /**
@@ -130,33 +131,42 @@ export function drawGraph(graph: GitGraph, dirty: boolean): GraphPicture {
   // The branch that is looked at is always the first line.
   const own = new Set<string>();
   for (let id: string | undefined = top; id && nodes.has(id); id = parents.get(id)![0]) own.add(id);
-  type Lane = { to: string; own: boolean; dashed: boolean } | null;
+  type Lane = { to: string; color: number; dashed: boolean } | null;
   const lanes: Lane[] = own.size > 0 ? [null] : [];
   const free = () => {
     for (let i = own.size > 0 ? 1 : 0; i < lanes.length; i++) if (!lanes[i]) return i;
     return lanes.push(null) - 1;
   };
   let widest = 1;
+  let last = 0;
+  /** The next one that no line beside it has. */
+  const newColor = () => {
+    for (let i = 0; i < LANE_COLORS; i++) {
+      last = (last % LANE_COLORS) + 1;
+      if (!lanes.some((l) => l?.color === last)) break;
+    }
+    return last;
+  };
   const rows = order.map((node): GraphRow => {
     const mine = own.has(node.id);
     const coming = lanes.flatMap((l, i) => (l?.to === node.id ? [i] : []));
     const lane = mine ? 0 : (coming[0] ?? free());
+    const color = mine ? 0 : coming.length > 0 ? lanes[lane]!.color : newColor();
     const lines: GraphLine[] = [];
-    lanes.forEach((l, i) => l && lines.push({ lane: i, part: l.to === node.id ? "in" : "through", own: l.own, dashed: l.dashed }));
+    lanes.forEach((l, i) => l && lines.push({ lane: i, part: l.to === node.id ? "in" : "through", color: l.color, dashed: l.dashed }));
     for (const i of coming) lanes[i] = null;
     parents.get(node.id)!.forEach((to, i) => {
-      const line = { to, own: mine && i === 0, dashed: node.kind === "now" };
       let run = lane;
       if (i > 0) {
         // One that leads there already is joined.
         run = lanes.findIndex((l) => l?.to === to);
         if (run < 0) run = free();
       }
-      lanes[run] ??= line;
-      lines.push({ lane: run, part: "out", own: line.own, dashed: line.dashed });
+      const line = (lanes[run] ??= { to, color: i === 0 ? color : newColor(), dashed: node.kind === "now" });
+      lines.push({ lane: run, part: "out", color: line.color, dashed: line.dashed });
     });
     widest = Math.max(widest, lane + 1, ...lines.map((l) => l.lane + 1));
-    return { node, lane, own: mine, lines };
+    return { node, lane, color, lines };
   });
   return { rows, lanes: widest, unplaced };
 }

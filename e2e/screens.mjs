@@ -1962,6 +1962,8 @@ await Promise.all([
     ok("the work that goes on is on its own branch", at("Fix the coupon") >= 0 && at("Fix the coupon") < at("Show the price with tax"), list);
     ok("a task that was committed is in its commit only", !list.some((x) => x.startsWith("login")), list);
     ok("shows branches and tags", /main/.test(await graph.innerText()) && /v1\.2\.0/.test(await graph.innerText()));
+    const colors = await graph.locator("svg path[d*='V']").evaluateAll((all) => [...new Set(all.map((e) => getComputedStyle(e).stroke))]);
+    ok("every branch has a colour of its own", colors.length >= 3, colors);
     if (pictures) await page.screenshot({ path: join(pictures, "graph-view.png") });
     const row = (x) => graph.locator("[data-node]").filter({ has: page.locator(`button[title*="${x}"]`) }).first();
     await row("Add the sign-in screen").locator("button").first().click();

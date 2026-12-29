@@ -8,6 +8,8 @@ import { getCheckpointChanges, type ChangedFile, type GitCheckpoint, type GitGra
 
 const ROW = 46;
 const MID = ROW / 2;
+/** Of the branches, by their number in the picture. */
+const COLORS = ["text-blue-400", "text-graph-1", "text-graph-2", "text-graph-3", "text-graph-4", "text-graph-5"];
 
 /** Commits, branches, and what agents did between them, newest first. */
 export function HistoryGraph({
@@ -103,10 +105,11 @@ function Row({
 }) {
   const { lang } = record;
   const { node, lane, lines } = row;
-  const { title, sub, refs, icon, work } = describe(node, lang);
+  const { title, sub, refs, icon, work, own } = describe(node, lang);
   const at = x(lane);
   const below = lines.filter((l) => l.part !== "in");
-  const color = row.own ? "text-blue-400" : "text-zinc-500";
+  const color = own ?? COLORS[row.color];
+  const hollow = node.kind === "now" || (node.kind === "commit" && node.commit.parents.length > 1 && !icon);
   return (
     <div data-node={node.id} className={`relative rounded-lg ${open ? "bg-zinc-800/50" : ""}`}>
       <svg aria-hidden="true" width={width} height={ROW} className="absolute left-0 top-0 pointer-events-none" fill="none" strokeWidth="2">
@@ -120,13 +123,13 @@ function Row({
           <span
             key={`${l.part}${l.lane}`}
             aria-hidden="true"
-            className={`absolute bottom-0 border-l-2 pointer-events-none ${l.dashed ? "border-dashed" : ""} ${l.own ? "border-blue-400" : "border-zinc-500"}`}
+            className={`absolute bottom-0 border-l-2 pointer-events-none border-current ${l.dashed ? "border-dashed" : ""} ${COLORS[l.color]}`}
             style={{ left: x(l.lane) - 1, top: ROW }}
           />
         ))}
       <span
         aria-hidden="true"
-        className={`absolute z-10 rounded-full border-2 border-current flex items-center justify-center pointer-events-none ${color} ${icon || node.kind !== "commit" || node.commit.parents.length > 1 ? "bg-zinc-900" : "bg-current"}`}
+        className={`absolute z-10 rounded-full border-2 border-current flex items-center justify-center pointer-events-none [&>svg]:text-zinc-950 ${color} ${hollow ? "bg-zinc-900" : "bg-current"}`}
         style={icon ? { left: at - 11, top: MID - 11, width: 22, height: 22 } : { left: at - 6, top: MID - 6, width: 12, height: 12 }}
       >
         {icon}
@@ -142,7 +145,7 @@ function Row({
         <span className="w-full min-w-0 flex items-center gap-1.5">
           <span className="min-w-0 truncate text-[13px] text-zinc-100">{title}</span>
           {refs.slice(0, 2).map((r) => (
-            <span key={`${r.kind}${r.name}`} title={r.name} className={`shrink-0 max-w-24 truncate px-1.5 rounded-md bg-zinc-800 text-[11px] leading-[18px] ${color}`}>
+            <span key={`${r.kind}${r.name}`} title={r.name} className={`shrink-0 max-w-24 truncate px-1.5 rounded-md bg-current/15 text-[11px] leading-[18px] ${r.kind === "tag" ? "text-graph-mark" : COLORS[row.color]}`}>
               {r.name}
             </span>
           ))}
@@ -173,7 +176,7 @@ function Line({ line, from, node }: { line: GraphLine; from: number; node: numbe
       : line.part === "in"
         ? from === node ? `M${from} 0V${MID}` : `M${from} 0C${from} ${MID * 0.7} ${node} ${MID * 0.3} ${node} ${MID}`
         : from === node ? `M${from} ${MID}V${ROW}` : `M${node} ${MID}C${node} ${MID * 1.7} ${from} ${MID * 1.3} ${from} ${ROW}`;
-  return <path d={d} stroke="currentColor" strokeDasharray={line.dashed ? "3 4" : undefined} className={line.own ? "text-blue-400" : "text-zinc-500"} />;
+  return <path d={d} stroke="currentColor" strokeDasharray={line.dashed ? "3 4" : undefined} className={COLORS[line.color]} />;
 }
 
 const agentIcon = (command: string | null | undefined) => <SessionKindIcon command={command ?? undefined} className="w-3 h-3" />;
@@ -181,20 +184,21 @@ const agentIcon = (command: string | null | undefined) => <SessionKindIcon comma
 function describe(node: GraphNode, lang: RecordProps["lang"]) {
   const isKo = lang === "ko";
   const when = (seconds: number) => formatRelativeTime(seconds, isKo);
-  const plain = { refs: [] as { name: string; kind: string }[], work: null as string | null };
+  const plain = { refs: [] as { name: string; kind: string }[], work: null as string | null, own: null as string | null };
   if (node.kind === "now") return { ...plain, title: tr(lang, "커밋하지 않은 변경", "Uncommitted changes"), sub: tr(lang, "지금", "Now"), icon: null };
   if (node.kind === "running") {
     const { turn } = node;
-    return { ...plain, title: displaySessionTitle(lang, turn.title), sub: cliName(turn.command), icon: agentIcon(turn.command), work: tr(lang, "작업 중", "Working") };
+    return { ...plain, title: displaySessionTitle(lang, turn.title), sub: cliName(turn.command), icon: agentIcon(turn.command), own: "text-sky-400", work: tr(lang, "작업 중", "Working") };
   }
   if (node.kind === "record") {
     const { turn, label, created_at } = node.record;
-    if (!turn) return { ...plain, title: displayCheckpointLabel(lang, label), sub: `${tr(lang, "체크포인트", "Checkpoint")} · ${when(created_at)}`, icon: <LineIcon name="flag" className="w-3 h-3" /> };
+    if (!turn) return { ...plain, title: displayCheckpointLabel(lang, label), sub: `${tr(lang, "체크포인트", "Checkpoint")} · ${when(created_at)}`, icon: <LineIcon name="flag" className="w-3 h-3" />, own: "text-graph-mark" };
     const undone = turn.kind === "undo";
     return {
       ...plain,
       title: turnTitle(turn, isKo),
       sub: `${undone ? tr(lang, "되돌리기", "Undo") : displaySessionTitle(lang, turn.title)} · ${when(created_at)}${turn.interrupted ? tr(lang, " · 중단됨", " · interrupted") : ""}`,
+      own: undone ? "text-zinc-500" : null,
       icon: undone ? <LineIcon name="restore" className="w-3 h-3" /> : agentIcon(turn.command),
     };
   }

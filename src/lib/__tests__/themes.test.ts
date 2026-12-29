@@ -1,3 +1,5 @@
+// @ts-expect-error The app has no types of Node, where only the tests run.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { oklch, PALETTE_IDS, paletteTokens, terminalTheme, toPaletteId } from "../themes";
 import { replyCli } from "../terminalText";
@@ -44,6 +46,28 @@ describe("colour themes", () => {
       });
     }
   }
+});
+
+describe("graph colours", () => {
+  const css: string = readFileSync("src/index.css", "utf8");
+  const [dark, light] = css.split('html[data-theme="light"] {');
+  const values = (part: string) => [...part.matchAll(/--color-(graph-[\w]+): (#\w{6});/g)].map((m) => [m[1], m[2]]);
+  /** The names of branches stand on a pale ground of their own colour. */
+  const tint = (color: string, ground: string) =>
+    "#" + [1, 3, 5].map((i) => Math.round(parseInt(color.slice(i, i + 2), 16) * 0.15 + parseInt(ground.slice(i, i + 2), 16) * 0.85).toString(16).padStart(2, "0")).join("");
+  for (const [tone, part, ground] of [["dark", dark, "#111415"], ["light", light, "#fafbfb"]] as const) {
+    it(`${tone} can be read and told apart`, () => {
+      const all = values(part);
+      expect(all).toHaveLength(6);
+      expect(new Set(all.map(([, v]) => v)).size).toBe(6);
+      for (const [name, value] of all) expect(contrast(value, tint(value, ground)), name).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+  it("none looks like the accent of a theme", () => {
+    expect(paletteTokens("violet", "dark")["--color-graph-1"]).toBeDefined();
+    expect(paletteTokens("ocean", "light")["--color-graph-3"]).toBeDefined();
+    expect(paletteTokens("ocean", "light")["--color-graph-1"]).toBeUndefined();
+  });
 });
 
 describe("replyCli", () => {

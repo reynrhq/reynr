@@ -112,7 +112,7 @@ const GROUPS = [
           ["<b>이 작업만 되돌리기</b>를 누릅니다.", "Press <b>Undo only this task</b>."]) +
         p("AI가 터미널 명령으로 바꾼 파일도 함께 되돌립니다.", "Files the agent changed with terminal commands are included.") +
         h("graph", "그래프 보기", "Read the graph") +
-        p("커밋과 브랜치 사이에 AI가 한 작업과 체크포인트를 보여 줍니다. 민트색 줄이 지금 보고 있는 브랜치입니다. 커밋을 누르면 바뀐 파일과 그 커밋에 들어간 작업이 나옵니다.", "It shows what agents did, and your checkpoints, between commits and branches. The mint line is the branch you are on. Press a commit to see its files and the tasks that went into it.") +
+        p("커밋과 브랜치 사이에 AI가 한 작업과 체크포인트를 보여 줍니다. 브랜치마다 색이 다르고, 맨 왼쪽 줄이 지금 보고 있는 브랜치입니다. 커밋을 누르면 바뀐 파일과 그 커밋에 들어간 작업이 나옵니다.", "It shows what agents did, and your checkpoints, between commits and branches. Every branch has its own colour, and the leftmost line is the one you are on. Press a commit to see its files and the tasks that went into it.") +
         p("시간 순서로만 보려면 <b>목록</b>을, 직접 저장한 것만 보려면 <b>체크포인트</b>를 누릅니다.", "Press <b>List</b> for a plain list by time, or <b>Checkpoints</b> for the ones you saved.") +
         h("overlap", "같은 곳이 또 바뀌었다면", "If the same lines changed again") +
         p("겹친 파일을 먼저 알려 주고, 정하기 전에는 아무것도 바꾸지 않습니다. <b>나머지만 되돌리기</b>를 누르면 겹친 파일은 그대로 둡니다.", "Reynr lists those files first and changes nothing until you decide. <b>Undo the rest</b> leaves them alone.") +
