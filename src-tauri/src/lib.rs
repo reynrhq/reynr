@@ -11,6 +11,7 @@ mod daemon_client;
 mod files;
 mod gh;
 mod git;
+mod graph;
 mod history;
 mod launch;
 mod main_only;
@@ -263,6 +264,7 @@ pub fn run() {
             git::git_create_checkpoint,
             git::git_list_checkpoints,
             git::git_restore_checkpoint,
+            graph::git_graph,
             git::git_checkpoint_changes,
             git::git_checkpoint_file,
             git::git_delete_checkpoint,

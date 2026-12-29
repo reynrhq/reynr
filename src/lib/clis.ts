@@ -46,6 +46,11 @@ export const AGENT_CLIS: {
   },
 ];
 
+/** The short name of an agent, or the command itself for one the user added. */
+export function cliName(command: string | null | undefined): string {
+  return AGENT_CLIS.find((c) => c.id === command)?.short ?? command?.split(" ")[0] ?? "";
+}
+
 /** PowerShell may refuse npm's script but not its .cmd. */
 export function installCommand(id: CliId, windows: boolean): string {
   if (id === "omp" && windows) return "irm https://omp.sh/install.ps1 | iex";

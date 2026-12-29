@@ -1934,6 +1934,60 @@ await Promise.all([
     ok("the terminal still shows its text", await until(async () => (await rows.count()) === 1, 10), await rows.count());
   }),
 
+  // Commits, branches and a task's folder around the three records of the demo.
+  test("graph", {
+    setup: `const s = Math.floor(Date.now()/1000), c = (id, ago, parents, title, more) => ({ id: id.repeat(40), parents: parents.map((p) => p.repeat(40)), time: s - ago*60, title, author: "Minsu", mine: true, refs: [], turns: [], ...more });
+      const F = __demo.turns[2].files;
+      __demo.commitFiles = { ["b".repeat(40)]: { files: F.slice(0, 1) }, ["d".repeat(40)]: { files: F } };
+      __demo.graph = () => ({ more: true,
+        commits: [
+          c("a", 8, ["b"], "Show the price with tax", { refs: [{ name: "feature/pay", kind: "branch" }], author: "Jiwoo", mine: false }),
+          c("b", 10, ["d"], "Add the sign-in screen", { refs: [{ name: "main", kind: "branch" }], turns: [{ ref_name: "refs/reynr/turns/t1", whole: false }] }),
+          c("d", 50, ["e", "f"], "Merge the new layout", { refs: [{ name: "v1.2.0", kind: "tag" }] }),
+          c("f", 70, ["e"], "New layout"),
+          c("e", 90, ["0"], "Set up the project"),
+        ],
+        folders: [{ root: __demo.P, head: "b".repeat(40), branch: "main" }, { root: "/w/pay", head: "a".repeat(40), branch: "feature/pay" }],
+        running: [{ kind: "turn", title: "Fix the coupon", command: "codex", session: "s9", root: "/w/pay", started_ms: Date.now(), ended_ms: 0, files: 0, names: [], together: [], interrupted: false }] });`,
+  }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s1").click();
+    await t.button("History").click();
+    const graph = page.locator("[data-graph]");
+    await graph.waitFor();
+    const titles = () => graph.locator("[data-node] > button").evaluateAll((all) => all.map((b) => b.title));
+    const list = await titles();
+    const at = (x) => list.findIndex((y) => y.includes(x));
+    ok("what isn't committed is on top of its branch", at("Uncommitted changes") >= 0 && at("Uncommitted changes") < at("checkout.ts") && at("checkout.ts") < at("Pricing.tsx") && at("Pricing.tsx") < at("Add the sign-in screen"), list);
+    ok("the work that goes on is on its own branch", at("Fix the coupon") >= 0 && at("Fix the coupon") < at("Show the price with tax"), list);
+    ok("a task that was committed is in its commit only", !list.some((x) => x.startsWith("login")), list);
+    ok("shows branches and tags", /main/.test(await graph.innerText()) && /v1\.2\.0/.test(await graph.innerText()));
+    if (pictures) await page.screenshot({ path: join(pictures, "graph-view.png") });
+    const row = (x) => graph.locator("[data-node]").filter({ has: page.locator(`button[title*="${x}"]`) }).first();
+    await row("Add the sign-in screen").locator("button").first().click();
+    ok("opens the files of a commit", await until(async () => (await t.calls("git_checkpoint_changes")).some((c) => c.refName === "b".repeat(40) && !c.since)));
+    await graph.getByText("Tasks in this commit").waitFor();
+    await graph.locator('button[title*="Show changed files"]').first().click();
+    await graph.getByRole("button", { name: "Undo only this task" }).waitFor();
+    if (pictures) await page.screenshot({ path: join(pictures, "graph-open.png") });
+    ok("nothing is wider than the panel", await graph.evaluate((e) => e.scrollWidth <= e.clientWidth), await graph.evaluate((e) => [e.scrollWidth, e.clientWidth]));
+    await graph.getByRole("button", { name: "Undo only this task" }).click();
+    ok("undoes one task of a commit", await until(async () => (await t.calls("git_undo_turn"))[0]?.refName === "refs/reynr/turns/t1"));
+    ok("the undo joins the graph", await until(async () => (await titles()).some((x) => x.startsWith("Undid"))));
+    await row("Merge the new layout").locator("button").first().click();
+    await row("Merge the new layout").locator('button[title*="Compare side by side"]').first().click();
+    ok("compares a file of a commit", await until(async () => (await t.calls("git_checkpoint_file")).some((c) => c.refName === "d".repeat(40))));
+    await page.getByText("Before the commit").waitFor();
+    await graph.getByRole("button", { name: "Show older commits" }).click();
+    ok("reads older commits", await until(async () => (await t.calls("git_graph")).some((c) => c.limit === 400)));
+    await page.getByRole("button", { name: "List", exact: true }).click();
+    ok("the list is still there", await until(async () => (await graph.count()) === 0 && (await page.locator('button[title*="Show changed files"]').count()) >= 3));
+    await page.reload();
+    await t.row("s1").click();
+    await t.button("History").click();
+    ok("the choice is kept", (await page.getByRole("button", { name: "List", exact: true }).getAttribute("aria-pressed")) === "true");
+  }),
+
   test("tell-history", {}, async (t) => {
     const { page, ok } = t;
     await t.row("s1").click();

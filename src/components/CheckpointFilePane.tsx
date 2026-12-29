@@ -123,6 +123,10 @@ export default function CheckpointFilePane({
     ? isKo
       ? [checkpoint.turn ? "이 작업이 끝났을 때" : "체크포인트", "지금"]
       : [checkpoint.turn ? "When this task ended" : "Checkpoint", "Now"]
+    : checkpoint.commit
+      ? isKo
+        ? ["커밋 전", "커밋"]
+        : ["Before the commit", "Commit"]
     : checkpoint.turn
       ? isKo
         ? ["작업 전", "작업 후"]

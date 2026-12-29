@@ -330,6 +330,18 @@ fn resolve_checkpoint(dir: &Path, ref_name: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Something to look at: a checkpoint, a recorded task, or a commit by its full hash.
+fn resolve_shown(dir: &Path, name: &str) -> Result<String, String> {
+    if !matches!(name.len(), 40 | 64) || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return resolve_checkpoint(dir, name);
+    }
+    let out = run_git(dir, &["rev-parse", "--verify", "-q", &format!("{name}^{{commit}}")])?;
+    if !out.status.success() {
+        return Err("reynr:record-not-found".to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
 /// The commit a checkpoint was made on, or an empty tree in a repository without commits.
 fn checkpoint_base(dir: &Path, commit: &str) -> Result<String, String> {
     let parent = run_git(dir, &["rev-parse", "--verify", "-q", &format!("{commit}^")])?;
@@ -348,7 +360,7 @@ fn git_checkpoint_changes_sync(
     since: bool,
 ) -> Result<Vec<ChangedFile>, String> {
     let dir = Path::new(&project_dir);
-    let commit = resolve_checkpoint(dir, &ref_name)?;
+    let commit = resolve_shown(dir, &ref_name)?;
     let (before, after) = if since {
         (commit, snapshot_tree(dir)?)
     } else {
@@ -396,7 +408,7 @@ fn git_checkpoint_file_sync(
 ) -> Result<GitCheckpointFile, String> {
     let dir = Path::new(&project_dir);
     check_rel_path(&file_path)?;
-    let commit = resolve_checkpoint(dir, &ref_name)?;
+    let commit = resolve_shown(dir, &ref_name)?;
     let (before, before_unsupported) = read_blob(dir, &checkpoint_base(dir, &commit)?, &file_path)?;
     let (content, content_unsupported) = read_blob(dir, &commit, &file_path)?;
     Ok(GitCheckpointFile {
@@ -661,13 +673,23 @@ pub(crate) fn git_list_checkpoints_sync(project_dir: String) -> Result<Vec<GitCh
     if !dir.is_dir() || !is_git_repo(dir) {
         return Ok(Vec::new());
     }
+    // Worktrees share their refs, but a record only makes sense in the folder it was made in.
+    let root = history::repo_root(dir).map(|r| r.to_string_lossy().into_owned());
+    Ok(git_list_records(dir)?
+        .into_iter()
+        .map(|(cp, _)| cp)
+        .filter(|cp| cp.turn.as_ref().is_none_or(|t| Some(&t.root) == root.as_ref()))
+        .collect())
+}
 
+/// Every record and checkpoint of the repository, newest first, each with its first parent.
+pub(crate) fn git_list_records(dir: &Path) -> Result<Vec<(GitCheckpoint, String)>, String> {
     let out = run_git(
         dir,
         &[
             "for-each-ref",
             "--sort=-committerdate",
-            "--format=%(refname)%1f%(objectname:short)%1f%(committerdate:unix)%1f%(subject)%1f%(body)%1e",
+            "--format=%(refname)%1f%(objectname)%1f%(committerdate:unix)%1f%(parent)%1f%(subject)%1f%(body)%1e",
             CHECKPOINT_REF_PREFIX,
             LEGACY_CHECKPOINT_REF_PREFIX,
             TURN_REF_PREFIX,
@@ -678,36 +700,32 @@ pub(crate) fn git_list_checkpoints_sync(project_dir: String) -> Result<Vec<GitCh
         return Ok(Vec::new());
     }
 
-    // Worktrees share their refs, but a record only makes sense in the folder it was made in.
-    let root = history::repo_root(dir).map(|r| r.to_string_lossy().into_owned());
     let mut items = Vec::new();
     for record in String::from_utf8_lossy(&out.stdout).split('\x1e') {
-        let parts: Vec<&str> = record.trim_start().splitn(5, '\x1f').collect();
-        if parts.len() < 5 {
+        let parts: Vec<&str> = record.trim_start().splitn(6, '\x1f').collect();
+        if parts.len() < 6 {
             continue;
         }
         let ref_name = parts[0].to_string();
         let turn: Option<TurnInfo> = ref_name
             .starts_with(TURN_REF_PREFIX)
-            .then(|| serde_json::from_str(parts[4].trim()).unwrap_or_default());
-        if turn.as_ref().is_some_and(|t| Some(&t.root) != root.as_ref()) {
-            continue;
-        }
+            .then(|| serde_json::from_str(parts[5].trim()).unwrap_or_default());
         let label = match &turn {
             Some(t) => t.title.clone(),
-            None => parts[3].to_string(),
+            None => parts[4].to_string(),
         };
-        items.push(GitCheckpoint {
+        let parent = parts[3].split(' ').next().unwrap_or_default().to_string();
+        items.push((GitCheckpoint {
             id: checkpoint_id(&ref_name).unwrap_or(&ref_name).to_string(),
             commit: parts[1].to_string(),
             created_at: parts[2].parse().unwrap_or(0),
             ref_name,
             label,
             turn,
-        });
+        }, parent));
     }
     // Git keeps commit times in seconds; short tasks can end within the same one.
-    items.sort_by_key(|cp| {
+    items.sort_by_key(|(cp, _)| {
         let ended = cp.turn.as_ref().map_or(0, |t| t.ended_ms);
         std::cmp::Reverse((cp.created_at, ended))
     });
@@ -1154,7 +1172,7 @@ pub async fn git_remove_worktree(
 }
 
 /// Run git with `input` on its standard input, for lists too long for a command line.
-fn run_git_with_input(dir: &Path, args: &[&str], input: &str) -> Result<std::process::Output, String> {
+pub(crate) fn run_git_with_input(dir: &Path, args: &[&str], input: &str) -> Result<std::process::Output, String> {
     let mut child = git_command(dir)
         .args(args)
         .stdin(Stdio::piped())

@@ -2481,6 +2481,7 @@ export default function App() {
                       : null
                   }
                   onOpen={(path, checkpoint) => fileTabs.open(path, "diff", undefined, checkpoint)}
+                  onOpenNow={(path) => fileTabs.open(path, "diff")}
                   onSaved={(cp) => setHistoryFocus({ refName: cp.ref_name })}
                   onNotice={showNotice}
                   agents={sessions.filter((s) => replyCli(s.command)).map((s) => s.id)}

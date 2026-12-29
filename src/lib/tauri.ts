@@ -87,6 +87,8 @@ export interface TurnInfo {
   command: string | null;
   /** Session that did the work; empty in records of older versions. */
   session?: string;
+  /** Folder it ran in, which can be a separate one of the same repository. */
+  root?: string;
   started_ms: number;
   ended_ms: number;
   files: number;
@@ -94,6 +96,43 @@ export interface TurnInfo {
   /** Tasks that worked in the same folder at the same time. */
   together: string[];
   interrupted: boolean;
+}
+
+export interface GraphRef {
+  name: string;
+  kind: "branch" | "remote" | "tag";
+}
+export interface GraphCommit {
+  id: string;
+  parents: string[];
+  /** Unix seconds. */
+  time: number;
+  title: string;
+  author: string;
+  /** Made with the name that is set in this repository. */
+  mine: boolean;
+  refs: GraphRef[];
+  /** Tasks whose changes are in it, newest first. `whole`: it holds nothing else. */
+  turns: { ref_name: string; whole: boolean }[];
+}
+export interface GraphRecord extends GitCheckpoint {
+  /** The commit its folder was at. Empty in records of older versions. */
+  head: string;
+  committed: boolean;
+}
+export interface GitGraph {
+  key: string;
+  root: string;
+  commits: GraphCommit[];
+  more: boolean;
+  folders: { root: string; head: string; branch: string | null }[];
+  records: GraphRecord[];
+  running: TurnInfo[];
+}
+
+/** Commits, branches and records. Null when it is still the one with the key `known`. */
+export async function getGitGraph(projectDir: string, limit: number, known: string | null): Promise<GitGraph | null> {
+  return invoke<GitGraph | null>("git_graph", { projectDir, limit, known });
 }
 
 export interface UndoTurnResult {

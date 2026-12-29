@@ -8,6 +8,8 @@ export interface CheckpointCompare {
   since: boolean;
   /** One recorded task: its start on the left, its end on the right. */
   turn?: boolean;
+  /** A commit: the one before it on the left. */
+  commit?: boolean;
 }
 
 export interface FileTab {

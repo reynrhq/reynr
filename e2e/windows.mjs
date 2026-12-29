@@ -494,6 +494,9 @@ async function main() {
     await sleep(1500);
     ok("files changed", read("a.txt").includes("first") && read("b.txt").includes("second") && read("c.txt").includes("third"));
     await tab("기록");
+    ok("the graph has them", await until(async () => (await panel().locator("[data-graph] [data-node^='refs/reynr/turns/']").count()) >= 3, 8), await panel().innerText());
+    ok("above the commit they were made on", await panel().locator("[data-graph] [data-node]").last().innerText().then((x) => !/a\.txt|b\.txt|c\.txt/.test(x)), await panel().innerText());
+    await panel().getByRole("button", { name: "목록", exact: true }).click();
     const rows = panel().locator('button[title*="바뀐 파일 보기"]');
     ok("three records", await until(async () => (await rows.count()) >= 3, 8), await panel().innerText());
     await panel().locator('button[title*="b.txt"]').first().click();
