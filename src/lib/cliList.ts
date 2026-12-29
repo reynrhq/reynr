@@ -477,16 +477,52 @@ export async function setScale(list: CliList, index: number, terminal: ListTermi
   return sameList(list, now);
 }
 
-/** Shows choices the terminal has no room for: one step past those it shows. */
-export async function moreItems(list: CliList, direction: "up" | "down", terminal: ListTerminal, wait = pause): Promise<boolean> {
-  if (!(await markItem(list, direction === "down" ? list.items.length - 1 : 0, terminal, wait))) return false;
-  for (let i = 0; i < Math.max(1, list.items.length - 1); i++) {
-    const before = terminal.read();
-    if (!before || before.title !== list.title || !(direction === "down" ? before.below : before.above)) break;
-    const shown = (l: CliList) => `${l.current}\n${l.items.map((x) => x.label).join("\n")}`;
-    if (!(await step(terminal, direction, (l) => l.title === list.title && shown(l) !== shown(before), wait))) return i > 0;
+/** As many choices as have a number key. */
+export const PAGE = 9;
+
+/** The first choice of the page that has the marked one. */
+export const pageOf = (list: CliList): number =>
+  list.items.length <= PAGE || list.current < PAGE ? 0 : Math.min(list.current - PAGE + 1, list.items.length - PAGE);
+
+/**
+ * Goes one page on or back from the one that starts at `start`. The terminal is moved only as far as
+ * it lacks choices for a full page. `end`: there was nothing further. Null when it did not work.
+ */
+export async function turnPage(list: CliList, start: number, direction: "up" | "down", terminal: ListTerminal, wait = pause): Promise<{ list: CliList; start: number; end: boolean } | null> {
+  const down = direction === "down";
+  const count = list.items.length;
+  const beyond = (l: CliList) => (down ? l.below : l.above);
+  /** The choice next to this page, by its place in what the terminal shows. */
+  const next = down ? Math.min(start + PAGE, count) : start - 1;
+  const has = down ? count - next : next + 1;
+  if (has >= PAGE || !beyond(list)) return has > 0 ? { list, start: down ? next : Math.max(0, start - PAGE), end: false } : null;
+
+  const edge = down ? count - 1 : 0;
+  if (!(await markItem(list, edge, terminal, wait))) return null;
+  let now = terminal.read();
+  if (!now) return null;
+  const shown = (l: CliList) => `${l.current}\n${l.items.map((x) => x.label).join("\n")}`;
+  let end = false;
+  // Every step moves the mark by one, so the choice is as far from it as it was, and one more each time.
+  const place = (l: CliList, steps: number) => l.current + (next - edge) + (down ? -steps : steps);
+  let steps = 0;
+  for (; ; ) {
+    const at = place(now, steps);
+    // One step further could take it out of sight.
+    if ((down ? now.items.length - at >= PAGE || at <= 0 : at + 1 >= PAGE || at >= now.items.length - 1) || !beyond(now)) break;
+    const before: CliList = now;
+    if (!(await step(terminal, direction, (l) => l.title === list.title && shown(l) !== shown(before), wait))) {
+      end = true;
+      break;
+    }
+    now = terminal.read();
+    if (!now || now.title !== list.title) return null;
+    steps++;
   }
-  return true;
+  const at = place(now, steps);
+  // Nothing new came: this was the last page already.
+  if (down ? at >= now.items.length : at < 0) return end ? { list: now, start: pageOf(now), end } : null;
+  return { list: now, start: Math.max(0, down ? at : at - PAGE + 1), end };
 }
 
 /** Writes in the place of what stands there, and sends it once the terminal shows exactly that. */

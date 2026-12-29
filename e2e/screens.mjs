@@ -898,7 +898,7 @@ await Promise.all([
     ok("nothing else was pressed", (await page.evaluate(() => window.__keys.filter((k) => !k.startsWith("\x1b[?")).join())) === "\x01,\x01", await page.evaluate(() => window.__keys));
   }),
   // Claude Code shows part of a long list, says how many are beyond it, and counts in the title.
-  test("list-long", { width: 1500, setup: `const rule = "▔".repeat(60); let at = 0, from = 0, open = true; const N = 30, H = 6;
+  test("list-long", { width: 1500, height: 1300, setup: `const rule = "▔".repeat(60); let at = 0, from = 0, open = true; const N = 30, H = 14;
     const draw = () => { if (at < from) from = at; if (at >= from + H) from = at - H + 1; const rows = []; for (let i = from; i < from + H; i++) rows.push((i === at ? "  ❯ " : "    ") + "Talk " + (i + 1) + "\\r\\n    1 hour ago · main" + (i === from + H - 1 ? "" : "\\r\\n"));
       return "\\x1b[2J\\x1b[H" + (open ? rule + "\\r\\n  Resume session (" + (at + 1) + " of " + N + ")\\r\\n\\r\\n  ⌕ type to search\\r\\n    shop\\r\\n" + (from ? "    ↑ " + from + " more" : "") + "\\r\\n" + rows.join("\\r\\n") + (from + H < N ? "\\r\\n    ↓ " + (N - from - H) + " more" : "") + "\\r\\n\\r\\n  enter to resume · esc to close" : "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60)); };
     window.__demo.screens.s3 = draw();
@@ -910,8 +910,8 @@ await Promise.all([
     const card = page.locator("[data-list-card]");
     ok("the list is in the chat", await until(() => card.isVisible(), 5));
     const names = () => card.locator("li").evaluateAll((all) => all.map((e) => /Talk \d+/.exec(e.innerText)?.[0]));
-    ok("each conversation is there once", (await names()).join() === Array.from({ length: 6 }, (_, i) => `Talk ${i + 1}`).join(), await names());
-    ok("they are numbered", (await card.locator("li button > span:first-child").allInnerTexts()).join() === "1,2,3,4,5,6");
+    ok("each conversation is there once", (await names()).join() === Array.from({ length: 9 }, (_, i) => `Talk ${i + 1}`).join(), await names());
+    ok("nine are shown, each with its key", (await card.locator("li button > span:first-child").allInnerTexts()).join() === "1,2,3,4,5,6,7,8,9");
     await t.look?.("list-long");
     ok("nothing is above the first", (await card.getByRole("button", { name: "Show those above" }).count()) === 0);
     // A press right after the list came was meant for something else.
@@ -924,6 +924,8 @@ await Promise.all([
       await until(async () => !(await more.count()) || (await more.isEnabled()), 5);
     }
     ok("the last one is reached", (await names()).at(-1) === "Talk 30", await names());
+    ok("the numbers begin again", (await card.locator("li button > span:first-child").allInnerTexts())[0] === "1");
+    await page.keyboard.press("ArrowUp");
     await card.getByRole("button", { name: /Talk 27/ }).click();
     ok("another than the marked one opens", await until(() => page.evaluate(() => window.__took === 27), 5), await page.evaluate(() => window.__took));
   }),

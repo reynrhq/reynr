@@ -1,5 +1,5 @@
 import { describe, expect, test, it } from "vitest";
-import { markItem, moreItems, readList, sameList, setScale, takeItem, trustedFolder, writeField, type CliList, type ListKey } from "../cliList";
+import { markItem, PAGE, readList, sameList, setScale, takeItem, trustedFolder, turnPage, writeField, type CliList, type ListKey } from "../cliList";
 import { readQuestion } from "../cliQuestion";
 import { usesTab } from "../screenKeys";
 import { listIsOpen, type ReplyCli } from "../terminalText";
@@ -152,12 +152,59 @@ describe("choosing", () => {
     expect(await markItem(models.read(), 1, models, soon)).toBe(true);
     expect(models.pressed).toEqual(["down"]);
   });
-  test("shows more only while there is more", async () => {
-    const t = terminal(read("codex /model")!);
-    t.list.below = false;
-    expect(await moreItems(t.read(), "down", t, soon)).toBe(true);
-    expect(t.pressed.every((k) => k === "down")).toBe(true);
-    expect(t.pressed).toHaveLength(7);
+  describe("nine at a time", () => {
+    /** A terminal with room for `room` of `count` choices, which moves on only when it has to. */
+    const long = (count: number, room: number, at = 0, says = true) => {
+      let from = Math.max(0, Math.min(at, count - room));
+      const pressed: ListKey[] = [];
+      return {
+        pressed,
+        read: (): CliList => ({ ...read("claude /resume")!, items: Array.from({ length: Math.min(room, count) }, (_, i) => ({ label: `c${from + i}`, note: "", checked: null, used: false })), current: at - from, above: !says || from > 0, below: !says || from + room < count }),
+        press: async (key: ListKey) => {
+          pressed.push(key);
+          at = key === "down" ? Math.min(count - 1, at + 1) : Math.max(0, at - 1);
+          if (at < from) from = at;
+          if (at >= from + room) from = at - room + 1;
+        },
+      };
+    };
+    const names = (p: { list: CliList; start: number }) => p.list.items.slice(p.start, p.start + PAGE).map((i) => Number(i.label.slice(1)));
+    const range = (a: number, b: number) => Array.from({ length: b - a }, (_, i) => a + i);
+    for (const says of [true, false])
+      for (const [count, room] of [[40, 16], [40, 9], [40, 27], [12, 12], [18, 10], [40, 6], [10, 4]])
+        test(`reaches every one of ${count} once, with room for ${room}${says ? "" : ", when the end is not said"}`, async () => {
+          const t = long(count, room, 0, says);
+          let page = { list: t.read(), start: 0, end: false };
+          const size = Math.min(PAGE, room);
+          let last = -1;
+          for (let i = 0; i < 20 && last < count - 1; i++) {
+            const now = names(page);
+            expect(now[0]).toBeLessThanOrEqual(last + 1);
+            expect(now).toEqual(range(now[0], now[0] + now.length));
+            if (now.at(-1)! < count - 1) expect(now).toEqual(range(last + 1, last + 1 + size));
+            last = now.at(-1)!;
+            if (last < count - 1) page = (await turnPage(page.list, page.start, "down", t, soon))!;
+          }
+          expect(last).toBe(count - 1);
+          let first = names(page)[0];
+          for (let i = 0; i < 20 && first > 0; i++) {
+            page = (await turnPage(page.list, page.start, "up", t, soon))!;
+            expect(names(page).at(-1)! + 1).toBeGreaterThanOrEqual(first);
+            expect(names(page)).toHaveLength(size);
+            expect(names(page)[0]).toBeLessThan(first);
+            first = names(page)[0];
+          }
+          expect(first).toBe(0);
+        });
+    test("turns within what the terminal shows without a key", async () => {
+      const t = long(18, 18);
+      expect(names((await turnPage(t.read(), 0, "down", t, soon))!)).toEqual(range(9, 18));
+      expect(t.pressed).toEqual([]);
+    });
+    test("says so when there was nothing further", async () => {
+      const t = long(9, 9, 0, false);
+      expect(await turnPage(t.read(), 0, "down", t, soon)).toMatchObject({ start: 0, end: true });
+    });
   });
   test("sends what was written only when the terminal shows exactly that", async () => {
     const t = terminal(read("claude /add-dir")!);

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LineIcon } from "./Icons";
-import { markItem, moreItems, setScale, switches, takeItem, trustedFolder, writeField, type CliList, type ListKey } from "../lib/cliList";
+import { markItem, PAGE, pageOf, setScale, switches, takeItem, trustedFolder, turnPage, writeField, type CliList, type ListKey } from "../lib/cliList";
 import { closeList } from "../lib/commandNotes";
 import { tr } from "../lib/i18n";
 import type { ListAction } from "../lib/listHints";
@@ -82,16 +82,38 @@ export function ListCard({
     setWords("");
   }, [list.title, list.kind]);
 
-  // Copilot does not say where its list ends, so an end is where going on shows nothing new. It opens at the top.
+  // Nine are shown at a time, as many as have a number key. The terminal can show more or fewer.
   const labels = (l: CliList | null) => l?.items.map((i) => i.label).join("\n") ?? "";
+  const [page, setPage] = useState<{ labels: string; start: number; mark: number } | null>(null);
+  /** What was there while a page is turned, so that the steps to it are not seen. */
+  const [held, setHeld] = useState<{ list: CliList; start: number } | null>(null);
+  const placed = page?.labels === labels(list) ? page : null;
+  const view = held?.list ?? list;
+  const start9 = held?.start ?? placed?.start ?? pageOf(list);
+  // Copilot does not say where its list ends, so an end is where going on shows nothing new. It opens at the top.
   const [ends, setEnds] = useState({ up: cli === "copilot" && list.current === 0 ? labels(list) : null, down: null as string | null });
-  const goesOn = (direction: "up" | "down") => (direction === "up" ? list.above : list.below) && (list.kind !== "list" || ends[direction] !== labels(list));
+  const goesOn = (direction: "up" | "down") =>
+    list.kind !== "list"
+      ? direction === "up" ? list.above : list.below
+      : (direction === "up" ? start9 > 0 : start9 + PAGE < view.items.length) || ((direction === "up" ? view.above : view.below) && ends[direction] !== labels(view));
+  const listRef = useRef(list);
+  listRef.current = list;
   const showMore = (direction: "up" | "down") => async () => {
-    const before = labels(list);
-    const moved = await moreItems(list, direction, terminal);
-    if (cli !== "copilot" || labels(read()) !== before) return moved;
-    setEnds((now) => ({ ...now, [direction]: before }));
-    return true;
+    setHeld({ list, start: start9 });
+    try {
+      const next = await turnPage(list, start9, direction, terminal);
+      if (!next) return false;
+      const mark = direction === "down" ? next.start : Math.min(next.start + PAGE, next.list.items.length) - 1;
+      // Where a button saves what is marked, that has to be one that can be seen.
+      if (marks && !(await markItem(next.list, mark, terminal))) return false;
+      if (next.end) setEnds((now) => ({ ...now, [direction]: labels(next.list) }));
+      setPage({ labels: labels(next.list), start: next.start, mark });
+      // The card gets what the terminal shows a moment later.
+      for (let i = 0; i < 20 && labels(listRef.current) !== labels(next.list); i++) await new Promise((r) => setTimeout(r, 50));
+      return true;
+    } finally {
+      setHeld(null);
+    }
   };
 
   const terminal = {
@@ -162,7 +184,7 @@ export function ListCard({
 
   // Where the choice is saved by a button, a press on it only marks it.
   const marks = list.keys.session || list.adjust !== null;
-  const order = list.items.map((_, i) => i);
+  const order = view.items.map((_, i) => i).slice(start9, start9 + PAGE);
   // The answer that goes on comes first.
   if (start) order.sort((a, b) => Number(/^Yes\b|^Trust\b/.test(list.items[b].label)) - Number(/^Yes\b|^Trust\b/.test(list.items[a].label)));
   const choose = (i: number) => act(() => (marks ? markItem(list, i, terminal) : takeItem(list, i, terminal)), !marks && !switches(list, i));
@@ -170,9 +192,9 @@ export function ListCard({
   const save = () => act(cli === "omp" && list.kind === "scale" ? assign : press("enter"), true);
   const keyboard = useChoiceKeys({
     card: cardRef,
-    items: order.map((id, shown) => ({ id, number: list.items[id].checked === null ? shown + 1 : null })),
-    from: list.current,
-    same: `${list.kind}\n${list.title}\n${list.items.map((i) => i.label).join("\n")}`,
+    items: order.map((id, shown) => ({ id, number: view.items[id].checked === null ? shown + 1 : null })),
+    from: placed?.mark ?? list.current,
+    same: `${list.kind}\n${list.title}\n${start9}\n${labels(view)}`,
     asks: start,
     // As in the terminal, Enter on a choice also saves it where there is a button for that.
     onEnter: (i) =>
@@ -201,7 +223,7 @@ export function ListCard({
   const folder = start ? trustedFolder(list) : null;
   const trust = folder !== null;
   const label = (i: number): string => {
-    const text = list.items[i].label;
+    const text = view.items[i].label;
     if (!trust || lang !== "ko") return text;
     if (cli === "copilot") return /remember/.test(text) ? "네, 앞으로도 믿습니다" : /^Yes\b/.test(text) ? "네, 이번에만 믿습니다" : "아니요";
     return /^Yes\b|^Trust\b/.test(text) ? "네, 믿는 폴더입니다" : /exit/i.test(text) ? "아니요, 끝내기" : "아니요, 돌아가기";
@@ -277,10 +299,10 @@ export function ListCard({
             <p className="px-2.5 pb-1.5 max-h-32 overflow-y-auto text-xs leading-5 text-zinc-400 whitespace-pre-line break-words">{about}</p>
           ))}
         {list.kind === "list" && more("up")}
-        {list.items.length > 0 && (
+        {order.length > 0 && (
           <ul>
             {order.map((i, shown) => {
-              const item = list.items[i];
+              const item = view.items[i];
               const on = item.checked ?? (marks && i === list.current);
               return (
                 <li key={i}>
@@ -294,8 +316,8 @@ export function ListCard({
                     onClick={() => void choose(i)}
                     className={`w-full min-h-9 px-2.5 py-1.5 rounded-[10px] flex items-start gap-2.5 text-left text-[13px] leading-6 text-zinc-200 hover:bg-zinc-700 hover:text-zinc-50 transition ${keyboard.marked === i ? "bg-zinc-700 text-zinc-50" : ""}`}
                   >
-                    <span className={`shrink-0 w-6 h-6 rounded-md text-xs tabular-nums flex items-center justify-center ${on ? "bg-blue-500 text-zinc-950" : item.checked === null && shown >= 9 ? "" : "bg-zinc-900 text-zinc-400"}`}>
-                      {on ? <LineIcon name="check" className="w-3.5 h-3.5" /> : /* The key that takes it, and there is none after 9. */ item.checked === null && shown < 9 ? shown + 1 : null}
+                    <span className={`shrink-0 w-6 h-6 rounded-md text-xs tabular-nums flex items-center justify-center ${on ? "bg-blue-500 text-zinc-950" : "bg-zinc-900 text-zinc-400"}`}>
+                      {on ? <LineIcon name="check" className="w-3.5 h-3.5" /> : item.checked === null ? shown + 1 : null}
                     </span>
                     <span className="min-w-0 flex-1 break-words">
                       {label(i)}
