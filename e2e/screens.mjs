@@ -918,9 +918,11 @@ await Promise.all([
     await page.waitForTimeout(600);
     const more = card.getByRole("button", { name: "Show more" });
     for (let i = 0; i < 12 && (await more.count()); i++) {
-      const before = (await names()).join();
+      const before = (await names()).join(), at = Date.now();
       await more.click();
-      ok("more are shown", await until(async () => (await names()).join() !== before, 5));
+      // The terminal is moved one key at a time, up to eighteen for a page: 16 s when it takes 0.9 s for each.
+      ok("more are shown", await until(async () => (await names()).join() !== before, 25), (await card.innerText()).slice(-300));
+      console.log(`     list-long: page ${i + 2} after ${Date.now() - at} ms`);
       await until(async () => !(await more.count()) || (await more.isEnabled()), 5);
     }
     ok("the last one is reached", (await names()).at(-1) === "Talk 30", await names());
