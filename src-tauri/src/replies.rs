@@ -5,9 +5,11 @@
 
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
 /// Only the end of a long conversation is read.
@@ -15,6 +17,7 @@ const MAX_TAIL_BYTES: u64 = 6 * 1024 * 1024;
 const MAX_TURNS: usize = 20;
 /// Looking for earlier turns stops here once there is something to show.
 const MAX_EARLIER_BYTES: u64 = 48 * 1024 * 1024;
+/// Newest conversations of a folder that are read each time. Older ones only when their end is on the screen.
 const MAX_CANDIDATES: usize = 12;
 /// Codex keeps every folder's conversations together, so more files have to be looked at.
 const MAX_CODEX_FILES: usize = 300;
@@ -966,6 +969,10 @@ fn letters(text: &str) -> String {
 /// How much of the end of a conversation is visible in the terminal, from 0 to 1. Only letters
 /// are compared: the CLI wraps lines and draws Markdown in its own way.
 fn on_screen(turns: &[ReplyTurn], screen: &str) -> f32 {
+    seen(&tail_words(turns), screen)
+}
+
+fn tail_words(turns: &[ReplyTurn]) -> Vec<String> {
     // Short messages such as "yes" are the same in many conversations, so earlier turns count too.
     let mut tail: Vec<String> = Vec::new();
     for turn in turns.iter().rev() {
@@ -983,10 +990,14 @@ fn on_screen(turns: &[ReplyTurn], screen: &str) -> f32 {
             break;
         }
     }
-    if tail.is_empty() {
+    tail
+}
+
+fn seen(words: &[String], screen: &str) -> f32 {
+    if words.is_empty() {
         return 0.0;
     }
-    tail.iter().filter(|w| screen.contains(w.as_str())).count() as f32 / tail.len() as f32
+    words.iter().filter(|w| screen.contains(w.as_str())).count() as f32 / words.len() as f32
 }
 
 fn newest_first(mut files: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -1016,9 +1027,8 @@ fn claude_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
             _ => '-',
         })
         .collect();
-    let mut files = jsonl_in(&root.join("projects").join(&name));
-    files = newest_first(files);
-    files.truncate(MAX_CANDIDATES);
+    let mut files = newest_first(jsonl_in(&root.join("projects").join(&name)));
+    files.truncate(MAX_CODEX_FILES);
     files
 }
 
@@ -1068,7 +1078,6 @@ fn codex_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
                     && !v["payload"]["parent_thread_id"].is_string()
             })
         })
-        .take(MAX_CANDIDATES)
         .collect()
 }
 
@@ -1087,7 +1096,6 @@ fn copilot_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
         .filter(|path| {
             first_line(path).is_some_and(|v| same_folder(str_at(&v, "/data/context/cwd"), cwd))
         })
-        .take(MAX_CANDIDATES)
         .collect()
 }
 
@@ -1118,7 +1126,6 @@ fn omp_files(root: &Path, cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
                         || fs::canonicalize(recorded).is_ok_and(|real| real == cwd)
                 })
         })
-        .take(MAX_CANDIDATES)
         .collect()
 }
 
@@ -1186,7 +1193,10 @@ fn pick(
         return fallback;
     }
     let mut best: Option<((bool, bool, bool, f32), Replies)> = None;
-    for path in files.into_iter().filter(|p| Some(p) != known.as_ref()) {
+    for (i, path) in files.into_iter().enumerate().filter(|(_, p)| Some(p) != known.as_ref()) {
+        if i >= MAX_CANDIDATES && seen(&last_words(&path, parse), &screen) < ON_SCREEN {
+            continue;
+        }
         let Some(replies) = load(&path) else { continue };
         let score = on_screen(&replies.turns, &screen);
         let (older, taken, asked) = (older(&replies), taken(&replies), asked(&replies));
@@ -1201,6 +1211,29 @@ fn pick(
         }
     }
     best.map(|(_, r)| r).or(fallback)
+}
+
+const MAX_GLANCE_BYTES: u64 = 256 * 1024;
+
+/// The words at the end of a conversation, as `on_screen` compares them. They are kept, because a
+/// folder can have hundreds of conversations that never change.
+fn last_words(path: &Path, parse: fn(&Value) -> Vec<Entry>) -> Vec<String> {
+    type Kept = HashMap<PathBuf, (Option<SystemTime>, u64, Vec<String>)>;
+    static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
+    let Ok(meta) = fs::metadata(path) else { return Vec::new() };
+    let (changed, len) = (meta.modified().ok(), meta.len());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, words)) = kept.get(path).filter(|(c, l, _)| (*c, *l) == (changed, len)) {
+        return words.clone();
+    }
+    let part = read_part(path, None, MAX_GLANCE_BYTES);
+    let mut reader = Reader::default();
+    if part.start > 0 {
+        reader.turns.push(ReplyTurn::default());
+    }
+    let words = tail_words(&turns_in(&part, reader, parse).0);
+    kept.insert(path.to_path_buf(), (changed, len, words.clone()));
+    words
 }
 
 /// When a task was started, and whether its agent works now.
@@ -1678,6 +1711,35 @@ mod tests {
         assert_eq!(found.turns.len(), 1);
         assert_eq!(found.turns[0].reply, "파일을 만들었습니다.");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn finds_an_old_conversation_that_was_opened_again() {
+        let root = std::env::temp_dir().join(format!("reynr-replies-{}", uuid::Uuid::new_v4()));
+        let turn = |n: usize| {
+            // Each differs in words, as conversations do.
+            let word = format!("{}{}", ["pear", "plum", "fig", "lime"][n % 4], n);
+            [
+                json!({"type":"session.start","data":{"context":{"cwd":"/work/app"}}}),
+                json!({"type":"user.message","timestamp":"2026-12-01T00:00:00.000Z","data":{"content":format!("explain {word}")}}),
+                json!({"type":"assistant.message","data":{"content":format!("{word}ish {word}ly {word}ness"),"toolRequests":[]}}),
+                json!({"type":"assistant.turn_end","data":{}}),
+            ]
+        };
+        for n in 0..40 {
+            let path = root.join(format!("session-state/c{n}/events.jsonl"));
+            write(&path, &turn(n));
+            let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + n as u64);
+            File::options().write(true).open(&path).unwrap().set_modified(at).unwrap();
+        }
+        let began = Began { at: millis_of("2026-12-20T00:00:00.000Z"), ..Began::default() };
+        for n in [39, 28, 27, 3] {
+            let files = copilot_files(&root, Path::new("/work/app"));
+            let word = format!("{}{}", ["pear", "plum", "fig", "lime"][n % 4], n);
+            let screen = format!("❯ explain {word}\n{word}ish {word}ly {word}ness");
+            assert_eq!(pick(files, copilot_entries, &screen, Some("c39"), false, began).unwrap().id, format!("c{n}"));
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

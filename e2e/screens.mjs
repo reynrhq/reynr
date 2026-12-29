@@ -925,9 +925,8 @@ await Promise.all([
     }
     ok("the last one is reached", (await names()).at(-1) === "Talk 30", await names());
     ok("the numbers begin again", (await card.locator("li button > span:first-child").allInnerTexts())[0] === "1");
-    await page.keyboard.press("ArrowUp");
-    await card.getByRole("button", { name: /Talk 27/ }).click();
-    ok("another than the marked one opens", await until(() => page.evaluate(() => window.__took === 27), 5), await page.evaluate(() => window.__took));
+    await card.getByRole("button", { name: /Talk 29/ }).click();
+    ok("another than the marked one opens", await until(() => page.evaluate(() => window.__took === 29), 5), await page.evaluate(() => window.__took));
   }),
   // The next tab can be a page that is drawn as it is. It takes the keyboard over from the card before it.
   test("list-to-page", { setup: `const rule = "▔".repeat(60); let tab = 0, open = true;
