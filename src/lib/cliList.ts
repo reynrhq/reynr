@@ -136,6 +136,15 @@ function footerOf(lines: string[]): number {
 const pageLines = (screen: string, cli: ReplyCli): string[] => {
   const lines = ((cli === "codex" && popupText(screen)) || screen).split("\n").map((l) => l.trimEnd());
   while (lines.length && RULE.test(lines[lines.length - 1])) lines.pop();
+  // Copilot draws a line at the left of a list that scrolls.
+  if (cli === "copilot") {
+    const side = lines.findIndex((l) => /^ ┃ ❯ /.test(l));
+    if (side >= 0) {
+      let i = side;
+      while (/^ ┃ /.test(lines[i - 1] ?? "")) i--;
+      for (; /^ ┃ /.test(lines[i] ?? ""); i++) lines[i] = lines[i].replace("┃", " ");
+    }
+  }
   return lines;
 };
 
@@ -204,10 +213,30 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
     if (side) bar = rows.map((l) => /([█│])\s*│+$/.exec(l.slice(middle + 1))?.[1] ?? " ").join("").trim();
     rows = rows.map((l) => (side ? l.slice(middle + 1).replace(/\s*[█│]?\s*│+$/, "") : l.slice(1, middle)).trimEnd());
   }
+  // The conversations of omp have the bar inside the frame.
+  if (cli === "omp" && middle < 0 && rows.some((l) => /█\s*│$/.test(l))) {
+    bar = rows.map((l) => /([█│])\s*│$/.exec(l)?.[1] ?? " ").join("").trim();
+    rows = rows.map((l) => l.replace(/[█│](\s*│)$/, " $1"));
+  }
   const body = rows.map(bare).map((l) => (/^\s*─{10,}$/.test(l) ? LINE : RULE.test(l) ? "" : l));
   while (body.length && body[0] === LINE) body.shift();
   while (body.length && !body[0]) body.shift();
   while (body.length && !body[body.length - 1]) body.pop();
+
+  // Claude Code says at both ends how many there are beyond, or puts an arrow where the mark would stand.
+  const beyond = { above: false, below: false };
+  if (cli === "claude") {
+    const at = body.find((l) => MARK.test(l))?.search(/❯/) ?? -1;
+    body.forEach((l, i) => {
+      const count = /^\s*([↑↓]) \d+ more$/.exec(l)?.[1];
+      const arrow = count ?? (at >= 0 && /^[↑↓] \S/.test(l.slice(at)) && !l.slice(0, at).trim() ? l[at] : null);
+      if (!arrow) return;
+      beyond[arrow === "↑" ? "above" : "below"] = true;
+      body[i] = count ? "" : `${l.slice(0, at)} ${l.slice(at + 1)}`;
+    });
+  }
+  // Copilot does not say where in it the terminal is.
+  if (cli === "copilot" && /^ ┃ ❯ /m.test(screen)) beyond.above = beyond.below = true;
 
   const list: Page = {
     kind: "list",
@@ -228,7 +257,8 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
       escSaves: /\besc save & close\b/.test(keys),
     },
   };
-  if (!list.title && body.length) list.title = body.shift()!.trim().split(/\s{2,}/)[0];
+  // The place in the list goes on with the mark, and is no other list.
+  if (!list.title && body.length) list.title = body.shift()!.trim().split(/\s{2,}/)[0].replace(/ \(\d+ of \d+\)$/, "");
   while (body.length && !body[0]) body.shift();
   // Some of its answers are out of view.
   if (cli === "copilot" && START_QUESTION.test(list.title) && /\bto scroll\b/.test(keys)) return { ...list, kind: "other" };
@@ -370,7 +400,9 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
   }
   list.above = /^\s*↑/.test(body[first - 1] ?? "") || bar.startsWith("│") || (middle > 0 && !right && list.items[0].label !== "✦ Roles");
   list.below = /^\s*↓/.test(body[last + 1] ?? "") || bar.endsWith("│") || (last === body.length - 1 && (middle > 0 ? !right : cli === "copilot" && /^\s?╰─/.test(lines[footer - 1])));
-  list.about = [from.said, text(body.slice(0, first - (list.above ? 1 : 0))).trim()].filter(Boolean).join("\n");
+  list.above ||= beyond.above;
+  list.below ||= beyond.below;
+  list.about = [from.said, text(body.slice(0, first - (/^\s*↑/.test(body[first - 1] ?? "") ? 1 : 0))).trim()].filter(Boolean).join("\n");
   const after = body.slice(last + 1).map((l) => l.trim());
   list.adjust = after.map((l) => /^(?:\S )?(.+?)\s+←\/→ to adjust$/.exec(l)?.[1]).find(Boolean) ?? null;
   if (middle < 0) list.after = below(body.slice(last + 1));

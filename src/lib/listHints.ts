@@ -48,6 +48,8 @@ function actionOf(cli: ReplyCli, key: string, words: string): Made[] | null {
     if (/^ctrl\+a only show current (?:repo|project|directory)$/.test(says)) return [{ id: "projects", ...ctrl("a"), ko: "이 프로젝트만 보기", en: "Only this project" }];
     if (says === "ctrl+b show all branches") return [{ id: "branches", ...ctrl("b"), ko: "모든 브랜치 보기", en: "Show all branches" }];
     if (says === "ctrl+b only show current branch") return [{ id: "branches", ...ctrl("b"), ko: "현재 브랜치만 보기", en: "Only this branch" }];
+    if (says === "ctrl+w show all worktrees") return [{ id: "worktrees", ...ctrl("w"), ko: "모든 작업 폴더 보기", en: "Show all worktrees" }];
+    if (/^ctrl\+w only show current (?:worktree|directory)$/.test(says)) return [{ id: "worktrees", ...ctrl("w"), ko: "이 작업 폴더만 보기", en: "Only this worktree" }];
     if (says === "←/→ switch") return tabs();
     if (says === "r reset to auto") return [{ id: "auto", press: "r", ko: "자동으로 되돌리기", en: "Reset to auto" }];
   }

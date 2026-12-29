@@ -1,5 +1,5 @@
 import { describe, expect, test, it } from "vitest";
-import { markItem, moreItems, readList, setScale, takeItem, trustedFolder, writeField, type CliList, type ListKey } from "../cliList";
+import { markItem, moreItems, readList, sameList, setScale, takeItem, trustedFolder, writeField, type CliList, type ListKey } from "../cliList";
 import { readQuestion } from "../cliQuestion";
 import { usesTab } from "../screenKeys";
 import { listIsOpen, type ReplyCli } from "../terminalText";
@@ -273,4 +273,33 @@ test("Codex asks in which folder a conversation of another one goes on", () => {
   expect(listIsOpen(screen)).toBe(true);
   expect(readList(screen, "codex")).toMatchObject({ kind: "list", title: "Working directory · resume", current: 0, actions: [], terminalOnly: [] });
   expect(labels(readList(screen, "codex"))).toHaveLength(4);
+});
+
+describe("a list longer than the terminal", () => {
+  const names = (page: string) => read(page as keyof typeof screens)!.items.map((i) => /copy\d\d/.exec(i.label)?.[0] ?? i.label);
+  it("has each conversation of Claude Code once, with its time below it", () => {
+    for (const page of ["claude long top", "claude long middle", "claude long bottom", "claude short top", "claude short middle", "claude short bottom"]) {
+      const list = read(page as keyof typeof screens)!;
+      expect(names(page), page).toSatisfy((all: string[]) => all.length > 3 && new Set(all).size === all.length && all.every((n) => /^copy\d\d$/.test(n)));
+      expect(list.items.every((i) => /^\d seconds ago · main · /.test(i.note)), page).toBe(true);
+      expect([list.title, list.about], page).toEqual(["Resume session", ""]);
+      expect([list.above, list.below], page).toEqual([!page.endsWith("top"), page !== "claude long middle" && page !== "claude long bottom"]);
+    }
+  });
+  it("is the same list wherever the mark is", () => {
+    const top = screens["claude short top"];
+    const next = top.replace("(1 of 39)", "(2 of 39)").replace("❯ copy39", "  copy39").replace("    copy38", "  ❯ copy38");
+    expect(sameList(readList(top, "claude"), readList(next, "claude"))).toBe(true);
+    expect(readList(next, "claude")!.current).toBe(1);
+  });
+  it("of omp has no bar in its words", () => {
+    const list = read("omp long top" as keyof typeof screens)!;
+    expect(list.items).toHaveLength(27);
+    expect(list.items.every((i) => !/[│█]/.test(i.label + i.note))).toBe(true);
+    expect([list.above, list.below]).toEqual([true, false]);
+  });
+  it("of Copilot is read as the short one is", () => {
+    expect(names("copilot long top")).toHaveLength(26);
+    expect(read("copilot long bottom" as keyof typeof screens)).toMatchObject({ kind: "list", current: 25, below: true });
+  });
 });

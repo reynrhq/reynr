@@ -82,6 +82,18 @@ export function ListCard({
     setWords("");
   }, [list.title, list.kind]);
 
+  // Copilot does not say where its list ends, so an end is where going on shows nothing new. It opens at the top.
+  const labels = (l: CliList | null) => l?.items.map((i) => i.label).join("\n") ?? "";
+  const [ends, setEnds] = useState({ up: cli === "copilot" && list.current === 0 ? labels(list) : null, down: null as string | null });
+  const goesOn = (direction: "up" | "down") => (direction === "up" ? list.above : list.below) && (list.kind !== "list" || ends[direction] !== labels(list));
+  const showMore = (direction: "up" | "down") => async () => {
+    const before = labels(list);
+    const moved = await moreItems(list, direction, terminal);
+    if (cli !== "copilot" || labels(read()) !== before) return moved;
+    setEnds((now) => ({ ...now, [direction]: before }));
+    return true;
+  };
+
   const terminal = {
     read,
     press: (key: ListKey) =>
@@ -181,7 +193,8 @@ export function ListCard({
         ? (by) => void act(press(by > 0 ? "right" : "left"), false)
         : undefined,
     onPast: (by) => {
-      if (by > 0 ? list.below : list.above) void act(() => moreItems(list, by > 0 ? "down" : "up", terminal), false);
+      const direction = by > 0 ? "down" : "up";
+      if (goesOn(direction)) void act(showMore(direction), false);
     },
     onLeave: onDone,
   });
@@ -230,8 +243,8 @@ export function ListCard({
     return true;
   }
   const more = (direction: "up" | "down"): ReactNode =>
-    (direction === "up" ? list.above : list.below) && (
-      <button type="button" disabled={busy} onClick={() => void act(list.kind === "read" ? press(direction === "up" ? "pageUp" : "pageDown") : () => moreItems(list, direction, terminal), false)} className="reynr-btn reynr-btn-small w-full text-zinc-400!">
+    goesOn(direction) && (
+      <button type="button" disabled={busy} onClick={() => void act(list.kind === "read" ? press(direction === "up" ? "pageUp" : "pageDown") : showMore(direction), false)} className="reynr-btn reynr-btn-small w-full text-zinc-400!">
         {direction === "up" ? tr(lang, "위로 더 보기", "Show those above") : tr(lang, "아래로 더 보기", "Show more")}
       </button>
     );
