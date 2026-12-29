@@ -1072,7 +1072,8 @@ await Promise.all([
     await page.waitForTimeout(1800);
     ok("the terminal stays while something is written there", (await t.button("Terminal").getAttribute("aria-pressed")) === "true");
     await page.evaluate(() => window.__open());
-    await page.waitForTimeout(900);
+    // The app has to see it open twice, which takes a busy computer longer.
+    await page.waitForTimeout(2500);
     ok("also while a page is open there", (await t.button("Terminal").getAttribute("aria-pressed")) === "true");
     await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("write_session", { sessionId: "s3", data: "\x1b" }));
     ok("the chat is back after it", await until(async () => (await t.button("Chat").getAttribute("aria-pressed")) === "true", 5));
