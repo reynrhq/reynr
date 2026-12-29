@@ -468,6 +468,8 @@ export default function ChatPane({
                   {partsOf(turn).map((part, n, parts) => {
                     // Answers after which it worked on stay as they are, with what it does now below them.
                     const newest = n === parts.length - 1;
+                    // A line on the way needs no buttons. It can be selected like any other text.
+                    const remark = !!part.remark && !part.reply.includes("\n") && part.reply.length <= 240;
                     return (
                       <div key={n} data-part={n} className={n > 0 && (part.reply || part.steps.length > 0) ? "mt-5" : undefined}>
                         <WorkSummary
@@ -479,7 +481,7 @@ export default function ChatPane({
                         {part.reply && (
                           <>
                             <Markdown text={part.reply} lang={lang} places={places} />
-                            <div className={`mt-1.5 -ml-2 flex transition-opacity ${((last || current) && newest) || pin.isPinned(turn, n) ? "" : "opacity-0 group-hover/turn:opacity-100 focus-within:opacity-100"}`}>
+                            {(!remark || pin.isPinned(turn, n)) && <div className={`mt-1.5 -ml-2 flex transition-opacity ${((last || current) && newest) || pin.isPinned(turn, n) ? "" : "opacity-0 group-hover/turn:opacity-100 focus-within:opacity-100"}`}>
                               <CopyButton text={part.reply} lang={lang} label={tr(lang, "답변 복사", "Copy answer")} />
                               {turn.prompt && (
                                 <button
@@ -494,7 +496,7 @@ export default function ChatPane({
                                   <LineIcon name="pin" className={`w-3.5 h-3.5 ${pin.isPinned(turn, n) ? "fill-current" : ""}`} />
                                 </button>
                               )}
-                            </div>
+                            </div>}
                           </>
                         )}
                       </div>
@@ -507,13 +509,12 @@ export default function ChatPane({
                         ? tr(lang, "다시 시작하면서 중단됐습니다. '계속해 줘'라고 보내면 이어서 합니다", "Interrupted by a restart. Send 'continue' to have it go on")
                         : tr(lang, "다시 시작하면서 중단됐습니다", "Interrupted by a restart")}
                     </p>
-                  ) : turn.reply
+                  ) : answerOf(turn)
                     ? turn.cut &&
                       wentOnWith(turn, next) && (
                         <p className="text-xs text-zinc-500">{tr(lang, "답변을 멈추고 아래 지시로 이어졌습니다", "Stopped here to go on with the message below")}</p>
                       )
-                    : !answerOf(turn) &&
-                      !turn.waits &&
+                    : !turn.waits &&
                       (current ? !!turn.stopped && !working : true) && (
                         <p className="text-xs text-zinc-500">
                           {wentOnWith(turn, next)
@@ -626,7 +627,7 @@ export default function ChatPane({
       {status === "blocked" && !isShown(list) && !isPage(list, openCommand) && (
         <QuestionCard lang={lang} sessionId={sessionId} cli={cli} message={statusMessage} onShowTerminal={onShowTerminal} onDone={() => setListDone((n) => n + 1)} />
       )}
-      {status === "failed" && <WhyStopped lang={lang} read={() => whyStopped(sessionId, cli, statusMessage)} reply={latest?.reply ?? ""} />}
+      {status === "failed" && <WhyStopped lang={lang} read={() => whyStopped(sessionId, cli, statusMessage)} reply={latest ? answerOf(latest) : ""} />}
       <Composer
         lang={lang}
         sessionId={sessionId}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Replies, ReplyTurn } from "../tauri";
-import { wentOnWith, withEarlierTurns, withKnownTurns } from "../turns";
+import { stepsOf, wentOnWith, withEarlierTurns, withKnownTurns } from "../turns";
 
 const turn = (from: number, prompt = `q${from}`, rest: Partial<ReplyTurn> = {}): ReplyTurn => ({
   prompt, reply: "", at: `t${from}`, ended: null, tools: 0, steps: [], helpers: [], from, ...rest,
@@ -32,7 +32,10 @@ describe("turns read in parts", () => {
     const page = replies([turn(1), turn(5, "q5", { tools: 2, reply: "first" })], 10, false);
     expect(prompts(withEarlierTurns(replies([turn(10)], 20), page))).toBe("q1 q5 q10");
     const joined = withEarlierTurns(replies([turn(8, "", { tools: 3, reply: "answer" }), turn(10)], 20), page);
-    expect(joined.turns.map((t) => [t.prompt, t.reply, t.tools])).toEqual([["q1", "", 0], ["q5", "answer", 5], ["q10", "", 0]]);
+    expect(joined.turns.map((t) => [t.prompt, t.reply, t.tools])).toEqual([["q1", "", 0], ["q5", "answer", 3], ["q10", "", 0]]);
+    // Said just before the page ended.
+    expect(joined.turns[1].earlier?.map((a) => [a.reply, a.tools])).toEqual([["first", 2]]);
+    expect(stepsOf(joined.turns[1]).map((s) => s.label)).toEqual(["first"]);
     expect(joined.more).toBe(false);
     expect(withEarlierTurns(replies([turn(10)], 20), replies([], 0, false)).more).toBe(false);
   });

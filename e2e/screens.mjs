@@ -594,6 +594,15 @@ await Promise.all([
     await talk.locator("[data-part]").first().getByRole("button", { name: "Pin to the top" }).click();
     ok("the first one can be pinned by itself", await until(async () => (await talk.locator('[data-part] button[aria-pressed="true"]').count()) === 1));
   }),
+  // What the agent says between two steps is read like an answer, not looked for in the closed list of steps.
+  test("chat-said", { setup: `const T = (s) => new Date(1767000000000 + s * 1000).toISOString(); const step = (l, s) => ({ kind: "run", label: l, detail: null, at: T(s), ended: T(s + 1), failed: false }); window.__demo.metas[2].status.status = "working"; window.__demo.talk = [{ prompt: "Is it public?", reply: "All of it is done.", at: T(0), since: T(20), ended: T(30), from: 1, tools: 1, steps: [step("ran again", 21)], helpers: [], earlier: [{ remark: true, reply: "I will look at the page itself.", at: T(0), ended: T(1), tools: 0, steps: [] }, { remark: true, reply: "Not yet. It is written, but not public.", at: T(1), ended: T(20), tools: 1, steps: [step("looked", 2)] }] }];` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    const talk = page.locator(".reynr-chat").filter({ visible: true });
+    ok("all that was said is there, in its order", await until(async () => (await talk.locator(".reynr-prose").allInnerTexts()).map((x) => x.trim()).join(" | ") === "I will look at the page itself. | Not yet. It is written, but not public. | All of it is done."), await talk.locator(".reynr-prose").allInnerTexts());
+    ok("the steps between are closed", (await talk.getByText("looked", { exact: true }).count()) === 0);
+    ok("only the answer has buttons", (await talk.getByRole("button", { name: "Copy answer" }).count()) === 1);
+  }),
   test("chat-late-scroll", { setup: `window.__demo.metas[2].status.status = "working"; const at = new Date().toISOString(); window.__grow = (n) => { window.__demo.talk = [{ prompt: "Sort them", reply: "", at, ended: null, from: 1, tools: n, steps: Array.from({ length: n }, (_, i) => ({ kind: "other", label: "Tool", detail: "step " + (i + 1), failed: false, at, ended: null })), helpers: [] }]; }; __grow(60);
     window.addEventListener("scroll", (e) => { if (!window.__late || e.late) return; e.stopImmediatePropagation(); const to = e.target; setTimeout(() => to.dispatchEvent(Object.assign(new Event("scroll"), { late: true })), 300); }, true);` }, async (t) => {
     const { page, ok } = t;

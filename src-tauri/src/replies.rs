@@ -64,6 +64,8 @@ pub struct Helper {
 /// the background came to its end.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Answered {
+    /// Said on the way, before the next step, and not the end of an answer.
+    pub remark: bool,
     pub reply: String,
     pub at: Option<String>,
     pub ended: Option<String>,
@@ -356,6 +358,10 @@ fn claude_agent_entries(line: &Value) -> Vec<Entry> {
                 .flatten()
                 .filter_map(|b| match str_at(b, "/type") {
                     "text" => Some(Entry::Text(str_at(b, "/text").to_string())),
+                    // Words for the user that Claude Code keeps as a summary. The terminal shows them as an answer.
+                    "thinking" if str_at(line, "/thinkingDisplay") == "updates" && !str_at(b, "/thinking").trim().is_empty() => {
+                        Some(Entry::Text(str_at(b, "/thinking").to_string()))
+                    }
                     "thinking" => Some(Entry::Think(str_at(b, "/thinking").to_string())),
                     "tool_use" => {
                         Some(Entry::Tool(step(str_at(b, "/id"), str_at(b, "/name"), &b["input"])))
@@ -592,11 +598,12 @@ fn only_steps(steps: &mut Vec<Step>) {
     steps.drain(..steps.len().saturating_sub(MAX_STEPS));
 }
 
-/// It works on after a finished answer. That one stays as it was.
-fn keep_answer(turn: &mut ReplyTurn, (steps, letters, tools, ended): (usize, usize, usize, Option<String>), now: &Option<String>) {
+/// It works on after it said something. That stays as it was, whether it was a finished answer or not.
+fn keep_answer(turn: &mut ReplyTurn, (steps, letters, tools, ended): (usize, usize, usize, Option<String>), remark: bool, now: &Option<String>) {
     let later = turn.steps.split_off(steps.min(turn.steps.len()));
     let since = later.iter().find_map(|s| s.at.clone()).or(now.clone());
     turn.earlier.push(Answered {
+        remark,
         reply: turn.reply[..letters].to_string(),
         at: turn.since.take().or(turn.at.clone()),
         ended,
@@ -635,8 +642,12 @@ impl Reader {
             let Some(turn) = self.turns.last_mut() else { continue };
             turn.ended = at.clone().or(turn.ended.take());
             if matches!(entry, Entry::Tool(_) | Entry::Asked) {
-                if let Some(answered) = self.answered.take() {
-                    keep_answer(turn, answered, &at);
+                let said = (!self.tool_since_text && !turn.reply.is_empty())
+                    .then(|| (turn.steps.len(), turn.reply.len(), turn.tools, turn.steps.last().and_then(|s| s.at.clone())));
+                let finished = self.answered.take();
+                let remark = finished.is_none();
+                if let Some(answered) = finished.or(said) {
+                    keep_answer(turn, answered, remark, &at);
                 }
             }
             match entry {
@@ -661,7 +672,9 @@ impl Reader {
                     turn.steps.push(Step { at: at.clone(), ..step });
                 }
                 Entry::ToolEnd { id, failed } => {
-                    if let Some(step) = turn.steps.iter_mut().rev().find(|s| s.id == id && !id.is_empty()) {
+                    // It may have been started before something that was said meanwhile.
+                    let before = turn.earlier.iter_mut().flat_map(|a| a.steps.iter_mut());
+                    if let Some(step) = before.chain(turn.steps.iter_mut()).rev().find(|s| s.id == id && !id.is_empty()) {
                         step.ended = at.clone();
                         step.failed = failed;
                     }
@@ -709,7 +722,11 @@ impl Reader {
         let turns = self.finish();
         let mut steps: Vec<Step> = Vec::new();
         for turn in &turns {
-            steps.extend(turn.earlier.iter().flat_map(|a| &a.steps).chain(&turn.steps).cloned());
+            for a in &turn.earlier {
+                steps.extend(a.steps.iter().cloned());
+                steps.push(Step { kind: "say", label: short(&a.reply), at: a.ended.clone(), ended: a.ended.clone(), ..Step::default() });
+            }
+            steps.extend(turn.steps.iter().cloned());
         }
         steps.drain(..steps.len().saturating_sub(MAX_STEPS));
         Helper {
@@ -1743,6 +1760,38 @@ mod tests {
     }
 
     #[test]
+    fn everything_that_was_said_stays_where_it_was_said() {
+        let said = |text: &str| json!({"type":"assistant","timestamp":"2026-12-30T00:00:01.000Z","message":{"content":[{"type":"text","text":text}]}});
+        // Words before a tool that Claude Code keeps as a summary, and a thought.
+        let update = |text: &str, display: &str| json!({"type":"assistant","timestamp":"2026-12-30T00:00:02.000Z","thinkingDisplay":display,"message":{"content":[{"type":"thinking","thinking":text}]}});
+        let tool = |id: &str| json!({"type":"assistant","timestamp":"2026-12-30T00:00:03.000Z","message":{"content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":"ls"}}]}});
+        let ended = |id: &str| json!({"type":"user","timestamp":"2026-12-30T00:00:04.000Z","message":{"content":[{"type":"tool_result","tool_use_id":id}]}});
+        let long = format!("First.\n\n{}", "All of a long answer. ".repeat(40));
+        let lines = [
+            json!({"type":"user","timestamp":"2026-12-30T00:00:00.000Z","message":{"content":"Is it done?"}}),
+            said(&long),
+            tool("a"),
+            update("Not yet: it is written, but not public.", "updates"),
+            tool("b"),
+            ended("a"),
+            ended("b"),
+            update("Only a thought", "summarized"),
+            said("Done now."),
+            json!({"type":"assistant","message":{"stop_reason":"end_turn","content":[]}}),
+        ];
+        let mut reader = Reader::default();
+        lines.iter().for_each(|l| reader.add(l, claude_entries));
+        let turn = reader.finish().remove(0);
+        let words: Vec<&str> = turn.earlier.iter().map(|a| a.reply.as_str()).collect();
+        assert_eq!(words, [long.trim(), "Not yet: it is written, but not public."]);
+        assert_eq!(turn.reply, "Done now.");
+        assert_eq!(turn.earlier.iter().map(|a| (a.tools, a.remark)).collect::<Vec<_>>(), [(0, true), (1, true)]);
+        assert_eq!(turn.tools, 1);
+        assert!(turn.earlier.iter().flat_map(|a| &a.steps).chain(&turn.steps).all(|s| s.ended.is_some()));
+        assert_eq!(turn.steps.iter().map(|s| s.kind).collect::<Vec<_>>(), ["search", "think"]);
+    }
+
+    #[test]
     fn describes_steps_of_every_cli() {
         let run = step("1", "Bash", &json!({"command":"npm test","description":"Run the tests"}));
         assert_eq!((run.kind, run.label.as_str()), ("run", "Run the tests"));
@@ -1788,10 +1837,11 @@ mod tests {
         };
         let turn = read();
         let kinds: Vec<_> = turn.steps.iter().map(|s| s.kind).collect();
-        assert_eq!(kinds, ["say", "agent", "run"]);
-        assert_eq!((turn.tools, turn.steps[2].failed), (2, true));
-        assert_eq!(turn.steps[2].ended.as_deref(), Some("2026-12-22T00:00:06.000Z"));
-        assert!(turn.steps[1].ended.is_none());
+        assert_eq!(kinds, ["agent", "run"]);
+        assert_eq!(turn.earlier[0].reply, "나눠 보겠습니다.");
+        assert_eq!((turn.tools, turn.steps[1].failed), (2, true));
+        assert_eq!(turn.steps[1].ended.as_deref(), Some("2026-12-22T00:00:06.000Z"));
+        assert!(turn.steps[0].ended.is_none());
         let h = &turn.helpers[0];
         assert_eq!((h.name.as_str(), h.role.as_deref(), h.done, h.tools), ("Look at the cart", Some("Explore"), false, 1));
         assert_eq!((h.steps[0].kind, h.steps[0].label.as_str()), ("read", "cart.ts"));

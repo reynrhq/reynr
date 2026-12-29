@@ -207,6 +207,7 @@ AI에게 코딩을 맡기고, 무엇이 바뀌었는지 확인하고, 마음에 
 - omp의 옆 질문(`ReplyTurn.aside`)은 물은 순서대로 둔다. 일하는 중에 물으면 하던 일은 그 위에서 이어지므로, 지금 하는 일은 마지막 글이 아니라 `latestTurn`으로 찾는다
 - 턴마다 거쳐 온 단계(읽기·찾기·실행·수정·생각)를 접어 둔 한 줄로 보여 준다. 바뀐 줄 수는 같은 턴의 작업 기록에서만 가져오고, 같은 폴더에서 다른 작업이 함께 돌았으면 보여 주지 않는다
 - 끝난 답(`Entry::Done`) 뒤에 새 지시 없이 도구를 또 쓰면 그 답은 `ReplyTurn.earlier`로 옮겨 그대로 보여 주고, 이어진 일은 그 아래에 둔다. 끝난 답을 작업 단계로 접지 않는다
+- 일하는 도중에 한 말도 한 자리에 그대로 보여 준다(`Answered.remark`). 도구 앞의 글, Claude Code가 요약으로 남기는 글(`thinkingDisplay: "updates"`)이 모두 해당한다. 단계 목록에 접거나 뒤의 답으로 덮어쓰지 않는다. 시험은 `everything_that_was_said_stays_where_it_was_said`와 `chat-said`
 - 보조 에이전트: Claude는 `<대화>/subagents/agent-*.jsonl`, Codex는 부모 id가 적힌 별도 대화, Copilot은 같은 파일의 `agentId`
 - ` ```mermaid ` 블록은 그림으로 그린다(`Diagram.tsx`, 필요할 때만 불러옴). `securityLevel: "strict"`이고 링크는 동작하지 않는다. 못 그리면 글자로 남긴다
 - 채팅 화면은 보이지 않으면 사라진다. 돌아왔을 때 필요한 것은 작업별로 밖에 둔다: 쓰던 글(`drafts`), 보낸 글(`sentMessages.ts`), 읽던 위치(`chatPlace.ts`)

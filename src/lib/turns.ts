@@ -1,4 +1,4 @@
-import type { Answered, Replies, ReplyTurn } from "./tauri";
+import type { Answered, Replies, ReplyTurn, Step } from "./tauri";
 
 const MAX_STEPS = 80;
 
@@ -15,6 +15,11 @@ const withoutAsidesOf = (turns: ReplyTurn[], others: ReplyTurn[]): ReplyTurn[] =
 
 /** The answers of a turn, oldest first, and last what it works on now. */
 export const partsOf = (turn: ReplyTurn): Answered[] => [...(turn.earlier ?? []), { ...turn, at: turn.since ?? turn.at }];
+/** All it did in the turn, with the first line of what it said on the way. */
+export const stepsOf = (turn: ReplyTurn): Step[] => [
+  ...(turn.earlier ?? []).flatMap((a) => [...a.steps, { kind: "say" as const, label: a.reply.split("\n")[0], detail: null, at: a.ended, ended: a.ended, failed: false }]),
+  ...turn.steps,
+];
 /** The last answer that is there, also while it works on. */
 export const answerOf = (turn: ReplyTurn): string => turn.reply || (turn.earlier?.[turn.earlier.length - 1]?.reply ?? "");
 /** Answers that were read before and are no longer in the part that is read. */
@@ -50,6 +55,11 @@ export function withKnownTurns(known: Replies | null | undefined, next: Replies 
 /** The second half of a turn after its first. What was cut in two is its first part. */
 function joinParts(start: ReplyTurn, end: ReplyTurn): Partial<ReplyTurn> {
   const [cut, ...rest] = [...(end.earlier ?? []), end];
+  if (start.reply && (cut.reply || cut.steps.length > 0)) {
+    // It said something, and then the page ended.
+    const said = { remark: true, reply: start.reply, at: start.since ?? start.at, ended: start.ended, tools: start.tools, steps: start.steps };
+    return { earlier: [...(start.earlier ?? []), said, ...(end.earlier ?? [])], since: end.since ?? start.ended };
+  }
   const whole = {
     reply: cut.reply || start.reply,
     tools: start.tools + cut.tools,

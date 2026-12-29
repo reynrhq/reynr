@@ -687,7 +687,10 @@ export interface Helper {
 }
 
 /** A finished answer after which the agent worked on by itself. */
-export type Answered = Pick<ReplyTurn, "reply" | "at" | "ended" | "tools" | "steps">;
+export type Answered = Pick<ReplyTurn, "reply" | "at" | "ended" | "tools" | "steps"> & {
+  /** Said on the way, before the next step, and not the end of an answer. */
+  remark?: boolean;
+};
 
 export interface ReplyTurn {
   prompt: string;
