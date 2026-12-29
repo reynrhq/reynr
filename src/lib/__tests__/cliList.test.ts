@@ -283,7 +283,7 @@ describe("a list longer than the terminal", () => {
       expect(names(page), page).toSatisfy((all: string[]) => all.length > 3 && new Set(all).size === all.length && all.every((n) => /^copy\d\d$/.test(n)));
       expect(list.items.every((i) => /^\d seconds ago · main · /.test(i.note)), page).toBe(true);
       expect([list.title, list.about], page).toEqual(["Resume session", ""]);
-      expect([list.above, list.below], page).toEqual([!page.endsWith("top"), page !== "claude long middle" && page !== "claude long bottom"]);
+      expect([list.above, list.below], page).toEqual([!page.endsWith("top"), true]);
     }
   });
   it("is the same list wherever the mark is", () => {

@@ -215,8 +215,9 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
   }
   // The conversations of omp have the bar inside the frame.
   if (cli === "omp" && middle < 0 && rows.some((l) => /█\s*│$/.test(l))) {
-    bar = rows.map((l) => /([█│])\s*│$/.exec(l)?.[1] ?? " ").join("").trim();
-    rows = rows.map((l) => l.replace(/[█│](\s*│)$/, " $1"));
+    const inside = /(\S.*)([█│])(\s*│)$/;
+    bar = rows.map((l) => inside.exec(l)?.[2] ?? " ").join("").trim();
+    rows = rows.map((l) => l.replace(inside, "$1 $3"));
   }
   const body = rows.map(bare).map((l) => (/^\s*─{10,}$/.test(l) ? LINE : RULE.test(l) ? "" : l));
   while (body.length && body[0] === LINE) body.shift();
@@ -258,6 +259,7 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
     },
   };
   // The place in the list goes on with the mark, and is no other list.
+  const place = cli === "claude" ? / \((\d+) of (\d+)\)$/.exec(body[0]?.trim() ?? "") : null;
   if (!list.title && body.length) list.title = body.shift()!.trim().split(/\s{2,}/)[0].replace(/ \(\d+ of \d+\)$/, "");
   while (body.length && !body[0]) body.shift();
   // Some of its answers are out of view.
@@ -402,6 +404,10 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
   list.below = /^\s*↓/.test(body[last + 1] ?? "") || bar.endsWith("│") || (last === body.length - 1 && (middle > 0 ? !right : cli === "copilot" && /^\s?╰─/.test(lines[footer - 1])));
   list.above ||= beyond.above;
   list.below ||= beyond.below;
+  if (place) {
+    list.above = Number(place[1]) - 1 > list.current;
+    list.below = Number(place[1]) + list.items.length - 1 - list.current < Number(place[2]);
+  }
   list.about = [from.said, text(body.slice(0, first - (/^\s*↑/.test(body[first - 1] ?? "") ? 1 : 0))).trim()].filter(Boolean).join("\n");
   const after = body.slice(last + 1).map((l) => l.trim());
   list.adjust = after.map((l) => /^(?:\S )?(.+?)\s+←\/→ to adjust$/.exec(l)?.[1]).find(Boolean) ?? null;
