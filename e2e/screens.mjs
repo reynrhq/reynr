@@ -417,6 +417,23 @@ await Promise.all([
     await t.page.getByLabel(EN.box).waitFor();
     t.ok("has no button to stop what it cannot stop", await until(async () => !(await t.page.getByRole("button", { name: "Stop", exact: true }).filter({ visible: true }).count())));
   }),
+  test("chat-keeps-keys", {}, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const inTerminal = () => page.evaluate(() => Boolean(document.activeElement?.closest(".xterm")));
+    const box = page.locator('[data-session-pane="s3"] .reynr-composer textarea');
+    await box.click();
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press("Shift+Tab");
+      ok("the covered terminal never gets the keyboard", !(await inTerminal()));
+    }
+    // The title above it is where a click used to go to the terminal.
+    const title = await page.locator('[data-session-pane="s3"] .\\@container').first().boundingBox();
+    await page.mouse.click(title.x + title.width * 0.45, title.y + title.height / 2);
+    ok("a click on the title goes to the message box", await until(() => box.evaluate((b) => b === document.activeElement)));
+    await page.locator('[data-session-pane="s3"]').getByRole("button", { name: "Terminal", exact: true }).click();
+    ok("shown again, the terminal has it", await until(inTerminal));
+  }),
   test("chat-keys", { setup: `window.__demo.metas[2].status.status = "working";` }, async (t) => {
     const { page, ok } = t;
     await chat(t, EN, "working");

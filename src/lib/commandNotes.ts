@@ -80,6 +80,18 @@ function newLine(lines: string[], before: string[], cli: "copilot" | "omp"): str
   // More than that is a page of its own.
   return text.length > LONGEST ? null : text.join(" ");
 }
+/** What Claude Code says with a mark of its own, without the command above it, as /remote-control does. */
+function noticeOf(lines: string[], before: string[]): string | null {
+  const count = (all: string[], line: string) => all.filter((l) => l === line).length;
+  const at = lines.map((l) => /^∷ \S/.test(l) && count(lines, l) > count(before, l)).lastIndexOf(true);
+  if (at < 0) return null;
+  const text = [lines[at].slice(2).trim()];
+  for (const line of lines.slice(at + 1)) {
+    if (!/^ {2}\S/.test(line)) break;
+    text.push(line.trim());
+  }
+  return text.join(" ");
+}
 /**
  * The result of a command on the screen. Claude Code writes it below the command, the others as a
  * line of its own that was not there before. omp says nothing about a model that was chosen.
@@ -98,7 +110,8 @@ export function resultOf(lines: string[], before: string[], cli: ReplyCli, comma
   if (cli === "copilot" || cli === "omp") return newLine(lines, before, cli);
   const at = lines.map((l) => l.startsWith("❯") && l.slice(1).trim() === command).lastIndexOf(true);
   const first = /^\s*⎿\s+(\S.*)$/.exec(at < 0 ? "" : (lines[at + 1] ?? ""))?.[1];
-  if (!first || first === "(no content)") return null;
+  if (!first) return noticeOf(lines, before);
+  if (first === "(no content)") return null;
   const rest: string[] = [];
   // It says with which command to open it, which is all that helps. The lines may stand apart.
   if (first.startsWith("This session is from a different directory")) {
@@ -145,6 +158,10 @@ const WORKS_MS = 600;
 const OPENS_MS = 3000;
 /** How long what was typed may take to be drawn. */
 const ECHO_MS = 300;
+/** How long a result that did not come at once is waited for. */
+const LATE_MS = 30_000;
+/** The command of each task whose result is still waited for. Another one ends that. */
+const late = new Map<string, object>();
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Follows a command in the terminal, also while the chat is not shown. `before` is the screen before it. */
@@ -158,6 +175,7 @@ export async function watchCommand(
   works: () => boolean
 ) {
   const isOpen = () => listIsOpen(terminalText(sessionId));
+  late.delete(sessionId);
   let opened = false;
   // Counted in looks, for the page can stand still while the list is on its way.
   for (let looks = OPENS_MS / 150; !opened && looks > 0; looks--) {
@@ -170,7 +188,16 @@ export async function watchCommand(
   const elsewhere = opened && (await untilClosed(sessionId, note)) && cli === "codex";
   const result = elsewhere ? ELSEWHERE : cli !== "claude" && works() ? null : resultOf(screenLines(sessionId), before, cli, command);
   giveRoom(sessionId, false);
-  if (opened || result) put(sessionId, note, { ...note, open: false, result });
+  if (opened || result) return put(sessionId, note, { ...note, open: false, result });
+  // One that asks a server first, such as /remote-control, says later how it went.
+  const turn = {};
+  late.set(sessionId, turn);
+  for (const end = Date.now() + LATE_MS; Date.now() < end; ) {
+    await wait(500);
+    if (late.get(sessionId) !== turn || works()) return;
+    const said = resultOf(screenLines(sessionId), before, cli, command);
+    if (said) return put(sessionId, note, { ...note, result: said });
+  }
 }
 
 /** Shows that the list of `note` is open, until it has been closed. */

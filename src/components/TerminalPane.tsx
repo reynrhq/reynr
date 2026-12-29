@@ -740,6 +740,8 @@ export function TerminalPane({
 
       {/* Keep padding on outer wrapper so FitAddon measures containerRef's exact inner height without clipping the bottom row */}
       <div
+        // Covered by the chat it must not get the keyboard, or what is typed goes where nobody sees it.
+        inert={behindChat}
         className={`flex-1 min-h-0 min-w-0 pl-5 pr-3 pt-4 pb-2 flex flex-col ${roomy ? "overflow-hidden" : ""}`}
         onClick={() => termRef.current?.focus()}
         onMouseDownCapture={(e) => isMenuClick(e) && e.stopPropagation()}

@@ -16,6 +16,15 @@ describe("the result of a command", () => {
     expect(claude(["❯ /clear", "  ⎿  Done"])).toBeNull();
     expect(claude(["❯ /model", "", "⏺ An answer"])).toBeNull();
   });
+  it("is what Claude Code says without the command above it, as /remote-control does", () => {
+    const foot = ["────", "❯", "────", "  ⏸ manual mode on"];
+    const said = ["∷ /remote-control needs a Claude subscription. This session uses", "  ANTHROPIC_API_KEY instead."];
+    const text = "/remote-control needs a Claude subscription. This session uses ANTHROPIC_API_KEY instead.";
+    expect(resultOf([...said, ...foot], foot, "claude", "/remote-control")).toBe(text);
+    // The same again is new too, and what was there before is not.
+    expect(resultOf([...said, ...said, ...foot], [...said, ...foot], "claude", "/remote-control")).toBe(text);
+    expect(resultOf([...said, ...foot], [...said, ...foot], "claude", "/clear")).toBeNull();
+  });
   it("is the new line of Codex, also when the same was there before", () => {
     const before = ["• An answer", "• Model changed to a"];
     expect(resultOf([...before, "• Model changed to b", "› Ask"], before, "codex", "/model")).toBe("Model changed to b");

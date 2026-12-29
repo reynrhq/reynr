@@ -1854,7 +1854,7 @@ export default function App() {
                   onClick={(e) => {
                     if ((e.target as HTMLElement).closest("button, select")) return;
                     e.currentTarget.parentElement
-                      ?.querySelector<HTMLElement>(".xterm-helper-textarea")
+                      ?.querySelector<HTMLElement>(answers ? ".reynr-composer textarea" : ".xterm-helper-textarea")
                       ?.focus();
                   }}
                 >
