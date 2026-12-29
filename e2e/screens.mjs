@@ -897,6 +897,36 @@ await Promise.all([
     ok("its key works too", await until(() => card.getByText("No sessions in this project yet").isVisible(), 5));
     ok("nothing else was pressed", (await page.evaluate(() => window.__keys.filter((k) => !k.startsWith("\x1b[?")).join())) === "\x01,\x01", await page.evaluate(() => window.__keys));
   }),
+  // Claude Code shows part of a long list, says how many are beyond it, and counts in the title.
+  test("list-long", { width: 1500, setup: `const rule = "▔".repeat(60); let at = 0, from = 0, open = true; const N = 30, H = 6;
+    const draw = () => { if (at < from) from = at; if (at >= from + H) from = at - H + 1; const rows = []; for (let i = from; i < from + H; i++) rows.push((i === at ? "  ❯ " : "    ") + "Talk " + (i + 1) + "\\r\\n    1 hour ago · main" + (i === from + H - 1 ? "" : "\\r\\n"));
+      return "\\x1b[2J\\x1b[H" + (open ? rule + "\\r\\n  Resume session (" + (at + 1) + " of " + N + ")\\r\\n\\r\\n  ⌕ type to search\\r\\n    shop\\r\\n" + (from ? "    ↑ " + from + " more" : "") + "\\r\\n" + rows.join("\\r\\n") + (from + H < N ? "\\r\\n    ↓ " + (N - from - H) + " more" : "") + "\\r\\n\\r\\n  enter to resume · esc to close" : "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60)); };
+    window.__demo.screens.s3 = draw();
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { if (/\\[B|OB/.test(a.data)) at = Math.min(N - 1, at + 1); else if (/\\[A|OA/.test(a.data)) at = Math.max(0, at - 1); else if (a.data === "\\r") { window.__took = at + 1; open = false; } else if (a.data === "\\x1b") open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    // The list takes all the room of the conversation, so there is none to wait for.
+    await t.row("s3").click();
+    await page.locator('[data-session-pane="s3"]').getByRole("button", { name: EN.chat, exact: true }).click();
+    const card = page.locator("[data-list-card]");
+    ok("the list is in the chat", await until(() => card.isVisible(), 5));
+    const names = () => card.locator("li").evaluateAll((all) => all.map((e) => /Talk \d+/.exec(e.innerText)?.[0]));
+    ok("each conversation is there once", (await names()).join() === Array.from({ length: 6 }, (_, i) => `Talk ${i + 1}`).join(), await names());
+    ok("they are numbered", (await card.locator("li button > span:first-child").allInnerTexts()).join() === "1,2,3,4,5,6");
+    await t.look?.("list-long");
+    ok("nothing is above the first", (await card.getByRole("button", { name: "Show those above" }).count()) === 0);
+    // A press right after the list came was meant for something else.
+    await page.waitForTimeout(600);
+    const more = card.getByRole("button", { name: "Show more" });
+    for (let i = 0; i < 12 && (await more.count()); i++) {
+      const before = (await names()).join();
+      await more.click();
+      ok("more are shown", await until(async () => (await names()).join() !== before, 5));
+      await until(async () => !(await more.count()) || (await more.isEnabled()), 5);
+    }
+    ok("the last one is reached", (await names()).at(-1) === "Talk 30", await names());
+    await card.getByRole("button", { name: /Talk 27/ }).click();
+    ok("another than the marked one opens", await until(() => page.evaluate(() => window.__took === 27), 5), await page.evaluate(() => window.__took));
+  }),
   // The next tab can be a page that is drawn as it is. It takes the keyboard over from the card before it.
   test("list-to-page", { setup: `const rule = "▔".repeat(60); let tab = 0, open = true;
     const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Settings  Status   Config\\r\\n\\r\\n" + (tab ? "    Verbose output        off\\r\\n    Time format           auto\\r\\n\\r\\n  ↓ to navigate · ←/→ to switch · esc to close" : "  Version:   2.1.358\\r\\n\\r\\n  ←/→ to switch · esc to close") : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));

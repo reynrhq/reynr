@@ -294,8 +294,8 @@ export function ListCard({
                     onClick={() => void choose(i)}
                     className={`w-full min-h-9 px-2.5 py-1.5 rounded-[10px] flex items-start gap-2.5 text-left text-[13px] leading-6 text-zinc-200 hover:bg-zinc-700 hover:text-zinc-50 transition ${keyboard.marked === i ? "bg-zinc-700 text-zinc-50" : ""}`}
                   >
-                    <span className={`shrink-0 w-6 h-6 rounded-md text-xs tabular-nums flex items-center justify-center ${on ? "bg-blue-500 text-zinc-950" : "bg-zinc-900 text-zinc-400"}`}>
-                      {on ? <LineIcon name="check" className="w-3.5 h-3.5" /> : item.checked === null ? shown + 1 : null}
+                    <span className={`shrink-0 w-6 h-6 rounded-md text-xs tabular-nums flex items-center justify-center ${on ? "bg-blue-500 text-zinc-950" : item.checked === null && shown >= 9 ? "" : "bg-zinc-900 text-zinc-400"}`}>
+                      {on ? <LineIcon name="check" className="w-3.5 h-3.5" /> : /* The key that takes it, and there is none after 9. */ item.checked === null && shown < 9 ? shown + 1 : null}
                     </span>
                     <span className="min-w-0 flex-1 break-words">
                       {label(i)}
