@@ -5,7 +5,7 @@
 
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -22,6 +22,9 @@ const MAX_CANDIDATES: usize = 12;
 /// Codex keeps every folder's conversations together, so more files have to be looked at.
 const MAX_CODEX_FILES: usize = 300;
 const MATCH_WORDS: usize = 40;
+/// A conversation with fewer words than this can be on a screen by chance.
+const FEW_WORDS: usize = 10;
+const SHORT_WORD: usize = 3;
 /// Of the steps of a turn only the latest are kept; `tools` still counts all of them.
 const MAX_STEPS: usize = 80;
 const MAX_HELPERS: usize = 12;
@@ -985,8 +988,27 @@ fn letters(text: &str) -> String {
 
 /// How much of the end of a conversation is visible in the terminal, from 0 to 1. Only letters
 /// are compared: the CLI wraps lines and draws Markdown in its own way.
-fn on_screen(turns: &[ReplyTurn], screen: &str) -> f32 {
+fn on_screen(turns: &[ReplyTurn], screen: &Screen) -> f32 {
     seen(&tail_words(turns), screen)
+}
+
+/// What the terminal shows, as `seen` compares it.
+struct Screen {
+    letters: String,
+    words: HashSet<String>,
+}
+
+impl Screen {
+    fn new(text: &str) -> Self {
+        Screen { letters: letters(text), words: text.split_whitespace().map(letters).collect() }
+    }
+
+    /// Whether these words are there. Each may be broken at the end of a line, so letters are enough where
+    /// there are many words. Of a few, the short ones must stand alone: "hi" is also in "anything".
+    fn has<'a>(&'a self, words: &'a [String]) -> impl Iterator<Item = bool> + 'a {
+        let few = words.len() < FEW_WORDS;
+        words.iter().map(move |w| if few && w.chars().count() <= SHORT_WORD { self.words.contains(w) } else { self.letters.contains(w.as_str()) })
+    }
 }
 
 fn tail_words(turns: &[ReplyTurn]) -> Vec<String> {
@@ -1010,11 +1032,11 @@ fn tail_words(turns: &[ReplyTurn]) -> Vec<String> {
     tail
 }
 
-fn seen(words: &[String], screen: &str) -> f32 {
+fn seen(words: &[String], screen: &Screen) -> f32 {
     if words.is_empty() {
         return 0.0;
     }
-    words.iter().filter(|w| screen.contains(w.as_str())).count() as f32 / words.len() as f32
+    screen.has(words).filter(|there| *there).count() as f32 / words.len() as f32
 }
 
 fn newest_first(mut files: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -1182,7 +1204,7 @@ fn pick(
     quick: bool,
     began: Began,
 ) -> Option<Replies> {
-    let screen = letters(screen);
+    let screen = Screen::new(screen);
     let older = |r: &Replies| {
         let last = r.turns.last().and_then(|t| millis_of(t.at.as_deref()?));
         began.at.is_some_and(|began| last.is_some_and(|last| last < began))
@@ -1199,8 +1221,8 @@ fn pick(
     let taken = |r: &Replies| began.taken.contains(&r.id);
     // All of the last message, which a similar one of another task has not.
     let asked = |r: &Replies| {
-        let words: Vec<_> = r.turns.last().map(|t| t.prompt.split_whitespace().map(letters).collect()).unwrap_or_default();
-        !words.is_empty() && words.iter().all(|w| screen.contains(w.as_str()))
+        let words: Vec<String> = r.turns.last().map(|t| t.prompt.split_whitespace().map(letters).filter(|w| !w.is_empty()).collect()).unwrap_or_default();
+        !words.is_empty() && screen.has(&words).all(|there| there)
     };
     let known_score = fallback.as_ref().map_or(0.0, |r| on_screen(&r.turns, &screen));
     let shown = fallback.is_some() && (quick || known_score >= ON_SCREEN);
@@ -1411,7 +1433,7 @@ fn moved_here(command: &str, cwd: &str, screen: &str, id: &str) -> Option<Replie
         return None;
     }
     find_replies(command, cwd, screen, Some(id), true, Began::default())
-        .filter(|r| r.id == id && on_screen(&r.turns, &letters(screen)) >= ON_SCREEN)
+        .filter(|r| r.id == id && on_screen(&r.turns, &Screen::new(screen)) >= ON_SCREEN)
 }
 
 /// What the CLI says itself is surer than what can be recognised on the screen.
@@ -1703,7 +1725,7 @@ mod tests {
         assert_eq!((turn.earlier[0].tools, turn.earlier[0].at.as_deref(), turn.earlier[0].ended.as_deref()), (1, Some("t0"), Some("t2")));
         assert_eq!(turn.earlier[0].steps.len(), 1);
         // The screen shows both.
-        assert_eq!(on_screen(&[turn], &letters("왜 달라? 읽은 시각이 다릅니다.")), 1.0);
+        assert_eq!(on_screen(&[turn], &Screen::new("왜 달라? 읽은 시각이 다릅니다.")), 1.0);
     }
 
     #[test]
@@ -1992,7 +2014,7 @@ mod tests {
     fn short_messages_do_not_pick_another_conversation() {
         let turn = |p: &str, r: &str| ReplyTurn { prompt: p.into(), reply: r.into(), ..ReplyTurn::default() };
         let earlier = "장바구니 합계를 고쳤습니다. 테스트도 모두 통과했습니다.";
-        let screen = letters("로그인 화면을 바꿨습니다. 색도 맞췄습니다. 해줘");
+        let screen = Screen::new("로그인 화면을 바꿨습니다. 색도 맞췄습니다. 해줘");
         assert!(on_screen(&[turn("합계 확인", earlier), turn("해줘", "")], &screen) < ON_SCREEN);
         assert!(on_screen(&[turn("", "로그인 화면을 바꿨습니다. 색도 맞췄습니다."), turn("해줘", "")], &screen) >= ON_SCREEN);
     }
@@ -2136,6 +2158,24 @@ mod tests {
         assert_eq!(look(asked, None, false, idle).as_deref(), Some("old"));
         assert_eq!(look("compacting", Some("old"), true, began).as_deref(), Some("old"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_short_message_of_another_task_is_not_found_inside_other_words() {
+        let hi = |reply: &str| [ReplyTurn { prompt: "hi".into(), reply: reply.into(), ..ReplyTurn::default() }];
+        let starts = [
+            ">_ OpenAI Codex (v0.180.0)\n ~\n› Ask Codex to do anything\n m default · ~\n ← for agents · ? for shortcuts",
+            " π > ⬢ Fake > /tmp ▶─5%──\n╰─      ⇧⇥ to change thinking effort",
+            "Getting started\n Run on: This computer ctrl+e change environment",
+        ];
+        for start in starts {
+            for reply in ["", "Hi! What can I help you with?", "Hey! What can I do for you?"] {
+                assert!(on_screen(&hi(reply), &Screen::new(start)) < ON_SCREEN, "{start} {reply}");
+            }
+        }
+        // The same conversation opened again.
+        assert_eq!(on_screen(&hi(""), &Screen::new("› hi\n\n› Ask Codex to do anything")), 1.0);
+        assert_eq!(on_screen(&hi("Hi! What can I help you with?"), &Screen::new("› hi\n• Hi! What can I help you\n  with?\n")), 1.0);
     }
 
     #[test]
