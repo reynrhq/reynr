@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CheckpointItem, FileButton, formatRelativeTime, RecordDetail, turnTitle, type RecordProps } from "./CheckpointList";
+import type { CommitMenu } from "./GitActions";
 import { LineIcon, SessionKindIcon } from "./Icons";
 import { cliName } from "../lib/clis";
 import { drawGraph, rowOf, type GraphLine, type GraphNode, type GraphRow } from "../lib/graph";
@@ -18,9 +19,11 @@ export function HistoryGraph({
   onMissing,
   onMore,
   onOpenNow,
+  menu,
   ...record
 }: RecordProps & {
   graph: GitGraph;
+  menu: CommitMenu;
   focus: { refName: string } | null;
   /** What was asked for is not in the graph. The list can show it. */
   onMissing: () => void;
@@ -68,6 +71,7 @@ export function HistoryGraph({
           open={open === row.node.id}
           onToggle={() => setOpen((prev) => (prev === row.node.id ? null : row.node.id))}
           onOpenNow={onOpenNow}
+          menu={menu}
         />
       ))}
       {graph.more && (
@@ -92,8 +96,10 @@ function Row({
   open,
   onToggle,
   onOpenNow,
+  menu,
   ...record
 }: RecordProps & {
+  menu: CommitMenu;
   row: GraphRow;
   x: (lane: number) => number;
   width: number;
@@ -111,7 +117,7 @@ function Row({
   const color = own ?? COLORS[row.color];
   const hollow = node.kind === "now" || (node.kind === "commit" && node.commit.parents.length > 1 && !icon);
   return (
-    <div data-node={node.id} className={`relative rounded-lg ${open ? "bg-zinc-800/50" : ""}`}>
+    <div data-node={node.id} onContextMenu={node.kind === "commit" ? (e) => menu.onContextMenu(e, node.commit) : undefined} className={`group relative rounded-lg ${open ? "bg-zinc-800/50" : ""}`}>
       <svg aria-hidden="true" width={width} height={ROW} className="absolute left-0 top-0 pointer-events-none" fill="none" strokeWidth="2">
         {lines.map((l) => (
           <Line key={`${l.part}${l.lane}`} line={l} from={x(l.lane)} node={at} />
@@ -160,6 +166,19 @@ function Row({
           {work && <span className="text-sky-400">{sub ? " · " : ""}{work}</span>}
         </span>
       </button>
+      {node.kind === "commit" && (
+        <button
+          type="button"
+          aria-haspopup="menu"
+          aria-label={tr(lang, "이 커밋으로 할 일", "Actions for this commit")}
+          title={tr(lang, "이 커밋으로 할 일", "Actions for this commit")}
+          onClick={(e) => menu.onButton(e.currentTarget, node.commit)}
+          className={`reynr-icon-btn absolute right-1 bg-zinc-800! ${open ? "" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"}`}
+          style={{ top: MID - 12 }}
+        >
+          <LineIcon name="more" />
+        </button>
+      )}
       {open && (
         <div className="pr-1 pb-1.5" style={{ paddingLeft: width - 8 }}>
           <Opened node={node} here={here} onOpenNow={onOpenNow} {...record} />

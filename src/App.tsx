@@ -12,7 +12,7 @@ import { ChevronIcon, LineIcon, SessionKindIcon, StatusMark } from "./components
 import { GitSafetyPanel } from "./components/GitSafetyPanel";
 import { HandOffDialog } from "./components/HandOffDialog";
 import { MoveDialog } from "./components/MoveDialog";
-import { moveDraft } from "./components/Composer";
+import { moveDraft, writeMessage } from "./components/Composer";
 import { FirstRunGuide } from "./components/FirstRunGuide";
 import { loadRecord, saveJson } from "./lib/storage";
 import { HistoryPanel } from "./components/HistoryPanel";
@@ -45,7 +45,7 @@ import { ActivityStrip } from "./components/Activity";
 import { InstallDialog } from "./components/InstallDialog";
 import { StartWatch } from "./lib/startScreen";
 import { savePin } from "./lib/pinnedAnswer";
-import { forgetConversation } from "./lib/useConversation";
+import { forgetConversation, leaveOut } from "./lib/useConversation";
 import { forgetPlace } from "./lib/chatPlace";
 import { keepSent } from "./lib/sentMessages";
 import { loadCollabProjects, saveCollabProjects, setCollab } from "./lib/collab";
@@ -57,13 +57,14 @@ import { closeMenu, openMenu, openMenuBelow, type MenuEntry } from "./lib/contex
 import { clampRatio, loadRatio, saveRatio, type SplitSide } from "./lib/split";
 import { useStackedSplit } from "./lib/useStackedSplit";
 import { saveTaskName, taskLabel, taskName, folderLabel, shortPath } from "./lib/taskNames";
-import { saveMovedConversation } from "./lib/knownConversations";
+import { lastConversation, saveMovedConversation } from "./lib/knownConversations";
 import { copyAsShown, selectedText } from "./lib/copyText";
 import { insertPath } from "./lib/drop";
 import { ContextMenu } from "./components/ContextMenu";
 import { loadCustomPresets, saveCustomPresets, type CustomPreset } from "./lib/presets";
 import { loadQuickPrompts, saveQuickPrompts, type QuickPrompt } from "./lib/prompts";
 import {
+  endedAgent,
   loadQuickFolder,
   QUICK_CHAT_PROJECT_ID,
   canMove,
@@ -73,6 +74,7 @@ import {
   withResumeArgs,
   type TerminalSession,
 } from "./lib/sessions";
+import { forkArgs, goBackTo } from "./lib/forkAt";
 import { movedArgs, shownConversations, startedAgain } from "./lib/renew";
 import { RenewDialog } from "./components/RenewDialog";
 import {
@@ -132,7 +134,7 @@ import { definitionFor, type NameAt, type SymbolResults } from "./lib/symbols";
 import { useFileTabs } from "./lib/useFileTabs";
 import { useGitStatus } from "./lib/useGitStatus";
 import { watchErrors } from "./lib/problemReport";
-import { watchForUpdates, type UpdateInfo } from "./lib/update";
+import { DOWNLOAD_PAGE, watchForUpdates, type UpdateInfo } from "./lib/update";
 
 // The editor is only downloaded into the window when a file is first opened.
 const FileTabPane = lazy(() => import("./components/FileTabPane"));
@@ -372,7 +374,9 @@ export default function App() {
       onPtyProgram(({ session_id, command }) => {
         setSessions((prev) =>
           prev.map((s) =>
-            s.id === session_id ? { ...s, command: command ?? undefined, modelArgs: undefined, statusKnown: command ? s.statusKnown : false } : s
+            s.id === session_id
+              ? { ...s, command: command ?? undefined, modelArgs: undefined, statusKnown: command ? s.statusKnown : false, ended: command ? undefined : endedAgent(s, lastConversation(s.id)) }
+              : s
           )
         );
       }),
@@ -741,6 +745,22 @@ export default function App() {
     );
   }, [activeProjectId]);
 
+  /** Start an agent that has ended in the same task again, with its conversation or without. */
+  const startAfterEnd = (s: TerminalSession, goOn: boolean) => {
+    if (!s.ended) return;
+    const { command, conversation } = s.ended;
+    if (!goOn) forgetConversation(s.id);
+    setSessions((prev) =>
+      prev.map((o) => {
+        if (o.id !== s.id) return o;
+        const next = startedAgain({ ...o, command, ended: undefined }, conversation ?? undefined);
+        return goOn ? next : { ...next, args: [] };
+      })
+    );
+    if (goOn && conversation === null) showAnswers(s.id, false, true);
+    setFocusTick((n) => n + 1);
+  };
+
   /** Replace the background process of an older version and open every session again. */
   const renewDaemon = async () => {
     const live = new Set((await listSessions()).map((m) => m.session_id));
@@ -832,6 +852,7 @@ export default function App() {
               blockedSince:
                 update.status === "blocked" ? (s.blockedSince ?? Date.now()) : undefined,
               statusKnown: s.statusKnown || update.source === "osc",
+              cutOff: isBusy(s.status) && update.status === "idle" && update.source === "heuristic" ? Date.now() : s.cutOff,
               unseenSince: finishedUnseen(s, update) ? Date.now() : isBusy(update.status) ? undefined : s.unseenSince,
             }
           : s
@@ -1348,6 +1369,68 @@ export default function App() {
     setActiveSessionByProject((prev) => ({ ...prev, [projectId]: id }));
     showTerminal();
   };
+  /** Open a copy of a conversation as a task of its own, back at one of its messages. */
+  const forkTask = async (s: TerminalSession, conversation: string | null, text: string, back: number) => {
+    const cli = replyCli(s.command);
+    // Nothing comes before the first message, so it starts an empty conversation.
+    const args = conversation === null ? [] : cli && forkArgs(cli, conversation);
+    if (!cli || !args) return;
+    const id = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const next: TerminalSession = {
+      id,
+      projectId: s.projectId,
+      title: s.title,
+      name: tr(settings.language, `${taskName(settings.language, s).replace(/ \(갈라 시작\)$/, "")} (갈라 시작)`, `${taskName(settings.language, s).replace(/ \(fork\)$/, "")} (fork)`),
+      cwd: s.cwd,
+      worktreePath: s.worktreePath,
+      worktreeBranch: s.worktreeBranch,
+      command: s.command,
+      args,
+      modelArgs: s.modelArgs,
+      status: "idle",
+      statusMessage: null,
+    };
+    if (next.name) saveTaskName(id, next.name);
+    if (conversation === null) writeMessage(id, text);
+    openAsChatRef.current(next);
+    setSessions((prev) => [...prev, next]);
+    setActiveSessionByProject((prev) => ({ ...prev, [s.projectId]: id }));
+    showTerminal();
+    if (conversation === null) return;
+    if (await goBackTo(id, cli, text, back).catch(() => false)) {
+      if (cli === "omp") leaveOut(id, text, back + 1);
+      return writeMessage(id, text);
+    }
+    showNotice(
+      tr(langRef.current, "그 말까지 되돌아가지 못했습니다", "Could not go back to that message"),
+      tr(langRef.current, "새 작업에는 대화가 모두 들어 있습니다. 터미널에서 이어서 고를 수 있습니다", "The new task has the whole conversation. You can choose the place in the terminal"),
+      "error"
+    );
+    if (sessionsRef.current.some((o) => o.id === id)) showAnswers(id, false, true);
+  };
+  /** Claude Code opens one of another folder only as a copy, under an id of its own. */
+  const bringConversation = (s: TerminalSession, conversation: string) => {
+    const args = movedArgs(s.command, conversation, s.cwd ?? "");
+    if (args.length === 0) return;
+    const id = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const next: TerminalSession = {
+      id,
+      projectId: s.projectId,
+      title: s.title,
+      cwd: s.cwd,
+      worktreePath: s.worktreePath,
+      worktreeBranch: s.worktreeBranch,
+      command: s.command,
+      args,
+      status: "idle",
+      statusMessage: null,
+    };
+    saveMovedConversation(id, conversation);
+    openAsChatRef.current(next);
+    setSessions((prev) => [...prev, next]);
+    setActiveSessionByProject((prev) => ({ ...prev, [s.projectId]: id }));
+    showTerminal();
+  };
   const swapPanes = () => {
     if (!activeWorkspaceId || !activeSessionId || !effectiveSecondaryId) return;
     setActiveSessionByProject((prev) => ({ ...prev, [activeWorkspaceId]: effectiveSecondaryId }));
@@ -1417,7 +1500,7 @@ export default function App() {
     prevInstruction: () => jumpInstructionRef.current(-1),
     nextInstruction: () => jumpInstructionRef.current(1),
     answers: () => {
-      if (!activeSession || !replyCli(activeSession.command)) return;
+      if (!activeSession || !replyCli(activeSession.command ?? activeSession.ended?.command)) return;
       hideFiles();
       showAnswers(activeSession.id, Boolean(fileTabs.active) || !answerViews.has(activeSession.id));
     },
@@ -1549,7 +1632,7 @@ export default function App() {
           if (!updateInfo) return;
           void canUpdate()
             .catch(() => false)
-            .then((can) => (can ? setUpdating(true) : openExternalUrl(updateInfo.url)));
+            .then((can) => (can ? setUpdating(true) : openExternalUrl(DOWNLOAD_PAGE)));
         }}
         onPreview={() => {
           if (activeProject && activeProjectUrl) {
@@ -1823,7 +1906,8 @@ export default function App() {
             const isSecondary =
               activeWorkspaceId === s.projectId && s.id === effectiveSecondaryId;
             const isVisible = isPrimary || isSecondary;
-            const cli = replyCli(s.command);
+            // The chat of an agent that has ended stays until the user goes on.
+            const cli = replyCli(s.command ?? s.ended?.command);
             const answers = cli !== null && answerViews.has(s.id) && starting.get(s.id) !== "asks";
             const otherSessions = activeWorkspaceId
               ? activeProjectSessions.filter((item) => item.id !== activeSessionId)
@@ -2087,7 +2171,9 @@ export default function App() {
                   behindChat={answers}
                   onExit={(early) => {
                     // A shell that was left can't be used again. One that failed to start says why.
-                    if (!s.command && !early) closeSession(s.id);
+                    if (!s.command && !early && !s.ended) closeSession(s.id);
+                    // On Windows the agent is not run by a shell, so its end is the end of the terminal.
+                    else if (s.command && !early) setSessions((prev) => prev.map((o) => (o.id === s.id ? { ...o, ended: endedAgent(o, lastConversation(o.id)) } : o)));
                   }}
                 />
                 {cli && starting.has(s.id) && (
@@ -2128,6 +2214,9 @@ export default function App() {
                       onOpenChange={(path, checkpoint) => fileTabs.open(path, "diff", undefined, checkpoint)}
                       onOpenFile={openNamed}
                       onChanged={() => setGitRefreshTick((n) => n + 1)}
+                      onFork={(conversation, text, back) => void forkTask(s, conversation, text, back)}
+                      onBring={(conversation) => bringConversation(s, conversation)}
+                      ended={s.ended ? { working: s.ended.working, known: s.ended.conversation !== null, onContinue: () => startAfterEnd(s, true), onFresh: () => startAfterEnd(s, false) } : null}
                     />
                   </Suspense>
                 )}
@@ -2484,7 +2573,10 @@ export default function App() {
                   onOpenNow={(path) => fileTabs.open(path, "diff")}
                   onSaved={(cp) => setHistoryFocus({ refName: cp.ref_name })}
                   onNotice={showNotice}
-                  agents={sessions.filter((s) => replyCli(s.command)).map((s) => s.id)}
+                  agents={sessions
+                    .filter((s) => replyCli(s.command))
+                    .sort((a, b) => Number(b.id === activeSessionId) - Number(a.id === activeSessionId))
+                    .map((s) => s.id)}
                   onWritten={(id) => {
                     openTask(sessions.find((s) => s.id === id));
                     showAnswers(id, true);

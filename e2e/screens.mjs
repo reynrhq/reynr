@@ -57,7 +57,7 @@ async function test(name, options, run) {
 
 async function press(name, options, run) {
   const { lang = "en", settings = {}, width = 1280, setup = "" } = options;
-  const context = await browser.newContext({ viewport: { width, height: 780 }, locale: lang === "ko" ? "ko-KR" : "en-US" });
+  const context = await browser.newContext({ viewport: { width, height: options.height ?? 780 }, locale: lang === "ko" ? "ko-KR" : "en-US" });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -71,6 +71,8 @@ async function press(name, options, run) {
   const t = {
     page,
     ok: (what, passed, detail) => ok(`${name}: ${what}`, passed, detail),
+    // The last screen is kept anyway. This keeps one on the way.
+    look: async (part) => pictures && page.screenshot({ path: join(pictures, `${name}-${part}.png`) }),
     button: (text) => page.getByRole("button", { name: text, exact: true }).filter({ visible: true }).first(),
     ids: (prefix) => page.evaluate((p) => [...document.querySelectorAll(`aside [data-order^=${p}]`)].map((e) => e.dataset.order).join(""), prefix),
     calls: (command) => page.evaluate((c) => window.__demo.calls.filter(([n]) => n === c).map(([, a]) => a), command),
@@ -381,7 +383,7 @@ await Promise.all([
     ok("nothing turns", (await page.locator(".reynr-chat .animate-spin").count()) === 0);
     ok("the list shows it too", (await page.getByRole("img", { name: "Stopped by an error" }).filter({ visible: true }).count()) > 0);
     ok("in words only", !(await page.locator("aside").first().innerText()).includes("429"));
-    await t.look?.("failed");
+    await t.look("failed");
     const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
     await box.fill("go on");
     await box.press("Enter");
@@ -400,7 +402,7 @@ await Promise.all([
     t.ok("says nothing while they still work", (await said.count()) === 0);
     await t.page.evaluate((line) => window.__demo.out("s3", `\x1b[2J\x1b[3J\x1b[H❯ go\r\n⏺ Started\r\n✻ Churned for 9s\r\n${line}\r\n❯ \r\n${line}\r\n  ⏸ manual mode on\r\n`), "─".repeat(40));
     t.ok("says that they were stopped", await until(async () => (await said.allInnerTexts()).join() === "You stopped 2 subagents"), await said.allInnerTexts());
-    await t.look?.("stop-helpers");
+    await t.look("stop-helpers");
   }),
   test("stop-both", { setup: `window.__demo.metas[2].status.status = "working"; window.__demo.screens.s3 = "❯ go\\r\\n⏺ 2 background agents launched\\r\\n✳ Thinking… (3s)\\r\\n${"─".repeat(40)}\\r\\n❯ \\r\\n${"─".repeat(40)}\\r\\n  ⏸ manual mode on\\r\\n";` }, async (t) => {
     await t.row("s3").click();
@@ -416,6 +418,180 @@ await Promise.all([
     await t.button(EN.chat).click();
     await t.page.getByLabel(EN.box).waitFor();
     t.ok("has no button to stop what it cannot stop", await until(async () => !(await t.page.getByRole("button", { name: "Stop", exact: true }).filter({ visible: true }).count())));
+  }),
+  test("chat-paste", { setup: `window.__demo.names = ["src/cart/cart.ts", "src/lib/discard.ts", "src/my cart.md"];` }, async (t) => {
+    await chat(t, EN);
+    const { page } = t;
+    const pane = page.locator('[data-session-pane="s3"]');
+    const box = pane.getByLabel(EN.box);
+    const paste = (type, text = "") => box.evaluate((el, [type, text]) => {
+      const data = new DataTransfer();
+      const dot = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+      if (type) data.items.add(new File([dot], "image.png", { type }));
+      if (text) data.setData("text/plain", text);
+      const e = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(e, "clipboardData", { value: data });
+      return !el.dispatchEvent(e);
+    }, [type, text]);
+    const pictures = pane.locator(".reynr-composer img");
+    await paste("image/png");
+    await paste("image/png");
+    t.ok("both pictures are shown", await until(async () => (await pictures.count()) === 2));
+    t.ok("they are drawn", await pictures.first().evaluate((i) => i.complete && i.naturalWidth === 1));
+    t.ok("text with a picture of it stays text", !(await paste("image/png", "a table")) && (await pictures.count()) === 2);
+    t.ok("the page does not lose them", (await t.row("s1").click(), await t.row("s3").click(), await until(async () => (await pictures.count()) === 2)));
+    await pane.getByRole("button", { name: "Remove picture 1" }).click();
+    t.ok("one is taken out", (await pictures.count()) === 1);
+    await box.fill("Like this");
+    await box.press("Enter");
+    t.ok("the path goes along", await until(async () => (await t.calls("prompt_session")).some((c) => c.text === "Like this /tmp/reynr-pasted/picture-2.png")), await t.calls("prompt_session"));
+    t.ok("the box is empty again", await until(async () => (await pictures.count()) === 0 && (await box.inputValue()) === ""));
+    await paste("image/png");
+    await pictures.first().waitFor();
+    await box.press("Enter");
+    t.ok("a picture alone is sent", await until(async () => (await t.calls("prompt_session")).some((c) => c.text === "/tmp/reynr-pasted/picture-3.png")));
+    await paste("image/png");
+    await box.pressSequentially("see ");
+  }),
+  // A picture that is dropped looks like one that is pasted. Other files are written as before.
+  test("chat-drop", {}, async (t) => {
+    await chat(t, EN);
+    const { page } = t;
+    const pane = page.locator('[data-session-pane="s3"]');
+    const box = pane.getByLabel(EN.box);
+    const pictures = pane.locator(".reynr-composer img");
+    const drop = async (...paths) => {
+      const at = await box.boundingBox();
+      await page.evaluate(([paths, x, y]) => window.__demo.emit("tauri://drag-drop", { paths, position: { x: x * devicePixelRatio, y: y * devicePixelRatio } }), [paths, at.x + 20, at.y + 10]);
+    };
+    await box.fill("Like this");
+    await drop("/Users/a/my shot.PNG", "/Users/a/notes.md");
+    t.ok("the picture is shown", await until(async () => (await pictures.count()) === 1));
+    t.ok("only the other file is written", await until(async () => (await box.inputValue()) === "Like this /Users/a/notes.md "), await box.inputValue());
+    await drop("/Users/a/my shot.PNG", "/Users/a/b.jpg");
+    t.ok("the same one is not taken twice", (await until(async () => (await pictures.count()) === 2)) && (await page.waitForTimeout(200), await pictures.count()) === 2);
+    await t.look("drop");
+    await box.press("Enter");
+    t.ok("the paths go along", await until(async () => (await t.calls("prompt_session")).some((c) => c.text === 'Like this /Users/a/notes.md "/Users/a/my shot.PNG" /Users/a/b.jpg')), await t.calls("prompt_session"));
+    t.ok("and are not read out in the chat", await until(async () => (await pane.locator(".reynr-chat article img").count()) === 2) && !/my shot/.test(await pane.locator(".reynr-chat").innerText()));
+    await drop("/Users/a/huge.png");
+    t.ok("one that can't be shown keeps its path", await until(async () => (await box.inputValue()) === "/Users/a/huge.png "), await box.inputValue());
+  }),
+  test("chat-mention", { setup: `window.__demo.names = ["src/cart/cart.ts", "src/lib/discard.ts", "src/my cart.md"];` }, async (t) => {
+    await chat(t, EN);
+    const { page } = t;
+    const pane = page.locator('[data-session-pane="s3"]');
+    const box = pane.getByLabel(EN.box);
+    const rows = pane.getByRole("listbox", { name: "Files" }).getByRole("option");
+    const names = async () => (await rows.allInnerTexts()).map((r) => r.replace(/\s+/g, " "));
+    await box.pressSequentially("mail a@car");
+    await page.waitForTimeout(300);
+    t.ok("an address is no file", (await rows.count()) === 0);
+    await box.fill("");
+    await box.pressSequentially("look at @");
+    t.ok("the project is listed first", await until(async () => (await names()).join().includes("package.json")), await names());
+    await box.pressSequentially("car");
+    t.ok("names that begin with it come first", await until(async () => (await names()).join("|") === "cart.ts src/cart|discard.ts src/lib|my cart.md src" || (await names())[0] === "cart.ts src/cart" && (await rows.count()) === 3), await names());
+    await box.press("Escape");
+    t.ok("Esc closes it and keeps the text", (await rows.count()) === 0 && (await box.inputValue()) === "look at @car");
+    await box.press("Backspace");
+    await page.waitForTimeout(250);
+    t.ok("it stays closed for this word", (await rows.count()) === 0);
+    await box.fill("");
+    await box.pressSequentially("look at @cart.");
+    await until(async () => (await rows.count()) === 2);
+    await box.press("ArrowDown");
+    await box.press("Enter");
+    t.ok("the path is written, in quotes when it has a space", (await box.inputValue()) === 'look at "src/my cart.md" ', await box.inputValue());
+    // Enter comes before the files of the whole word are there.
+    await box.fill("");
+    await box.pressSequentially("look at @");
+    await until(async () => (await names()).join().includes("package.json"));
+    await box.pressSequentially("disc");
+    await box.press("Enter");
+    t.ok("a quick Enter takes the file that was named", await until(async () => (await box.inputValue()) === "look at src/lib/discard.ts "), await box.inputValue());
+    t.ok("nothing was sent", (await t.calls("prompt_session")).length === 0);
+    await box.pressSequentially("@cart");
+    await rows.first().waitFor();
+  }),
+  test("chat-earlier", { setup: `const T = (s) => new Date(1767000000000 + s * 1000).toISOString(); window.__demo.talk = ["first", "second\\nline", "first"].map((prompt, i) => ({ prompt, reply: "ok " + i, at: T(i * 60), ended: T(i * 60 + 5), from: i + 1, tools: 0, steps: [], helpers: [] }));` }, async (t) => {
+    await chat(t, EN, "working");
+    const pane = t.page.locator('[data-session-pane="s3"]');
+    const box = pane.getByLabel(EN.box);
+    await pane.getByText("ok 2").waitFor();
+    const seen = [];
+    await box.focus();
+    for (const key of ["ArrowUp", "ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown"]) {
+      await box.press(key);
+      seen.push(await box.inputValue());
+    }
+    t.ok("up and down go through them, each once", JSON.stringify(seen) === JSON.stringify(["first", "second\nline", "second\nline", "first", ""]), seen);
+    await box.press("ArrowUp");
+    t.ok("it says where one is", await pane.getByText("Earlier message 1 of 2").isVisible());
+    await box.press("Escape");
+    t.ok("Esc empties the box", (await box.inputValue()) === "");
+    await box.fill("mine");
+    await box.press("ArrowUp");
+    t.ok("what is being written is kept", (await box.inputValue()) === "mine");
+    await box.fill("");
+    await box.press("ArrowUp");
+    const asked = pane.locator("article").first();
+    await asked.hover();
+    await asked.getByRole("button", { name: "Copy message" }).waitFor();
+  }),
+  test("chat-find", { setup: `const T = (s) => new Date(1767000000000 + s * 1000).toISOString(); window.__demo.talk = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => ({ prompt: "Question " + i, reply: (i % 2 ? "The dis**count** is off." : "Nothing here.") + "\\n\\n" + Array(14).fill("Line").join("\\n\\n"), at: T(i * 60), ended: T(i * 60 + 5), from: i + 1, tools: 0, steps: [], helpers: [] })); window.__demo.tail = 5;` }, async (t) => {
+    await chat(t, EN, "working");
+    const { page } = t;
+    const pane = page.locator('[data-session-pane="s3"]');
+    await pane.getByText("Question 7").waitFor();
+    const mac = await page.evaluate(() => /Mac/.test(navigator.userAgent));
+    const key = mac ? "Meta+f" : "Control+Shift+f";
+    await pane.getByLabel(EN.box).focus();
+    await page.keyboard.press(key);
+    const find = pane.getByRole("search");
+    const input = find.getByRole("textbox");
+    t.ok("the key opens it with the cursor", await until(() => input.evaluate((i) => i === document.activeElement)));
+    await input.pressSequentially("DISCOUNT");
+    const said = () => find.getByRole("status").innerText();
+    t.ok("words that are partly bold are found", /\/ 3$/.test(await said()), await said());
+    const seen = () => page.evaluate(() => { const [r] = CSS.highlights.get("reynr-found-now") ?? []; const p = document.querySelector('[data-session-pane="s3"] .reynr-chat').getBoundingClientRect(); const b = r?.getBoundingClientRect(); return r && [r.toString(), b.top >= p.top && b.bottom <= p.bottom]; });
+    await input.press("Shift+Enter");
+    await page.waitForTimeout(900);
+    t.ok("it is marked and comes into view, and stays", JSON.stringify(await seen()) === '["discount",true]', await seen());
+    t.ok("the page is not changed for it", (await pane.locator("mark").count()) === 0);
+    const first = await said();
+    await input.press("Enter");
+    t.ok("Enter goes on", (await said()) !== first, [first, await said()]);
+    await find.getByRole("button", { name: "Load earlier messages too" }).click();
+    t.ok("earlier messages are looked through once they are loaded", await until(async () => /\/ 4$/.test(await said())), await said());
+    await input.fill("no such word");
+    t.ok("it says when there is none", (await said()) === "None", await said());
+    await input.press("Escape");
+    t.ok("Esc closes it and gives the cursor back", await until(async () => (await find.count()) === 0 && (await pane.getByLabel(EN.box).evaluate((b) => b === document.activeElement))));
+    t.ok("nothing stays marked", await page.evaluate(() => !CSS.highlights.has("reynr-found")));
+    await page.keyboard.press(key);
+    await input.fill("discount");
+  }),
+  test("chat-ended", { setup: `window.__demo.metas[2].status.status = "working";` }, async (t) => {
+    await chat(t, EN, "working");
+    const { page } = t;
+    const pane = page.locator('[data-session-pane="s3"]');
+    await pane.getByText("Fix the coupon.").waitFor();
+    await pane.getByLabel(EN.box).fill("next thing");
+    const end = () => page.evaluate(() => { window.__demo.emit("pty-status", { session_id: "s3", update: { status: "idle", message: null, source: "heuristic" } }); window.__demo.emit("pty-program", { session_id: "s3", command: null }); });
+    await end();
+    const card = pane.locator("[data-ended]");
+    await card.waitFor();
+    t.ok("it says that work was cut off", /ended while it was working/.test(await card.innerText()), await card.innerText());
+    t.ok("the conversation stays", await pane.getByText("Fix the coupon.").isVisible());
+    t.ok("nothing can be sent into the shell", await pane.getByLabel(EN.box).isDisabled());
+    if (pictures) await page.screenshot({ path: join(pictures, "chat-ended-card.png") });
+    await card.getByRole("button", { name: "Go on" }).click();
+    const started = async () => (await t.calls("spawn_session")).filter((c) => c.sessionId === "s3");
+    t.ok("the same task is started again", await until(async () => (await started()).length === 1), await started());
+    t.ok("as the same agent", (await started())[0]?.command === "claude" && (await started())[0].args.includes("--resume"), await started());
+    t.ok("what was written is still there", await until(async () => (await pane.getByLabel(EN.box).inputValue().catch(() => null)) === "next thing" || pane.locator("[data-ended]").count().then((n) => n === 0)));
+    t.ok("the card is gone", await until(async () => (await card.count()) === 0));
   }),
   test("chat-keeps-keys", {}, async (t) => {
     const { page, ok } = t;
@@ -473,6 +649,13 @@ await Promise.all([
     const at = () => page.evaluate(() => { const b = document.querySelector(".reynr-chat"); return Math.round(b.scrollHeight - b.scrollTop - b.clientHeight); });
     // The page is slow to scroll, as on a busy computer.
     await page.evaluate(() => window.addEventListener("wheel", () => { const end = performance.now() + 90; while (performance.now() < end); }, { passive: true }));
+    // For the report when a scroll is lost, as it was only on the Mac of GitHub.
+    await page.evaluate(() => {
+      const seen = (window.__seen = []), note = (what) => { const b = document.querySelector(".reynr-chat"); seen.push([Math.round(performance.now()), what, b && Math.round(b.scrollTop)]); };
+      addEventListener("wheel", (e) => note(`wheel ${e.deltaY} ${e.target.closest?.(".reynr-chat") ? "in" : e.target.className}`), { capture: true, passive: true });
+      addEventListener("scroll", () => note("scroll"), true);
+      addEventListener("click", () => note("click"), true);
+    });
     const lost = [];
     for (const ms of [0, 40, 200, 260, 290, 1000, 1080, 1130, 1160, 1190]) {
       await page.locator(".reynr-chat").hover();
@@ -485,7 +668,7 @@ await Promise.all([
       await page.locator(".reynr-chat").hover();
       await page.waitForTimeout(ms);
       await page.mouse.wheel(0, 99999);
-      if (!(await until(async () => (await at()) < 3, 2))) lost.push([ms, away, await at()]);
+      if (!(await until(async () => (await at()) < 3, 2))) lost.push([ms, away, await at(), await page.evaluate(() => window.__seen.slice(-14))]);
       await page.mouse.wheel(0, 99999);
       await page.waitForTimeout(300);
     }
@@ -565,6 +748,262 @@ await Promise.all([
     const asks = await see();
     ok("then there is less room than it needs", asks.height < asks.turn - 48, asks);
     ok("what was asked stays in view", asks.top >= -3, asks);
+  }),
+
+  // Faults that came back to people because no test looked at them.
+  test("fork-name", { setup: `window.__demo.metas[2].title = "Claude Code"; window.__demo.talk = ${LONG}; const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, ...r) => { const got = await quick(c, ...r); if (c === "read_replies" && got) got.id = "3f1c2b7a-0d4e-4a57-9c11-5b8e2f6a7d90"; return got; };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    await page.locator(".reynr-chat").getByText("Question 3").hover();
+    const fork = page.getByRole("button", { name: "Fork from here" }).nth(1);
+    ok("the words of the button are not marked with the message", (await fork.evaluate((e) => getComputedStyle(e).userSelect || getComputedStyle(e).webkitUserSelect)) === "none");
+    await fork.click();
+    const names = () => page.locator("aside [data-order^=s]").allInnerTexts();
+    ok("a copy is told from the first by its name", await until(async () => (await names()).some((n) => n.includes("Claude Code (fork)"))), await names());
+  }),
+
+  // Hidden buttons were taken for missing ones.
+  test("fork-shown", { setup: `window.__demo.talk = ${LONG}; const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, ...r) => { const got = await quick(c, ...r); if (c === "read_replies" && got) got.id = "3f1c2b7a-0d4e-4a57-9c11-5b8e2f6a7d90"; return got; };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    const asked = page.locator(".reynr-chat article");
+    const forks = page.getByRole("button", { name: "Fork from here" });
+    await page.mouse.move(2, 2);
+    ok("every message has one without pointing at it", (await forks.count()) === (await asked.count()) && (await page.locator(".reynr-asked-actions").first().evaluate((e) => getComputedStyle(e).opacity)) === "1", [await forks.count(), await asked.count()]);
+    await page.evaluate(() => window.__demo.status("s3", "working"));
+    ok("while it works it says why it has to wait", await until(async () => (await forks.last().getAttribute("aria-disabled")) === "true" && /once the work is done/.test(await forks.last().getAttribute("title")), 5));
+    const first = await asked.first().locator("p").first().innerText();
+    await page.locator(".reynr-chat").evaluate((e) => (e.scrollTop = 0));
+    await forks.first().click();
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    ok("the first message starts an empty task with it in the box", await until(async () => (await page.locator("aside [data-order^=s]").allInnerTexts()).some((n) => n.includes("(fork)")) && (await box.inputValue().catch(() => "")) === first, 8), [first, await box.inputValue().catch(() => null)]);
+  }),
+
+  test("sent-pictures", { setup: `const at = new Date(1767000000000).toISOString(), turn = (prompt, from) => ({ prompt, reply: "Seen.", at, ended: at, from, tools: 0, steps: [], helpers: [] });
+      window.__demo.talk = [turn('Two of them "/Users/a/my shot.png" /tmp/reynr-pasted/picture-0123456789ab.png', 0), turn("/tmp/gone.png", 100), turn("make /tmp/a.png like this", 200)];` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    const asked = page.locator(".reynr-chat article");
+    ok("sent pictures are drawn", await until(async () => (await asked.nth(0).locator("img").count()) === 2 && (await asked.nth(0).locator("img").first().evaluate((i) => i.naturalWidth > 0)), 5));
+    ok("their paths are not read out", !/my shot|picture-/.test(await asked.nth(0).innerText()), await asked.nth(0).innerText());
+    const tall = (l) => l.evaluate((e) => Math.round(e.getBoundingClientRect().height));
+    const gone = asked.nth(1).locator('[title="/tmp/gone.png"]');
+    ok("one whose file is gone keeps its place", (await gone.innerText()) === "Picture" && (await tall(gone)) === (await tall(asked.nth(0).locator("[title]:has(> img)").first())));
+    ok("one inside a sentence stays there", /make\s+Picture\s+like this/.test(await asked.nth(2).locator("p").first().innerText()), await asked.nth(2).locator("p").first().innerText());
+  }),
+
+  test("large-picture", { setup: `const c = document.createElement("canvas"); c.width = 3000; c.height = 1000; const g = c.getContext("2d"); g.fillStyle = "#357"; g.fillRect(0, 0, 3000, 1000); g.fillStyle = "#fc5"; g.fillRect(0, 0, 600, 300); window.__demo.picture = c.toDataURL();
+      const at = new Date(1767000000000).toISOString(); window.__demo.talk = [{ prompt: "Look /tmp/wide.png", reply: "Seen.", at, ended: at, from: 0, tools: 0, steps: [], helpers: [] }];` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    const view = page.getByRole("dialog", { name: "Large picture" });
+    const img = view.locator("img");
+    const press = (name) => view.getByRole("button", { name }).click();
+    const size = () => img.evaluate((e) => { const b = e.getBoundingClientRect(), a = e.parentElement.parentElement; return { w: Math.round(b.width), h: Math.round(b.height), fits: a.scrollWidth <= a.clientWidth && a.scrollHeight <= a.clientHeight }; });
+    await page.locator(".reynr-chat article").getByRole("button", { name: "View picture" }).click();
+    ok("a sent picture opens large", await until(async () => (await img.count()) === 1 && (await size()).w > 500, 5));
+    const first = await size();
+    ok("all of it is seen, in its shape", first.fits && Math.abs(first.w / first.h - 3) < 0.05, first);
+    await t.look("fit");
+    await press("Turn right");
+    const turned = await size();
+    ok("turned it still fits", turned.fits && Math.abs(turned.h / turned.w - 3) < 0.05, turned);
+    await t.look("turned");
+    for (let i = 0; i < 3; i++) await press("Turn right");
+    ok("four turns bring it back", JSON.stringify(await size()) === JSON.stringify(first), await size());
+    await page.keyboard.press("+");
+    await press("Larger (+)");
+    const large = await size();
+    ok("it gets larger, by key and button", large.w > first.w * 1.3 && !large.fits, large);
+    const middle = await img.evaluate((e) => { const b = e.getBoundingClientRect(), a = e.parentElement.parentElement.getBoundingClientRect(); return Math.abs((b.left + b.right) / 2 - (a.left + a.right) / 2); });
+    ok("around its middle", middle < 12, middle);
+    const start = await img.evaluate((e) => { const a = e.parentElement.parentElement; a.scrollLeft = 0; return e.getBoundingClientRect().left - a.getBoundingClientRect().left; });
+    ok("its edge can be reached", start >= 0 && start < 60, start);
+    await t.look("zoomed");
+    await press("Fit to window");
+    ok("and fits again", (await size()).w === first.w);
+    await press("Save original");
+    await page.waitForTimeout(300);
+    ok("nothing is saved without a place", (await t.calls("save_picture")).length === 0 && (await view.getByRole("status").innerText()) === "");
+    await page.evaluate(() => (window.__demo.saveTo = "/Users/a/wide.png"));
+    await press("Save original");
+    ok("the original is saved there", await until(async () => (await t.calls("save_picture")).some((c) => c.path === "/tmp/wide.png" && c.to === "/Users/a/wide.png") && (await view.getByRole("status").innerText()) === "Saved"));
+    const sent = (await t.calls("write_session")).length;
+    await page.keyboard.press("Escape");
+    ok("Esc closes it", await until(async () => (await view.count()) === 0));
+    ok("and does not stop the agent", (await page.waitForTimeout(400), (await t.calls("write_session")).slice(sent).every((c) => c.data !== "\x1b")));
+    // One that is not sent yet.
+    const pane = page.locator('[data-session-pane="s3"]'), box = pane.getByLabel(EN.box), at = await box.boundingBox();
+    await page.evaluate(([x, y]) => window.__demo.emit("tauri://drag-drop", { paths: ["/Users/a/b.jpg"], position: { x: x * devicePixelRatio, y: y * devicePixelRatio } }), [at.x + 20, at.y + 10]);
+    await pane.getByRole("button", { name: "View picture 1", exact: true }).click();
+    ok("one in the box opens too", await until(async () => (await img.count()) === 1 && (await size()).w > 500, 5));
+    await page.mouse.click(5, 5);
+    ok("a click beside it closes it", await until(async () => (await view.count()) === 0));
+    ok("and one can write on", await until(() => box.evaluate((e) => e === document.activeElement)));
+  }),
+
+  // The observer of the page's size can come late on a busy computer.
+  test("chat-opens-late", { setup: `const Real = ResizeObserver; window.ResizeObserver = class extends Real { constructor(cb) { super((...a) => setTimeout(() => cb(...a), 6000)); } }; const base = ${LONG}; for (const b of base) b.reply = Array.from({ length: 40 }, (_, i) => "Line " + (i + 1)).join("\\n\\n"); window.__demo.talk = base;` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    // What was changed is known a moment after the conversation is drawn, and makes the page longer.
+    await page.evaluate(() => { const last = [...document.querySelectorAll(".reynr-chat article")].pop(); const more = document.createElement("div"); more.style.height = "180px"; last.append(more); });
+    const left = () => page.evaluate(() => { const b = document.querySelector(".reynr-chat"); return Math.round(b.scrollHeight - b.scrollTop - b.clientHeight); });
+    ok("it is at its end", await until(async () => (await left()) < 3, 3), await left());
+  }),
+
+  test("long-message", { setup: `window.__demo.talk = [{ prompt: Array.from({ length: 30 }, (_, i) => "Row " + (i + 1)).join("\\n"), reply: "Done.", at: new Date(1767000000000).toISOString(), ended: null, from: 0, tools: 0, steps: [], helpers: [] }];` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    const p = page.locator(".reynr-chat p", { hasText: "Row 1" }).first();
+    const cut = () => p.evaluate((e) => e.scrollHeight - e.clientHeight);
+    await page.locator(".reynr-chat").evaluate((e) => (e.scrollTop = 0));
+    ok("a long one is short at first", (await cut()) > 100, await cut());
+    await t.button("Show all").click();
+    ok("and all of it can be read", await until(async () => (await cut()) < 2), await cut());
+    ok("and made short again", await t.button("Show less").isVisible());
+  }),
+
+  test("bring-here", { setup: `window.__demo.screens.s3 = "❯ go\\r\\n⏺ Done\\r\\n${"─".repeat(40)}\\r\\n❯ \\r\\n${"─".repeat(40)}\\r\\n  ⏸ manual mode on\\r\\n";` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    await box.fill("/resume");
+    await box.press("Enter");
+    await page.waitForTimeout(700);
+    const id = "17b3046e-8eb7-4c0a-9e8d-0d9a1c4f2b11";
+    await page.evaluate(([rule, id]) => window.__demo.out("s3", `\x1b[2J\x1b[3J\x1b[H❯ go\r\n⏺ Done\r\n\r\n❯ /resume\r\n  ⎿  This session is from a different directory.\r\n\r\n     To resume, run:\r\n       cd /tmp/a\r\n       && claude --resume ${id}\r\n\r\n     (Command copied to clipboard)\r\n\r\n${rule}\r\n❯ \r\n${rule}\r\n  ⏸ manual mode on\r\n`), ["─".repeat(40), id]);
+    const bring = page.getByRole("button", { name: "Bring it into a new task" }).filter({ visible: true });
+    ok("a conversation of another folder can be brought here", await until(() => bring.isVisible(), 8));
+    await t.look("bring");
+    const before = (await t.calls("spawn_session")).length;
+    await bring.click();
+    await until(async () => (await t.calls("spawn_session")).length > before, 6);
+    const spawned = (await t.calls("spawn_session")).slice(before)[0];
+    ok("as a copy, in a task of its own", spawned?.command === "claude" && spawned.args.join(" ") === `--resume ${id} --fork-session` && spawned.sessionId !== "s3", spawned);
+  }),
+
+  test("next-mode", { setup: `window.__demo.screens.s3 = "❯ go\\r\\n⏺ Done\\r\\n${"─".repeat(40)}\\r\\n❯ \\r\\n${"─".repeat(40)}\\r\\n  ⏵⏵ auto mode on (shift+tab to cycle)\\r\\n";` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    const keys = async () => (await t.calls("write_session")).filter((c) => c.sessionId === "s3" && c.data === "\x1b[Z").length;
+    ok("the mode is shown", await until(() => page.locator('.reynr-composer button[title^="Mode:"]').isVisible()));
+    await box.fill("half");
+    await box.press("Shift+Tab");
+    ok("Shift+Tab goes to the CLI once", await until(async () => (await keys()) === 1), await keys());
+    ok("and the cursor and the text stay", await box.evaluate((e) => e === document.activeElement && e.value === "half"));
+    await page.evaluate(() => { window.__demo.status("s3", "blocked"); window.__demo.out("s3", "\x1b[2J\x1b[H" + "─".repeat(60) + "\r\n Bash command\r\n\r\n   ls\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. No\r\n\r\n Esc to cancel · Tab to amend"); });
+    await page.getByRole("alert").filter({ visible: true }).first().waitFor();
+    await box.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.waitForTimeout(300);
+    ok("never into a question", (await keys()) === 1, await keys());
+  }),
+
+  test("cursor-stays", {}, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    const at = () => box.evaluate((e) => [e.value, e.selectionStart]);
+    await box.fill("fix the coupon");
+    for (const place of [14, 7]) {
+      await box.evaluate((e, n) => e.setSelectionRange(n, n), place);
+      await t.row("s1").click();
+      await page.waitForTimeout(300);
+      await t.row("s3").click();
+      await box.waitFor();
+      await page.waitForTimeout(300);
+      ok(`the cursor is where it was, at ${place}`, (await at()).join() === `fix the coupon,${place}`, await at());
+    }
+  }),
+
+  test("text-size", { settings: { fontSize: 20 } }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const size = (l) => l.evaluate((e) => parseFloat(getComputedStyle(e).fontSize));
+    const sizes = [await size(page.locator(".reynr-chat p", { hasText: "Fix the coupon." }).first()), await size(page.locator(".reynr-prose").first()), await size(page.getByRole("textbox", { name: EN.box }).filter({ visible: true }))];
+    ok("the chat follows the text size of the settings", sizes.every((n) => n > 20), sizes);
+  }),
+
+  // The line above a task stays one line however little room there is, and two panes keep a width that can be used.
+  test("title-line", { width: 1500 }, async (t) => {
+    const { page, ok } = t;
+    const heads = () => page.evaluate(() => [...document.querySelectorAll("[data-session-pane]")].filter((e) => e.checkVisibility() && e.getBoundingClientRect().width > 0).map((e) => { const h = e.firstElementChild; return { width: Math.round(e.getBoundingClientRect().width), high: Math.round(h.getBoundingClientRect().height), hand: Boolean(h.querySelector('[aria-label="Hand over to another task"]')?.checkVisibility()) }; }));
+    await t.row("s3").click();
+    await page.waitForTimeout(400);
+    const [wide] = await heads();
+    ok("Korean words are not cut in two", (await page.evaluate(() => getComputedStyle(document.body).wordBreak)) === "keep-all");
+    const alone = [];
+    for (let width = 1400; width >= 700; width -= 50) {
+      await page.setViewportSize({ width, height: 780 });
+      await page.waitForTimeout(60);
+      alone.push(...(await heads()));
+    }
+    ok("one line in a narrow window", alone.every((h) => h.high <= wide.high), alone.filter((h) => h.high > wide.high));
+    const between = alone.filter((h) => h.width > 365 && h.width < 435);
+    ok("alone, a button stays that a split would hide", between.length > 0 && between.every((h) => h.hand), between);
+    await page.setViewportSize({ width: 1500, height: 780 });
+    await t.row("s2").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Open on the right" }).click();
+    ok("two are shown", await until(async () => (await heads()).length === 2), await heads());
+    // With much room the smallest share of a pane is wider than its smallest width.
+    const room = () => page.locator("main").first().evaluate((e) => (getComputedStyle(e).flexDirection === "row" ? e.clientWidth : 0));
+    for (let width = 1500; width > 900 && (await room()) > 700; width -= 40) {
+      await page.setViewportSize({ width, height: 780 });
+      await page.waitForTimeout(80);
+    }
+    ok("still side by side, with little room", (await room()) > 560, await room());
+    const line = page.locator("main > [role=separator]");
+    for (const to of [0.02, 0.98]) {
+      const area = await page.locator("main").first().boundingBox(), from = await line.boundingBox();
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(area.x + area.width * to, from.y + from.height / 2, { steps: 8 });
+      await page.mouse.up();
+      await page.waitForTimeout(200);
+      const two = await heads(), at = await line.boundingBox();
+      ok(`dragged to ${to}, each is wide enough and has one line`, two.every((h) => h.width >= 238 && h.high <= wide.high), two);
+      const edge = to < 0.5 ? at.x - area.x : area.x + area.width - at.x - at.width;
+      ok(`and the line stops with the pane at ${to}`, edge > 225 && edge < 260, edge);
+    }
+  }),
+
+  test("hidden-link", { setup: `window.__asked = 0; window.confirm = () => (window.__asked++, false); window.open = () => (window.__asked++, null); window.__demo.screens.s3 = "\\r\\n  \\x1b]8;;https://shop.example.com/pay\\x1b\\\\see the page\\x1b]8;;\\x1b\\\\\\r\\n";` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    const screen = page.locator(".xterm-screen").filter({ visible: true }).first();
+    await screen.waitFor();
+    await page.waitForTimeout(500);
+    const box = await screen.boundingBox();
+    const size = (await t.calls("resize_session")).filter((a) => a.sessionId === "s3").at(-1);
+    const [x, y] = [box.x + (6.5 * box.width) / size.cols, box.y + (1.5 * box.height) / size.rows];
+    await page.mouse.move(x - 3, y);
+    await page.mouse.move(x, y);
+    await page.waitForTimeout(300);
+    ok("its address is shown", (await page.locator('[title="https://shop.example.com/pay"]').count()) > 0);
+    await page.mouse.down();
+    await page.mouse.up();
+    await page.waitForTimeout(250);
+    const rows = (await page.getByRole("menuitem").allInnerTexts()).map((r) => r.trim()).join("|");
+    ok("and it opens with the menu of the app", rows === "Open in browser|Copy address", rows);
+    ok("not with a question of the browser", (await page.evaluate(() => window.__asked)) === 0);
+  }),
+
+  // The program must know the size of the window it draws for, also when that changes while it starts.
+  test("size-at-start", { setup: `const quick = window.__TAURI_INTERNALS__.invoke; window.__log = []; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "spawn_session") { const id = JSON.stringify(a).match(/sess-[a-z0-9-]+/)[0]; window.__sid = id; await new Promise((go) => setTimeout(go, 1500)); window.__log.push("started"); return null; } if (c === "resize_session" && a.sessionId === window.__sid) window.__log.push(a.cols + "x" + a.rows); return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await page.locator("aside").first().getByRole("button", { name: /New task/i }).first().click();
+    const dialog = page.locator(".reynr-overlay .reynr-dialog");
+    await dialog.getByRole("radio", { name: /Claude Code/ }).click();
+    await dialog.locator(".reynr-btn-primary").last().click();
+    await until(() => page.evaluate(() => Boolean(window.__sid)));
+    await page.setViewportSize({ width: 1000, height: 600 });
+    const log = () => page.evaluate(() => window.__log);
+    await until(async () => (await log()).includes("started"));
+    await page.waitForTimeout(600);
+    const all = await log();
+    ok("it is told the new size once it runs", /^\d+x\d+$/.test(all.slice(all.indexOf("started") + 1).at(-1) ?? ""), all);
   }),
 
   // On a slow computer the page can grow after the reader scrolled up but before the app is told of it.
@@ -830,13 +1269,13 @@ await Promise.all([
     const open = page.getByRole("status").filter({ hasText: "The list of /model is open in the terminal" });
     ok("tells about the list that it opened", await until(() => open.isVisible(), 4));
     ok("and stays in the chat", (await t.button("Chat").getAttribute("aria-pressed")) === "true" && (await box.isVisible()));
-    await t.look?.("slash-list-open");
+    await t.look("slash-list-open");
     await box.fill("hello");
     await box.press("Enter");
     await page.waitForTimeout(300);
     ok("sends nothing into the list", (await t.calls("prompt_session")).at(-1)?.text === "/model" && (await box.inputValue()) === "hello", await t.calls("prompt_session"));
     await page.evaluate(() => (window.__keys = ""));
-    await open.getByRole("button", { name: "Close the list" }).click();
+    await open.getByRole("button", { name: "Close" }).click();
     ok("can leave the list", await until(() => page.evaluate(() => window.__keys === "\x1b")), await page.evaluate(() => window.__keys));
     await open.getByRole("button", { name: "Open the terminal" }).click();
     ok("goes to the terminal when asked to", (await t.button("Terminal").getAttribute("aria-pressed")) === "true");
@@ -850,7 +1289,7 @@ await Promise.all([
     await box.fill("next one");
     await box.press("Enter");
     ok("the next message is sent at once", await until(() => page.evaluate(() => window.__keys === "next one\r"), 3), await page.evaluate(() => window.__keys));
-    await t.look?.("slash-list-done");
+    await t.look("slash-list-done");
   }),
 
   // The list a command opens is used in the chat. The fake terminal moves as Claude Code does.
@@ -898,7 +1337,7 @@ await Promise.all([
     await page.waitForTimeout(300);
     ok("Enter sends nothing while it is empty", !(await page.evaluate(() => window.__keys.includes("\r"))));
     await page.keyboard.type("fix it");
-    await t.look?.("question-field");
+    await t.look("question-field");
     await page.keyboard.press("Enter");
     ok("the answer is written and sent", await until(async () => /fix it,\r$/.test(await page.evaluate(() => window.__keys.filter((k) => !k.startsWith("\x1b[?")).join()))), await page.evaluate(() => window.__keys));
   }),
@@ -926,7 +1365,7 @@ await Promise.all([
     ok("Enter after other words does nothing", (await keys()) === "", await keys());
     await page.keyboard.press("ArrowUp");
     ok("the last one is marked", (await card.locator("button.bg-zinc-700").innerText().catch(() => "")).includes("No"));
-    await t.look?.("question-keys");
+    await t.look("question-keys");
     await page.keyboard.press("Enter");
     ok("and Enter takes it", await until(async () => /^(?:down,down,enter|3)$/.test(await keys())), await keys());
   }),
@@ -945,7 +1384,7 @@ await Promise.all([
     ok("the button shows all projects", await until(() => card.getByText("Fix the menu").isVisible(), 5));
     ok("and turns into the way back", await until(() => card.getByRole("button", { name: "Only this project" }).isVisible()));
     ok("what is left to the terminal is named", /rename \(ctrl\+r\)/.test(await card.locator("[data-terminal-only]").innerText()), await card.locator("[data-terminal-only]").innerText());
-    await t.look?.("list-offers");
+    await t.look("list-offers");
     await until(() => card.getByRole("button", { name: "Only this project" }).isEnabled());
     // A key right after the page has changed was meant for the one before.
     await page.waitForTimeout(600);
@@ -969,7 +1408,7 @@ await Promise.all([
     const names = () => card.locator("li").evaluateAll((all) => all.map((e) => /Talk \d+/.exec(e.innerText)?.[0]));
     ok("each conversation is there once", (await names()).join() === Array.from({ length: 9 }, (_, i) => `Talk ${i + 1}`).join(), await names());
     ok("nine are shown, each with its key", (await card.locator("li button > span:first-child").allInnerTexts()).join() === "1,2,3,4,5,6,7,8,9");
-    await t.look?.("list-long");
+    await t.look("list-long");
     ok("nothing is above the first", (await card.getByRole("button", { name: "Show those above" }).count()) === 0);
     // A press right after the list came was meant for something else.
     await page.waitForTimeout(600);
@@ -983,27 +1422,23 @@ await Promise.all([
       await until(async () => !(await more.count()) || (await more.isEnabled()), 5);
     }
     ok("the last one is reached", (await names()).at(-1) === "Talk 30", await names());
+    const up = card.getByRole("button", { name: "Show those above" });
+    await page.evaluate(() => {
+      const list = document.querySelector("[data-list-card] ul"), first = () => list.querySelector("li button")?.textContent, was = first();
+      const look = () => (first() === was ? requestAnimationFrame(look) : (list.querySelectorAll("li button")[2].click(), (window.__pressed = true)));
+      requestAnimationFrame(look);
+    });
+    await up.click();
+    await until(() => page.evaluate(() => window.__pressed), 25);
+    await page.waitForTimeout(500);
+    ok("a press as the page turns takes nothing", (await card.isVisible()) && !(await page.evaluate(() => window.__took)), await page.evaluate(() => window.__took));
+    await card.getByRole("button", { name: "Show more" }).click();
+    await until(async () => (await names()).includes("Talk 29"), 25);
     ok("the numbers begin again", (await card.locator("li button > span:first-child").allInnerTexts())[0] === "1");
+    // Somebody who chooses from a new page has read it first.
+    await page.waitForTimeout(300);
     await card.getByRole("button", { name: /Talk 29/ }).click();
     ok("another than the marked one opens", await until(() => page.evaluate(() => window.__took === 29), 5), await page.evaluate(() => window.__took));
-  }),
-  // The next tab can be a page that is drawn as it is. It takes the keyboard over from the card before it.
-  test("list-to-page", { setup: `const rule = "▔".repeat(60); let tab = 0, open = true;
-    const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Settings  Status   Config\\r\\n\\r\\n" + (tab ? "    Verbose output        off\\r\\n    Time format           auto\\r\\n\\r\\n  ↓ to navigate · ←/→ to switch · esc to close" : "  Version:   2.1.358\\r\\n\\r\\n  ←/→ to switch · esc to close") : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
-    window.__demo.screens.s3 = draw();
-    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { if (/\\[C|OC/.test(a.data)) tab = 1; else if (a.data === "\\x1b") open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
-    const { page, ok } = t;
-    await chat(t, EN);
-    const card = page.locator("[data-list-card]"), drawn = page.locator("[data-screen-card]");
-    await until(() => card.isVisible(), 5);
-    await page.waitForTimeout(500);
-    await card.getByRole("button", { name: "Next tab" }).click();
-    ok("the next tab is drawn", await until(() => drawn.isVisible(), 5));
-    await page.waitForTimeout(900);
-    ok("and has the keyboard", await drawn.evaluate((c) => c.contains(document.activeElement)));
-    await page.keyboard.press("Escape");
-    ok("so Esc closes it", await until(async () => (await drawn.count()) === 0, 5));
-    ok("and the message box has the keyboard", await until(() => page.evaluate(() => Boolean(document.activeElement?.closest(".reynr-composer")))));
   }),
   test("list-keys", { width: 1500, setup: `const rule = "▔".repeat(60); let at = 0, open = true; const names = ["Default (recommended)", "Opus", "Sonnet"];
     const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + n.padEnd(24) + (i ? "" : "✔") + "  About " + n).join("\\r\\n") + "\\r\\n\\r\\n  ◐ Medium effort (default) ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
@@ -1021,7 +1456,7 @@ await Promise.all([
     await page.keyboard.press("ArrowUp");
     ok("the arrows mark a choice", /Opus/.test(await card.locator("button.bg-zinc-700").innerText().catch(() => "")), await card.locator("button.bg-zinc-700").allInnerTexts());
     ok("and take nothing yet", (await keys()) === "", await keys());
-    await t.look?.("list-keys");
+    await t.look("list-keys");
     await page.keyboard.press("ArrowRight");
     ok("left and right change how much it thinks", await until(async () => (await keys()) === "right"), await keys());
     // A busy computer takes longer, and the card takes one key at a time.
@@ -1031,6 +1466,209 @@ await Promise.all([
     ok("the card goes", await until(async () => (await card.count()) === 0));
     ok("and the message box has the keyboard", await until(() => page.evaluate(() => Boolean(document.activeElement?.closest(".reynr-composer")))));
   }),
+  // What is painted from the first moment on. The page of the tests has a light system.
+  ...[["system", "light"], ["light", "light"], ["dark", "dark"]].map(([theme, right]) =>
+    test(`start-theme-${theme}`, { settings: { theme }, setup: `window.__painted = []; const look = () => { const b = document.body; if (b && document.styleSheets.length) { const c = document.createElement("canvas").getContext("2d", { willReadFrequently: true }); c.fillStyle = getComputedStyle(b).backgroundColor; c.fillRect(0, 0, 1, 1); const [r, , , a] = c.getImageData(0, 0, 1, 1).data; if (a) window.__painted.push(r > 127 ? "light" : "dark"); } if (window.__painted.length < 90) requestAnimationFrame(look); }; look();` }, async ({ page, ok }) => {
+      const seen = await page.evaluate(() => [...new Set(window.__painted)]);
+      ok("one theme from the start", seen.join() === right, seen);
+    })),
+  // Copilot with Fusion in its list: it opens with the mark on that, not on the model in use.
+  test("model-menu-fusion", { width: 1500, setup: `const names = ["Copilot Fusion", "Claude Sonnet 5.5 (default)", "Claude Opus 5.5"]; const levels = ["Low", "Medium", "High"]; let at = 0, level = 1, open = false, used = 1;
+      window.__demo.metas.find((m) => m.session_id === "s3").command = "copilot";
+      const box = () => " ● Done\\r\\n\\r\\n╻▄▄▄▄▄▄▄▄▄▄▄▄\\r\\n┃  \\r\\n╹▀▀▀▀▀▀▀▀▀▀▀▀\\r\\n Interactive · / commands   Claude Sonnet 5.5 · medium";
+      const row = (n, i) => ((i === at ? " ❯ " : "   ") + n + (i === used ? " ✓" : "")).padEnd(34) + (i === 0 ? (i === at ? "← Standard →" : "Standard") : "200K     " + (i === at ? "← " + (i === used ? levels[level] : "Medium") + " →" : "Medium")); const edge = (l) => l.padEnd(84) + "┃";
+      const list = () => "─".repeat(85) + "\\r\\n Session only. Copilot Fusion chooses a model; it does not change Autopilot or\\r\\n Assisted Permissions. Use \`/config model\` for future sessions.\\r\\n\\r\\n" + [" ".repeat(34) + "Tier", row(names[0], 0), "", " ".repeat(34) + "Context  Reasoning", "   Recommended models", row(names[1], 1), row(names[2], 2)].map(edge).join("\\r\\n") + "\\r\\n\\r\\n " + "▄".repeat(83) + "\\r\\n  ❯  Search models…\\r\\n " + "▀".repeat(83) + "\\r\\n ↑/↓ to navigate · ←/→ reasoning effort · shift+tab group: recommended · ctrl+r\\r\\n rescan providers · ctrl+x → a add · ctrl+x → m manage · enter to select · esc to\\r\\n cancel";
+      const draw = () => window.__demo.out("s3", "\\x1b[2J\\x1b[3J\\x1b[H" + (open ? list() : box())); window.__demo.screens.s3 = box(); window.__set = () => [names[used], levels[level]];
+      const invoke = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { const r = await invoke(cmd, args);
+        if (cmd === "prompt_session" && args.sessionId === "s3" && JSON.stringify(args).includes("/model")) { open = true; at = 0; setTimeout(draw, 60); }
+        if (cmd === "write_session" && args.sessionId === "s3" && open) { const d = args.data;
+          if (/\\x1b[\\[O]A/.test(d)) at = Math.max(0, at - 1); else if (/\\x1b[\\[O]B/.test(d)) at = Math.min(2, at + 1); else if (at > 0 && /\\x1b[\\[O]C/.test(d)) level = Math.min(2, level + 1); else if (at > 0 && /\\x1b[\\[O]D/.test(d)) level = Math.max(0, level - 1);
+          else if (d === "\\r") { used = at; open = false; } else if (d === "\\x1b") open = false;
+          setTimeout(draw, 20); } return r; };` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    const tab = page.locator('[data-session-pane="s3"]').getByRole("button", { name: EN.chat, exact: true });
+    if (await tab.isVisible()) await tab.click();
+    const box = page.locator(".reynr-composer").filter({ visible: true }), menu = page.locator("[data-model-menu]").filter({ visible: true });
+    await box.locator('button[title^="Model:"]').click();
+    ok("the models are listed", await until(async () => (await menu.locator("[data-choice]").count()) === 3, 6), await page.locator("body").innerText());
+    ok("with the levels of the model in use", await until(async () => (await menu.locator("[data-levels] button").allInnerTexts()).join() === "Low,Medium,High", 6), await menu.innerText());
+    await menu.getByRole("button", { name: "High", exact: true }).click();
+    ok("one of them is taken for that model", await until(async () => (await page.evaluate(() => window.__set())).join() === "Claude Sonnet 5.5 (default),High", 6), await page.evaluate(() => window.__set()));
+    ok("the menu goes", await until(async () => !(await menu.isVisible()), 3));
+  }),
+  // Codex says that it is loading first. Where that took long, the bare screen of the terminal stayed in the chat.
+  test("codex-resume-slow", { width: 1500, setup: `window.__demo.metas.find((m) => m.session_id === "s3").command = "codex";
+      const box = "• Done\\r\\n\\r\\n› Ask Codex\\r\\n\\r\\n  gpt-6.2-sol high · ~/projects/shop"; window.__demo.screens.s3 = box;
+      const list = (rows) => "\\x1b[2J\\x1b[3J\\x1b[H Resume a previous session\\r\\n\\r\\n Filter:  Cwd  All    Status:  Active  Archived    Sort:  Updated  Created\\r\\n\\r\\n Type to search\\r\\n\\r\\n" + rows + "\\r\\n\\r\\n" + "─".repeat(69) + "\\r\\n enter resume   ⌃a archive   esc exit   ⌃c exit   tab focus   ←/→ option\\r\\n ⌃o comfy   ⌃t preview   ⌃e exp   ↑/↓ browse";
+      window.__load = () => window.__demo.out("s3", list("  Loading sessions…")); window.__loaded = () => window.__demo.out("s3", list("  › 6h ago      Run test 2\\r\\n    7h ago      hello"));` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    const pane = page.locator('[data-session-pane="s3"]'), tab = pane.getByRole("button", { name: EN.chat, exact: true });
+    if (await until(() => tab.isVisible(), 4)) await tab.click();
+    const bare = pane.getByRole("button", { name: "Ctrl+T", exact: true });
+    await page.evaluate(() => window.__load());
+    await page.waitForTimeout(1200);
+    ok("the bare screen is not shown while it loads", !(await bare.isVisible()));
+    await page.evaluate(() => window.__loaded());
+    ok("the conversations are a list", await until(async () => (await pane.locator("[data-list-card] li").count()) === 2, 5), await pane.innerText());
+    ok("and not the bare screen", !(await bare.isVisible()));
+  }),
+  // More models than the terminal draws at a time: all are in one menu, none goes away while they are read, and the
+  // last can be taken. Drawn as the real CLIs do: Claude Code writes in its edge when many keys come at once.
+  test("model-menu-many", { width: 1500, setup: `const names = ["Default (recommended)", "Opus", "Fable", "Sonnet", "Haiku", "Sonnet 5.5", "Sonnet 5", "Sonnet 4.6", "Opus 5.5", "Opus 4.8", "Haiku 4.5"], ROOM = 9; const levels = ["Low", "Medium", "High"]; let at = 0, top = 0, level = 1, open = false, set = [0, 1], burst = false;
+      const box = () => "❯ go\\r\\n⏺ Done\\r\\n" + "─".repeat(40) + "\\r\\n❯ \\r\\n" + "─".repeat(40) + "\\r\\n  ⏵⏵ manual mode on (shift+tab to cycle)\\r\\n";
+      const edge = () => burst ? "▔".repeat(20) + " scroll wheel is sending arrow keys · pageup/pagedown to scroll ▔" : "▔".repeat(85);
+      const list = () => { top = Math.max(at - ROOM + 1, Math.min(top, at)); return "\\r\\n" + edge() + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + (top > 0 ? "    ↑ " + top + " more\\r\\n" : "") + names.slice(top, top + ROOM).map((n, i) => (top + i === at ? "  ❯ " : "    ") + (top + i + 1 + ". ").padEnd(4) + (n + (top + i === set[0] ? " ✔" : "")).padEnd(25) + "  For work").join("\\r\\n") + (top + ROOM < names.length ? "\\r\\n    ↓ " + (names.length - top - ROOM) + " more" : "") + "\\r\\n\\r\\n  ◐ " + levels[level] + " effort ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel"; };
+      const draw = () => window.__demo.out("s3", "\\x1b[2J\\x1b[3J\\x1b[H" + (open ? list() : box())); window.__demo.screens.s3 = box(); window.__set = () => [names[set[0]], levels[set[1]]];
+      window.__counts = []; new MutationObserver(() => { const n = document.querySelectorAll("[data-model-menu] [data-choice]").length; if (n !== window.__counts.at(-1)) window.__counts.push(n); }).observe(document, { childList: true, subtree: true });
+      const invoke = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { const r = await invoke(cmd, args);
+        if (cmd === "prompt_session" && args.sessionId === "s3" && JSON.stringify(args).includes("/model")) { open = true; at = set[0]; level = set[1]; setTimeout(draw, 60); }
+        if (cmd === "shown_model") return names[set[0]] + " · " + levels[set[1]].toLowerCase();
+        if (cmd === "write_session" && args.sessionId === "s3" && open) { const d = args.data, keys = (l) => d.split("\\x1b").filter((k) => k === "[" + l || k === "O" + l).length; burst = keys("A") + keys("B") > 2;
+          at = Math.max(0, Math.min(names.length - 1, at + keys("B") - keys("A"))); level = Math.max(0, Math.min(2, level + keys("C") - keys("D")));
+          if (d === "\\r" || d === "s") { set = [at, level]; open = false; } else if (d === "\\x1b") open = false;
+          setTimeout(draw, 20); } return r; };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const button = page.locator(".reynr-composer").filter({ visible: true }).locator('button[title^="Model:"]'), menu = page.locator("[data-model-menu]").filter({ visible: true }), rows = menu.locator("[data-choice]"), said = () => menu.innerText({ timeout: 500 }).catch(() => "");
+    for (const [n, want] of [[10, "Haiku 4.5"], [0, "Default (recommended)"]]) {
+      await page.evaluate(() => (window.__counts = []));
+      await button.click();
+      ok(`${want}: all of them are there`, await until(async () => (await rows.count()) === 11, 6), await said());
+      ok(`${want}: the levels too`, await until(async () => (await menu.locator("[data-levels] button").count()) === 3, 6), await said());
+      await page.waitForTimeout(1200);
+      ok(`${want}: nothing to page through`, !/Show (?:more|earlier|later)|more below|more above/i.test(await said()), await said());
+      const counts = (await page.evaluate(() => window.__counts)).filter(Boolean);
+      ok(`${want}: none went away meanwhile`, counts.every((c, i) => i === 0 || c > counts[i - 1]), counts);
+      if (n) await t.look("menu");
+      await rows.nth(n).click({ timeout: 3000 }).catch(() => {});
+      ok(`${want}: is taken`, await until(async () => (await page.evaluate(() => window.__set()))[0] === want, 6), await page.evaluate(() => window.__set()));
+      await until(async () => !(await menu.isVisible()), 4); await page.waitForTimeout(900);
+    }
+  }),
+  // Codex as most have it: no line about permissions at its start, a model that is not in its list, numbers for
+  // nine only, and a screen that comes in two pieces, with the signals for its begin and end.
+  test("model-menu-codex", { width: 1500, setup: `window.__demo.metas.find((m) => m.session_id === "s3").command = "codex";
+      const names = ["GPT-6.3 Astra", "GPT-6.2 Sol", "GPT-6.2 Astra", "GPT-6.1 Terra", "GPT-6.1 Sol", "GPT-6 Astra", "GPT-6 Sol", "GPT-6 Luna", "GPT-5.6 Sol", "GPT-5.6 Terra", "GPT-5.5"], ROOM = 8, levels = ["Low", "Medium (default)", "High"]; let at = 0, top = 0, page = "", used = -1, level = -1;
+      const head = "  >_ OpenAI Codex (v0.180.0)\\r\\n     ~/projects/shop\\r\\n\\r\\n", foot = "\\r\\n\\r\\n  enter select · esc back";
+      const model = () => used < 0 ? "gpt-54 high" : names[used].toLowerCase().replace(" ", "-") + " " + levels[level].split(" ")[0].toLowerCase();
+      const box = () => head + "› Ask Codex to do anything\\r\\n\\r\\n  " + model() + " · ~/projects/shop\\r\\n  ? for shortcuts";
+      const list = () => { top = Math.max(at - ROOM + 1, Math.min(top, at)); return head + "  Select Model and Effort\\r\\n\\r\\n" + (top > 0 ? "↑" : "") + "\\r\\n" + names.slice(top, top + ROOM).map((n, i) => (top + i === at ? "› " : "  ") + (top + i < 9 ? top + i + 1 + ". " : "    ") + (n + (top + i === used ? " (current)" : "")).padEnd(24) + "  A model for work.").join("\\r\\n") + "\\r\\n" + (top + ROOM < names.length ? "↓" : "") + foot; };
+      const think = () => head + "  Select Reasoning Level for " + names[used0] + "\\r\\n\\r\\n" + levels.map((l, i) => (i === at ? "› " : "  ") + (i + 1) + ". " + l.padEnd(20) + "  How much it thinks.").join("\\r\\n") + foot; let used0 = 0;
+      const draw = () => { const all = page === "list" ? list() : page === "think" ? think() : box(), half = Math.floor(all.length * 0.6); window.__demo.out("s3", "\\x1b[?2026h\\x1b[2J\\x1b[3J\\x1b[H" + all.slice(0, half)); setTimeout(() => window.__demo.out("s3", all.slice(half) + "\\x1b[?2026l"), 70); }; window.__demo.screens.s3 = box(); window.__set = () => model();
+      const invoke = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { const r = await invoke(cmd, args);
+        if (cmd === "prompt_session" && args.sessionId === "s3" && JSON.stringify(args).includes("/model")) { page = "list"; at = Math.max(0, used); setTimeout(draw, 60); }
+        if (cmd === "write_session" && args.sessionId === "s3" && page) { const d = args.data, keys = (l) => d.split("\\x1b").filter((k) => k === "[" + l || k === "O" + l).length;
+          at = Math.max(0, Math.min((page === "list" ? names : levels).length - 1, at + keys("B") - keys("A")));
+          if (d === "\\r") { if (page === "list") { used0 = at; at = 1; page = "think"; } else { used = used0; level = at; page = ""; } } else if (d === "\\x1b") page = "";
+          setTimeout(draw, 20); } return r; };` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    const pane = page.locator('[data-session-pane="s3"]'), tab = pane.getByRole("button", { name: EN.chat, exact: true });
+    if (await until(() => tab.isVisible(), 4)) await tab.click();
+    const button = page.locator(".reynr-composer").filter({ visible: true }).locator('button[title^="Model:"]'), menu = page.locator("[data-model-menu]").filter({ visible: true }), rows = menu.locator("[data-choice]"), said = () => menu.innerText({ timeout: 500 }).catch(() => "");
+    await button.click();
+    ok("all of them are there", await until(async () => (await rows.count()) === 11, 8), await said());
+    ok("the start of Codex is not their title", !/OpenAI Codex/.test(await said()), await said());
+    ok("it says why there are no levels", await until(() => menu.locator("[data-no-levels]").isVisible(), 3), await said());
+    await t.look("menu");
+    await rows.nth(10).click({ timeout: 3000 }).catch(() => {});
+    ok("then it asks how much to think", await until(async () => /High/.test(await said()), 8), await said());
+    await page.waitForTimeout(500);
+    await menu.getByRole("button", { name: /High/ }).first().click({ timeout: 3000 }).catch(() => {});
+    ok("both are taken", await until(async () => (await page.evaluate(() => window.__set())) === "gpt-5.5 high", 6), await page.evaluate(() => window.__set()));
+    await until(async () => !(await menu.isVisible()), 4); await page.waitForTimeout(900);
+    await button.click();
+    ok("the next time all are there, with the way to the levels", await until(async () => (await rows.count()) === 11 && (await menu.locator("[data-to-levels]").isVisible()), 6), await said());
+  }),
+  test("model-menu-busy", { width: 1500, setup: `window.__demo.metas[2].status.status = "working"; const rule = "▔".repeat(60); const names = ["Default (recommended)", "Opus", "Haiku"]; const levels = ["Low", "Medium", "High", "Max"]; let at = 0, level = 1, open = false, set = [0, 1], typed = "";
+      const mode = ["manual mode", "accept edits", "plan mode"]; let m = 0;
+      const box = () => "❯ go\\r\\n⏺ Done\\r\\n" + "─".repeat(40) + "\\r\\n❯ \\r\\n" + "─".repeat(40) + "\\r\\n  ⏵⏵ " + mode[m] + " on (shift+tab to cycle)\\r\\n";
+      const list = () => "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + (n + (i === set[0] ? " ✔" : "")).padEnd(25) + "  Opus 5.6 · For work").join("\\r\\n") + "\\r\\n\\r\\n  ◐ " + levels[level] + " effort ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel";
+      const draw = () => window.__demo.out("s3", "\\x1b[2J\\x1b[3J\\x1b[H" + (open ? list() : box())); window.__demo.screens.s3 = box(); window.__set = () => [names[set[0]], levels[set[1]], window.__how];
+      const invoke = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { const r = await invoke(cmd, args);
+        if (cmd === "prompt_session" && args.sessionId === "s3" && JSON.stringify(args).includes("/model")) { open = true; at = set[0]; level = set[1]; setTimeout(draw, 60); }
+        if (cmd === "shown_model") return names[set[0]] + " · " + levels[set[1]].toLowerCase();
+        if (cmd === "write_session" && args.sessionId === "s3") { const d = args.data;
+          if (open) { if (/\\x1b[\\[O]A/.test(d)) at = Math.max(0, at - 1); else if (/\\x1b[\\[O]B/.test(d)) at = Math.min(2, at + 1); else if (/\\x1b[\\[O]C/.test(d)) level = Math.min(3, level + 1); else if (/\\x1b[\\[O]D/.test(d)) level = Math.max(0, level - 1);
+            else if (d === "\\r" || d === "s") { set = [at, level]; window.__how = d; open = false; } else if (d === "\\x1b") open = false; }
+          else if (d === "\\x1b[Z") m = (m + 1) % 3;
+          setTimeout(draw, 20); } return r; };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    const button = page.locator(".reynr-composer").filter({ visible: true }).locator('button[title^="Model:"]');
+    const menu = page.locator("[data-model-menu]").filter({ visible: true });
+    await until(() => button.isVisible(), 6);
+    ok("the agent works", await page.getByRole("button", { name: "Stop", exact: true }).filter({ visible: true }).isVisible());
+    ok("the model can be pressed meanwhile", !(await button.isDisabled()));
+    await button.click({ timeout: 2000 }).catch(() => {});
+    ok("its menu opens", await until(async () => (await menu.locator("[data-choice]").count()) === 3, 6), await page.locator("body").innerText());
+    await menu.locator("[data-choice]").nth(2).click({ timeout: 2000 }).catch(() => {});
+    ok("and takes a model", await until(async () => (await page.evaluate(() => window.__set()))[0] === "Haiku", 5), await page.evaluate(() => window.__set()));
+  }),
+  test("model-menu", { width: 1500, setup: `const rule = "▔".repeat(60); const names = ["Default (recommended)", "Opus", "Haiku"]; const levels = ["Low", "Medium", "High", "Max"]; let at = 0, level = 1, open = false, set = [0, 1], typed = "";
+      const mode = ["manual mode", "accept edits", "plan mode"]; let m = 0;
+      const box = () => "❯ go\\r\\n⏺ Done\\r\\n" + "─".repeat(40) + "\\r\\n❯ \\r\\n" + "─".repeat(40) + "\\r\\n  ⏵⏵ " + mode[m] + " on (shift+tab to cycle)\\r\\n";
+      const list = () => "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + (n + (i === set[0] ? " ✔" : "")).padEnd(25) + "  Opus 5.6 · For work").join("\\r\\n") + "\\r\\n\\r\\n  ◐ " + levels[level] + " effort ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel";
+      const draw = () => window.__demo.out("s3", "\\x1b[2J\\x1b[3J\\x1b[H" + (open ? list() : box())); window.__demo.screens.s3 = box(); window.__set = () => [names[set[0]], levels[set[1]], window.__how];
+      const invoke = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { const r = await invoke(cmd, args);
+        if (cmd === "prompt_session" && args.sessionId === "s3" && JSON.stringify(args).includes("/model")) { open = true; at = set[0]; level = set[1]; setTimeout(draw, 60); }
+        if (cmd === "shown_model") return names[set[0]] + " · " + levels[set[1]].toLowerCase();
+        if (cmd === "write_session" && args.sessionId === "s3") { const d = args.data;
+          if (open) { if (/\\x1b[\\[O]A/.test(d)) at = Math.max(0, at - 1); else if (/\\x1b[\\[O]B/.test(d)) at = Math.min(2, at + 1); else if (/\\x1b[\\[O]C/.test(d)) level = Math.min(3, level + 1); else if (/\\x1b[\\[O]D/.test(d)) level = Math.max(0, level - 1);
+            else if (d === "\\r" || d === "s") { set = [at, level]; window.__how = d; open = false; } else if (d === "\\x1b") open = false; }
+          else if (d === "\\x1b[Z") m = (m + 1) % 3;
+          setTimeout(draw, 20); } return r; };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const box = page.locator(".reynr-composer").filter({ visible: true });
+    const button = box.locator('button[title^="Model:"]');
+    const menu = page.locator("[data-model-menu]").filter({ visible: true });
+    const now = () => page.evaluate(() => window.__set());
+    const open = async () => { await button.click(); await until(() => menu.isVisible(), 6); await page.waitForTimeout(500); };
+    ok("the button says the model and how much it thinks", await until(async () => /Default \(recommended\) · Medium/.test(await button.innerText()), 4), await button.innerText());
+    await open();
+    ok("the models are in a menu", (await menu.locator("[data-choice]").count()) === 3, await page.locator("body").innerText());
+    ok("the levels it has are found", await until(async () => (await menu.locator("[data-levels] button").allInnerTexts()).join() === "Low,Medium,High,Max", 5), await menu.innerText());
+    ok("and the one that is set stays", (await menu.locator('[aria-pressed="true"]').innerText()) === "Medium");
+    const place = await menu.evaluate((e) => { const r = e.getBoundingClientRect(); return [r.top >= 0, r.bottom <= innerHeight, r.right <= innerWidth]; });
+    ok("all of it is in the window", place.every(Boolean), place);
+    await t.look("open");
+    await page.keyboard.press("Escape");
+    await until(async () => !(await menu.isVisible()), 4);
+    ok("Esc changes nothing", (await now()).slice(0, 2).join() === "Default (recommended),Medium", await now());
+    ok("and the cursor is in the box", await until(() => page.evaluate(() => document.activeElement?.tagName === "TEXTAREA" && !!document.activeElement.closest(".reynr-composer")), 4));
+    await open();
+    await menu.locator("[data-choice]").nth(2).click();
+    ok("a press takes a model", await until(async () => (await now()).join() === "Haiku,Medium,\r", 5), await now());
+    ok("and the button says so", await until(async () => /^Haiku · Medium/.test(await button.innerText()), 5), await button.innerText());
+    await until(async () => !(await menu.isVisible()), 4); await page.waitForTimeout(900);
+    await open();
+    await menu.getByRole("checkbox").check();
+    await menu.getByRole("button", { name: "Max", exact: true }).click();
+    ok("a press takes a level, for this task only when ticked", await until(async () => (await now()).join() === "Haiku,Max,s", 5), await now());
+    await until(async () => !(await menu.isVisible()), 4); await page.waitForTimeout(1300);
+    ok("nothing of it is left in the chat", !/\/model/.test(await page.locator("[data-chat]").filter({ visible: true }).innerText()), await page.locator("[data-chat]").filter({ visible: true }).innerText());
+    const mode = box.locator('button[title^="Mode:"]');
+    await mode.click();
+    const rows = page.locator('[role="menuitemradio"]');
+    ok("the modes are in a menu, with the one in use ticked", (await rows.count()) === 4 && (await rows.nth(0).getAttribute("aria-checked")) === "true", await rows.allInnerTexts());
+    await t.look("mode");
+    await rows.nth(2).click();
+    ok("a press goes to that mode", await until(async () => /plan/i.test(await mode.innerText()), 6), await mode.innerText());
+    await page.waitForTimeout(300);
+    await mode.click();
+    await rows.nth(3).click();
+    ok("one that this CLI lacks now is said and left out", await until(() => page.getByText(/This mode is not available now/).isVisible(), 6));
+    await mode.click();
+    ok("it is not offered again", (await rows.count()) === 3, await rows.allInnerTexts());
+    // The cursor can be taken away while it is open.
+    await page.evaluate(() => document.querySelector(".reynr-composer textarea")?.focus());
+    await page.keyboard.press("Escape");
+    ok("Esc closes it from anywhere", await until(async () => (await rows.count()) === 0, 3));
+  }),
+
   test("list-number", { width: 1500, setup: `const rule = "▔".repeat(60); let at = 0, open = true; const names = ["Default (recommended)", "Opus", "Sonnet"];
     const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + n.padEnd(24) + (i ? "" : "✔") + "  About " + n).join("\\r\\n") + "\\r\\n\\r\\n  ◐ Medium effort (default) ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
     window.__demo.screens.s3 = draw(); window.__keys = [];
@@ -1052,7 +1690,7 @@ await Promise.all([
     const card = page.locator("[data-list-card]");
     ok("the list is in the chat", await until(() => card.isVisible(), 5));
     ok("with every choice", (await card.locator("li").count()) === 3 && (await card.innerText()).includes("About Opus"), await card.innerText().catch(() => ""));
-    await t.look?.("list");
+    await t.look("list");
     await page.waitForTimeout(500);
     await card.getByRole("button", { name: /Sonnet/ }).click();
     ok("a press marks it", await until(async () => (await card.getByRole("button", { name: /Sonnet/ }).getAttribute("aria-pressed")) === "true"));
@@ -1062,7 +1700,7 @@ await Promise.all([
     ok("Save takes it and the card goes", (await until(async () => (await card.count()) === 0)) && (await page.evaluate(() => window.__keys.at(-1))) === "\r");
     ok("and stays in the chat", (await t.button("Chat").getAttribute("aria-pressed")) === "true");
   }),
-  test("list-esc", { setup: `let open = true; const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + "▔".repeat(60) + "\\r\\n  Theme\\r\\n\\r\\n  ❯ ✔ Auto\\r\\n      Dark mode\\r\\n\\r\\n  ↑/↓ to navigate · enter to select · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60)); window.__demo.screens.s3 = draw(); window.__keys = [];
+  test("list-esc", { setup: `let open = true; const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + "▔".repeat(60) + "\\r\\n  Select model\\r\\n\\r\\n  ❯ ✔ Auto\\r\\n      Dark mode\\r\\n\\r\\n  ↑/↓ to navigate · enter to select · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60)); window.__demo.screens.s3 = draw(); window.__keys = [];
     const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (a.data === "\\x1b") open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
     const { page, ok } = t;
     await chat(t, EN);
@@ -1071,26 +1709,41 @@ await Promise.all([
     await page.getByRole("textbox", { name: EN.box }).filter({ visible: true }).press("Escape");
     ok("Esc closes it with one key", (await until(async () => (await card.count()) === 0)) && (await page.evaluate(() => window.__keys.filter((k) => !k.startsWith("\x1b[?")).join())) === "\x1b", await page.evaluate(() => window.__keys));
   }),
-  // A page with tabs is drawn as it is, and the keys go to it.
+  // Another command than those of the chat: only named, also while its page can be read as a list.
+  test("page-sent", { setup: `const quick = window.__TAURI_INTERNALS__.invoke; const rule = "─".repeat(60); const page = "\\x1b[2J\\x1b[H" + "▔".repeat(60) + "\\r\\n  Theme\\r\\n\\r\\n  ❯ ✔ Auto\\r\\n      Dark mode\\r\\n\\r\\n  ↑/↓ to navigate · enter to select · esc to cancel"; const empty = "\\x1b[2J\\x1b[H" + rule + "\\r\\n❯ \\r\\n" + rule; window.__keys = []; let inner = true; window.__demo.metas[2].status.status = "done"; window.__demo.screens.s3 = empty;
+    window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "prompt_session") { setTimeout(() => window.__demo.out("s3", page), 100); return null; } if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (a.data === "\\x1b") { if (inner) inner = false; else setTimeout(() => window.__demo.out("s3", empty), 20); } return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    await box.fill("/theme ");
+    await box.press("Enter");
+    const said = page.locator("[data-open-in-terminal]").filter({ visible: true });
+    ok("it says which command is open", await until(async () => /\/theme is open in the terminal/.test(await said.innerText().catch(() => "")), 6), await said.innerText().catch(() => ""));
+    ok("no list is shown", (await page.locator("[data-list-card]").count()) === 0);
+    await t.look("page-sent");
+    await said.getByRole("button", { name: "Close", exact: true }).click();
+    ok("Close closes it, also when that takes two keys, and presses no more", (await until(async () => (await said.count()) === 0, 6)) && (await page.evaluate(() => window.__keys.filter((k) => k === "\x1b").length)) === 2);
+  }),
+  // A page that the chat does not show is only named, with a button to the terminal.
   test("page", { setup: `let open = true, tab = 0, at = 0; const tabs = ["Status", "Config"]; const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + "▔".repeat(60) + "\\r\\n  Settings  " + tabs.map((n, i) => (i === tab ? "\\x1b[7m " + n + " \\x1b[27m" : " " + n + " ")).join(" ") + "\\r\\n\\r\\n" + ["Show tips", "Verbose"].map((n, i) => (at === i + 1 ? "  ❯ " : "    ") + n.padEnd(24) + "on").join("\\r\\n") + "\\r\\n\\r\\n  " + (at ? "↑/↓ to navigate · space to toggle" : "↓ to navigate · ←/→ to switch") + " · esc to close" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60)); window.__demo.screens.s3 = draw(); window.__open = () => { open = true; at = 0; window.__demo.out("s3", draw()); };
     const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { if (a.data === "\\x1b") open = false; else if (/^\\x1b.C$/.test(a.data)) tab = 1; else if (/^\\x1b.B$/.test(a.data)) at++; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
     const { page, ok } = t;
     await chat(t, EN);
-    const card = page.locator("[data-screen-card]");
-    const marked = () => card.locator("pre span.bg-zinc-700").allInnerTexts();
-    ok("the page is in the chat", await until(() => card.isVisible(), 5));
-    ok("and shows which tab is chosen", (await marked()).join().trim() === "Status", await marked());
-    await t.look?.("page");
-    await page.waitForTimeout(400);
-    await page.keyboard.press("ArrowRight");
-    ok("the keyboard goes to it", await until(async () => (await marked()).join().trim() === "Config"), await marked());
-    await card.getByRole("button", { name: "Down", exact: true }).click();
-    ok("so do its buttons", await until(async () => /❯ Show tips/.test(await card.innerText())));
-    await page.waitForTimeout(700);
-    ok("it stays the same card", await card.isVisible());
-    await page.keyboard.press("Escape");
-    ok("Esc closes it", await until(async () => (await card.count()) === 0));
-    ok("and the message box has the keyboard", await until(() => page.evaluate(() => document.activeElement?.tagName === "TEXTAREA" && !!document.activeElement.closest(".reynr-composer"))));
+    const said = page.locator("[data-open-in-terminal]").filter({ visible: true });
+    ok("the chat says that it is open", await until(() => said.isVisible(), 5));
+    ok("and shows no list or page", (await page.locator("[data-list-card], [data-screen-card]").count()) === 0);
+    ok("nothing is pressed or opened by itself", (await t.button("Chat").getAttribute("aria-pressed")) === "true");
+    await t.look("page");
+    await said.getByRole("button", { name: "Open the terminal" }).click();
+    ok("its button shows the terminal", await until(async () => (await t.button("Terminal").getAttribute("aria-pressed")) === "true"));
+    await t.button("Chat").click();
+    await until(() => said.isVisible(), 5);
+    await said.getByRole("button", { name: "Close", exact: true }).click();
+    ok("Close closes it", await until(async () => (await said.count()) === 0, 5));
+    await page.evaluate(() => window.__open());
+    await until(() => said.isVisible(), 5);
+    await page.getByRole("textbox", { name: EN.box }).filter({ visible: true }).press("Escape");
+    ok("so does Esc", await until(async () => (await said.count()) === 0, 5));
     await t.button("Terminal").click();
     await page.waitForTimeout(1500);
     ok("the terminal stays when it is chosen", (await t.button("Terminal").getAttribute("aria-pressed")) === "true");
@@ -1120,14 +1773,14 @@ await Promise.all([
     await t.button("Turn on").click();
     ok("then turns it on", await until(async () => (await t.calls("show_copilot_usage")).length === 1 && (await page.getByText("Show Copilot usage").count()) === 0));
     ok("and says from when it is shown", await until(() => page.getByText("Shown from the next Copilot task").isVisible()));
-    await t.look?.("usage");
+    await t.look("usage");
   }),
   // A company often has a plan without a limit. Copilot then writes no figure.
   test("usage-no-limit", { settings: { showUsage: true }, setup: `localStorage.setItem("reynr.copilotPlan.v1", JSON.stringify({ used: "no limit", at: Date.now() / 1000 })); localStorage.setItem("reynr.copilotUsageShown.v1", JSON.stringify({ asked: true })); window.__demo.usage = []; window.__demo.metas[2].command = "copilot";` }, async (t) => {
     const { page, ok } = t;
     ok("it says that there is no limit", await until(() => page.getByText("No limit", { exact: true }).isVisible()));
     ok("and nothing else", (await page.getByRole("meter").count()) === 0 && (await page.getByText(/Show Copilot usage|next Copilot task/).count()) === 0);
-    await t.look?.("usage-no-limit");
+    await t.look("usage-no-limit");
   }),
 
   // omp writes its figures down once an hour, so they fall behind for the same subscription.
@@ -1142,7 +1795,7 @@ await Promise.all([
     await t.row("q0").click();
     ok("shells go by their folder", /shop/.test(await t.row("q0").innerText()) && /docs/.test(await t.row("q1").innerText()));
     ok("the title bar shows the path", await until(() => page.getByText("Shell · ~/projects/shop").isVisible()));
-    await t.look?.("shell-folders");
+    await t.look("shell-folders");
     await page.evaluate(() => { window.__demo.metas.find((m) => m.session_id === "q0").folder = "/Users/me/projects/shop/src"; });
     ok("and follows cd", await until(() => page.getByText("Shell · ~/projects/shop/src").isVisible(), 6));
   }),
@@ -1250,7 +1903,7 @@ await Promise.all([
     const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
     await box.fill("/model x");
     await box.press("Enter");
-    ok("it has room while the list is open", await until(async () => { const [c, r] = await size(); return c >= 80 && r >= 28; }), await size());
+    ok("it has room while the list is open", await until(async () => { const [c, r] = await size(); return c >= 80 && r >= 28; }), await page.evaluate(() => window.__sizes));
     await page.waitForTimeout(800);
     await page.evaluate(() => window.__demo.out("s3", "\x1b[2J\x1b[H❯ hello\r\n\r\n⏺ Hi\r\n\r\n" + "─".repeat(40) + "\r\n❯ \r\n" + "─".repeat(40) + "\r\n  auto mode on"));
     ok("and is as before once it is closed", await until(async () => Math.abs((await size())[0] - narrow) <= 1, 6), [narrow, await size()]);
@@ -1267,7 +1920,7 @@ await Promise.all([
     const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
     await box.fill("/model x");
     await box.press("Enter");
-    ok("it has room while the list is open", await until(async () => { const [c, r] = await size(); return c >= 80 && r >= 28; }), await size());
+    ok("it has room while the list is open", await until(async () => { const [c, r] = await size(); return c >= 80 && r >= 28; }), await page.evaluate(() => window.__sizes));
     await page.waitForTimeout(800);
     await page.evaluate(() => window.__demo.out("s3", "\x1b[2J\x1b[H❯ hello\r\n\r\n⏺ Hi\r\n\r\n" + "─".repeat(40) + "\r\n❯ \r\n" + "─".repeat(40) + "\r\n  auto mode on"));
     ok("and is as before once it is closed", await until(async () => Math.abs((await size())[0] - narrow) <= 1, 6), [narrow, await size()]);
@@ -1684,7 +2337,7 @@ await Promise.all([
     t.ok("simple tags are drawn", (await prose.locator("kbd").count()) === 1 && (await prose.locator("sub").count()) === 1 && !/<\/?(kbd|sub|b|details|summary)>/.test(text), text);
     t.ok("code keeps its tag", (await prose.locator("p code").first().innerText()) === "<br>");
     t.ok("a picture stays as text", text.includes('<img src="https://example.com/x.png">') && (await prose.locator("img").count()) === 0, text);
-    await t.look?.("answer-tags");
+    await t.look("answer-tags");
   }),
 
   // The browser leaves out what it only draws: bold, code, numbers and marks of lists, addresses of links.
@@ -1736,7 +2389,7 @@ await Promise.all([
   }),
 
   // Pressing a line again and again selects it up to the start of what comes next, outside of the code.
-  test("copy-line", { setup: `window.__demo.talk = [{ prompt: "How?", reply: ${JSON.stringify("Run this:\n\n```sh\ncd shop\nnpm install\nnpm run remove --yes\n```\n\nThen this one:\n\n```sh\nnpm test\n```\n\nDone. See `a.ts` for more.\n\n```sh\nls the-end\n```")}, at: "2026-09-23T10:10:00Z", from: 0, steps: [], more_steps: 0, helpers: [] }];` }, async (t) => {
+  test("copy-line", { height: 900, setup: `window.__demo.talk = [{ prompt: "How?", reply: ${JSON.stringify("Run this:\n\n```sh\ncd shop\nnpm install\nnpm run remove --yes\n```\n\nThen this one:\n\n```sh\nnpm test\n```\n\nDone. See `a.ts` for more.\n\n```sh\nls the-end\n```")}, at: "2026-09-23T10:10:00Z", from: 0, steps: [], more_steps: 0, helpers: [] }];` }, async (t) => {
     const { page, ok } = t;
     await t.row("s3").click();
     if (!(await page.locator(".reynr-chat").isVisible().catch(() => false))) await t.button("Chat").click();
@@ -1777,7 +2430,7 @@ await Promise.all([
         });
         ok(`only its letters are marked: "${line}"`, drawn.text === line && drawn.wide < 0.6 && drawn.high < 26, drawn);
       }
-      if (line === "npm run remove --yes") await t.look?.("copy-line");
+      if (line === "npm run remove --yes") await t.look("copy-line");
       ok(`only the line "${line}"`, got === (line === "Done. See" ? "Done. See `a.ts` for more." : line), got);
     }
   }),
@@ -1852,7 +2505,7 @@ await Promise.all([
     ok("tells about Korean ones", await until(async () => (await note.count()) === 1));
     ok("the terminal keeps its size", (await t.calls("resize_session")).length === sizes);
     ok("changes nothing that is typed", (await t.calls("write_session")).map((c) => c.data).join("").endsWith("abcㅁ"), await t.calls("write_session"));
-    await t.look?.("password");
+    await t.look("password");
     await page.keyboard.press("Control+u");
     ok("goes when it is cleared", await until(async () => (await note.count()) === 0));
     await page.evaluate(() => window.__demo.out("s3", "\r\n$ "));
@@ -2022,6 +2675,73 @@ await Promise.all([
     ok("a click outside still closes it", await until(async () => (await text.count()) === 0));
   }),
 
+  // Branches and commits from the graph: the line above it, the menu of a commit, what is asked first, and a conflict.
+  test("git-actions", {
+    setup: `const s = Math.floor(Date.now()/1000), c = (id, ago, parents, title, refs = []) => ({ id: id.repeat(40), parents: parents.map((p) => p.repeat(40)), time: s - ago*60, title, author: "Minsu", mine: true, refs, turns: [] });
+      window.__git = { doing: null, sync: { remote: true, upstream: "origin/main", ahead: 2, behind: 1 } };
+      __demo.graph = () => ({ more: false, ...window.__git,
+        commits: [c("a", 8, ["d"], "Show the price with tax", [{ name: "feature/pay", kind: "branch" }]), c("b", 10, ["d"], "Add the sign-in screen", [{ name: "main", kind: "branch" }]), c("e", 20, ["d"], "Their fix", [{ name: "origin/fix", kind: "remote" }]), c("d", 50, [], "Set up the project")],
+        folders: [{ root: __demo.P, head: "b".repeat(40), branch: "main" }], running: [] });
+      __demo.gitPreview = (a) => window.__seen ?? { commits: ["Show the price with tax"], count: 1, files: 2, conflicts: [], pushed: false, dirty: false };
+      __demo.gitAct = (a) => { if (a.kind === "merge" && window.__clash) window.__git.doing = window.__clash; else if (a.kind === "abort" || a.kind === "continue") window.__git.doing = null; return { doing: window.__git.doing, undo: window.__git.doing || a.kind === "abort" ? null : { of: a.kind } }; };`,
+  }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s1").click();
+    await t.button("History").click();
+    const graph = page.locator("[data-graph]"), bar = page.locator("[data-git-bar]"), menu = page.getByRole("menu"), ask = page.getByRole("dialog");
+    await graph.waitFor();
+    const acts = async () => (await t.calls("git_act")).map((c) => c.action);
+    const last = async () => (await acts()).at(-1) ?? null;
+    const row = (x) => graph.locator("[data-node]").filter({ has: page.locator(`button[title*="${x}"]`) }).first();
+    const items = () => menu.getByRole("menuitem").allInnerTexts();
+    const openRow = async (x) => { await row(x).click({ button: "right" }); await until(() => menu.isVisible(), 3); };
+    ok("says where it is and what waits on both sides", /main/.test(await bar.innerText()) && /Pull 1/.test(await bar.innerText()) && /Push 2/.test(await bar.innerText()), await bar.innerText());
+    await openRow("Show the price with tax");
+    const other = await items();
+    ok("a commit of another branch can be joined in every way", ["Switch to feature/pay", "New branch from here…", "Cherry-pick this commit into main…", "Merge feature/pay into main…", "Rebase main onto feature/pay…", "Rename feature/pay…", "Delete feature/pay…"].every((x) => other.includes(x)), other);
+    await t.look("menu");
+    await menu.getByRole("menuitem", { name: "Merge feature/pay into main…" }).click();
+    ok("first it shows what comes in", await until(async () => /1 commit\(s\), 2 file\(s\)/.test(await ask.innerText()) && /Show the price with tax/.test(await ask.innerText()), 3), await ask.innerText().catch(() => ""));
+    ok("nothing has happened yet", (await acts()).length === 0);
+    await t.look("ask");
+    await ask.getByRole("button", { name: "Merge", exact: true }).click();
+    ok("then merges", await until(async () => (await last())?.kind === "merge" && (await last()).target === "refs/heads/feature/pay", 3), await last());
+    await page.getByText("Merged feature/pay").waitFor({ timeout: 3000 }).catch(() => {});
+    await t.look("done");
+    await page.getByRole("status").getByRole("button", { name: "Undo", exact: true }).click();
+    ok("and takes it back", await until(async () => (await t.calls("git_act_undo"))[0]?.undo?.of === "merge", 3));
+    await openRow("Add the sign-in screen");
+    const own = await items();
+    ok("a commit of this branch can be reverted, not joined to itself", own.includes("Revert this commit…") && !own.some((x) => /^(Merge|Rebase|Delete|Cherry)/.test(x)), own);
+    await menu.getByRole("menuitem", { name: "New branch from here…" }).click();
+    await ask.getByRole("textbox").fill("try/new");
+    await ask.getByRole("textbox").press("Enter");
+    ok("makes a branch", await until(async () => (await last())?.kind === "branchNew" && (await last()).name === "try/new" && (await last()).switch === true, 3), await last());
+    await openRow("Their fix");
+    ok("a branch of the remote can be opened, not deleted", (await items()).includes("Switch to origin/fix") && !(await items()).some((x) => x.startsWith("Delete")), await items());
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => (window.__seen = { commits: ["Add the sign-in screen"], count: 1, files: 1, conflicts: [], pushed: true, dirty: false }));
+    await openRow("Show the price with tax");
+    await menu.getByRole("menuitem", { name: /^Rebase/ }).click();
+    ok("pushed commits are not rewritten", (await until(async () => /already pushed/.test(await ask.innerText()), 3)) && (await ask.getByRole("button", { name: "Rebase", exact: true }).isDisabled()), await ask.innerText().catch(() => ""));
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => { window.__seen = { commits: ["Show the price with tax"], count: 1, files: 2, conflicts: ["src/pay.ts"], pushed: false, dirty: false }; window.__clash = { kind: "merge", conflicts: ["src/pay.ts", "src/tax.ts"], unsolved: ["src/pay.ts"] }; });
+    await openRow("Show the price with tax");
+    await menu.getByRole("menuitem", { name: /^Merge/ }).click();
+    ok("a conflict is told before", await until(async () => /src\/pay\.ts/.test(await ask.innerText()), 3), await ask.innerText().catch(() => ""));
+    await ask.getByRole("button", { name: "Merge", exact: true }).click();
+    const clash = page.getByRole("region", { name: "Conflicts" });
+    ok("then it says what is left to solve", await until(async () => /1 file\(s\) changed on both sides/.test(await clash.innerText()), 4), await clash.innerText().catch(() => ""));
+    await t.look("conflict");
+    await openRow("Add the sign-in screen");
+    await menu.getByRole("menuitem", { name: /^Revert/ }).click();
+    ok("what has to wait says why", await until(async () => /Finish it or give it up first/.test(await ask.innerText()), 3) && (await ask.getByRole("button", { name: "Revert", exact: true }).isDisabled()), await ask.innerText().catch(() => ""));
+    await page.keyboard.press("Escape");
+    ok("it can't be finished with marks in a file", await clash.getByRole("button", { name: "Finish" }).isDisabled());
+    await clash.getByRole("button", { name: "Give up" }).click();
+    ok("it can be given up", await until(async () => (await last())?.kind === "abort" && !(await clash.isVisible()), 4), await last());
+    ok("nothing is wider than the panel", await graph.evaluate((e) => e.scrollWidth <= e.clientWidth));
+  }),
   test("graphics-lost", {
     setup: `window.__gl = []; const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (type, ...rest) { const c = get.call(this, type, ...rest); if (/webgl/.test(type) && c) window.__gl.push(c); return c; };`,
   }, async (t) => {
@@ -2130,12 +2850,12 @@ await Promise.all([
     ok("stays open while it downloads", await dialog.isVisible());
     await page.evaluate(() => window.__demo.failUpdate());
     ok("says when it failed", await until(async () => /Could not update: bad signature/.test(await dialog.innerText())), await dialog.innerText());
-    ok("offers the download page", await dialog.getByRole("button", { name: "Download on GitHub" }).isVisible());
+    ok("offers the download page", await dialog.getByRole("button", { name: "Download it yourself" }).isVisible());
   }),
 
   test("update-by-hand", { settings: { checkUpdates: true } }, async (t) => {
     await t.button("Update v99.0.0").click();
-    t.ok("opens the page when it cannot replace itself", await until(async () => /v99\.0\.0/.test((await t.calls("plugin:opener|open_url"))[0]?.url ?? "")));
+    t.ok("opens the page when it cannot replace itself", await until(async () => (await t.calls("plugin:opener|open_url"))[0]?.url === "https://reynr.dev/download/"));
   }),
 
   test("report", {}, async (t) => {

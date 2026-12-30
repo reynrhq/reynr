@@ -1,0 +1,317 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { writeMessage } from "./Composer";
+import { LineIcon } from "./Icons";
+import { openMenu, openMenuBelow, type MenuEntry } from "../lib/contextMenu";
+import {
+  blockedBy,
+  choicesFor,
+  doingName,
+  doneText,
+  previewGitAction,
+  runGitAction,
+  solveMessage,
+  undoGitAction,
+  type Choice,
+  type GitAction,
+  type GitPreview,
+  type GitUndo,
+} from "../lib/gitActions";
+import { tr } from "../lib/i18n";
+import type { UiLanguage } from "../lib/settings";
+import type { GitGraph, GraphCommit } from "../lib/tauri";
+import { useDialog } from "../lib/useDialog";
+
+type Asked = Extract<Choice, { does: "name" | "ask" }>;
+
+export interface CommitMenu {
+  onContextMenu: (e: React.MouseEvent<HTMLElement>, commit: GraphCommit) => void;
+  onButton: (button: HTMLElement, commit: GraphCommit) => void;
+}
+
+/** Branches, merging and the like, from the graph: the line above it, its menu, and what they ask. */
+export function useGitActions({
+  lang,
+  root,
+  graph,
+  busy,
+  agentBusy,
+  act,
+  agent,
+  onWritten,
+  onOpenNow,
+}: {
+  lang: UiLanguage;
+  root: string;
+  graph: GitGraph | null;
+  busy: boolean;
+  /** Something is changing this folder. */
+  agentBusy: boolean;
+  /** Runs it, shows what went wrong, and reads everything again. */
+  act: (run: () => Promise<void>) => Promise<void>;
+  /** Who can be asked to solve a conflict. */
+  agent: string | null;
+  onWritten: (sessionId: string) => void;
+  onOpenNow: (path: string) => void;
+}): { menu: CommitMenu; bar: ReactNode; dialog: ReactNode } {
+  const [asked, setAsked] = useState<Asked | null>(null);
+  const [last, setLast] = useState<{ text: string; undo: GitUndo | null } | null>(null);
+  useEffect(() => {
+    setAsked(null);
+    setLast(null);
+  }, [root]);
+
+  const run = (action: GitAction, of = "") => {
+    setLast(null);
+    return act(async () => {
+      const result = await runGitAction(root, action);
+      // Git stopped: the line about that says what to do.
+      if (!result.doing) setLast({ text: doneText(lang, action, of), undo: result.undo });
+    });
+  };
+  const doing = graph?.doing ?? null;
+  const still = agentBusy || busy;
+  const wait = tr(lang, "에이전트가 이 폴더에서 일하고 있습니다. 끝난 뒤에 할 수 있습니다.", "An agent is working in this folder. You can do this when it is done.");
+  const unfinished = tr(lang, "충돌로 멈춘 작업이 있습니다. 먼저 마무리하거나 그만둬 주세요.", "Something stopped at conflicts. Finish it or give it up first.");
+  /** Why nothing can be started now. */
+  const why = agentBusy ? wait : doing ? unfinished : null;
+
+  const entries = (commit: GraphCommit): MenuEntry[] => {
+    if (!graph) return [];
+    // A row that asks first says there why it has to wait. A menu stays as it was opened, so what only
+    // takes a moment, such as reading the graph again, turns nothing off.
+    return choicesFor(graph, commit, lang).flatMap((group) => [
+      "line" as const,
+      ...group.map((c) => ({ label: c.does === "run" ? c.label : `${c.label}…`, disabled: c.does === "run" && !!why, onSelect: () => void (c.does === "run" ? run(c.action) : setAsked(c)) })),
+    ]);
+  };
+  const menu: CommitMenu = {
+    onContextMenu: (e, commit) => openMenu(e, entries(commit)),
+    onButton: (button, commit) => openMenuBelow(button, entries(commit)),
+  };
+
+  const sync = graph?.sync;
+  const branch = graph?.folders.find((f) => f.root === graph.root)?.branch;
+  const bar = graph && (
+    <div className="px-2.5 pt-2 space-y-2">
+      <div className="flex items-center gap-1.5 text-xs" data-git-bar>
+        <LineIcon name="branch" className="w-3.5 h-3.5 text-zinc-500" />
+        <span title={branch ?? undefined} className="flex-1 min-w-0 truncate text-zinc-200">
+          {branch ?? tr(lang, "브랜치 없음", "No branch")}
+        </span>
+        {sync?.remote && (
+          <>
+            <button type="button" disabled={busy} onClick={() => void run({ kind: "fetch" })} title={tr(lang, "원격 저장소에 새 커밋이 있는지 확인합니다. 파일은 바뀌지 않습니다.", "Looks for new commits on the remote. No file is changed.")} className="reynr-btn reynr-btn-small">
+              {tr(lang, "새로 확인", "Fetch")}
+            </button>
+            {sync.upstream && (
+              <button type="button" disabled={still || !!doing || sync.behind === 0} onClick={() => void run({ kind: "pull" })} title={agentBusy ? wait : undefined} className="reynr-btn-soft reynr-btn-small">
+                {tr(lang, "받기", "Pull")}
+                {sync.behind > 0 && ` ${sync.behind}`}
+              </button>
+            )}
+            {branch && (
+              <button type="button" disabled={busy || !!doing || (!!sync.upstream && sync.ahead === 0)} onClick={() => void run({ kind: "push" })} className="reynr-btn-soft reynr-btn-small">
+                {tr(lang, "푸시", "Push")}
+                {sync.ahead > 0 && ` ${sync.ahead}`}
+              </button>
+            )}
+          </>
+        )}
+      </div>
+
+      {doing && (
+        <section aria-label={tr(lang, "충돌", "Conflicts")} className="p-2.5 rounded-lg bg-zinc-800/50 text-xs space-y-2">
+          <p className="flex items-start gap-1.5 text-zinc-100">
+            <LineIcon name="warning" className="mt-0.5 w-3.5 h-3.5 text-amber-300" />
+            {doing.unsolved.length > 0
+              ? tr(lang, `${doingName(lang, doing)}이(가) 멈췄습니다. 양쪽에서 고친 파일 ${doing.unsolved.length}개를 정리해 주세요.`, `${doingName(lang, doing)} stopped. ${doing.unsolved.length} file(s) changed on both sides need solving.`)
+              : tr(lang, "충돌 표시가 모두 없어졌습니다. 파일을 확인하고 마무리해 주세요.", "No conflict marks are left. Check the files, then finish.")}
+          </p>
+          <ul className="max-h-40 overflow-y-auto">
+            {doing.conflicts.map((path) => (
+              <li key={path}>
+                <button type="button" onClick={() => onOpenNow(path)} title={path} className="w-full px-1.5 py-1 rounded-md flex items-center gap-1.5 text-left hover:bg-zinc-800 transition">
+                  <LineIcon name={doing.unsolved.includes(path) ? "warning" : "check"} className={`w-3 h-3 ${doing.unsolved.includes(path) ? "text-amber-300" : "text-emerald-400"}`} />
+                  <span className="min-w-0 truncate font-mono text-zinc-300">{path}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap justify-end gap-1.5">
+            <button type="button" disabled={still} onClick={() => void run({ kind: "abort" })} className="reynr-btn reynr-btn-small">
+              {tr(lang, "그만두기", "Give up")}
+            </button>
+            {agent && doing.unsolved.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  writeMessage(agent, solveMessage(lang, doing));
+                  onWritten(agent);
+                }}
+                title={tr(lang, "입력칸에 써 넣습니다. 보내기 전에 고칠 수 있습니다.", "Writes it in the message box. You can change it before sending.")}
+                className="reynr-btn-soft reynr-btn-small"
+              >
+                {tr(lang, "AI에게 맡기기", "Ask the agent")}
+              </button>
+            )}
+            <button type="button" disabled={still || doing.unsolved.length > 0} onClick={() => void run({ kind: "continue" })} title={agentBusy ? wait : undefined} className="reynr-btn-primary reynr-btn-small">
+              {tr(lang, "마무리", "Finish")}
+            </button>
+          </div>
+        </section>
+      )}
+
+      {last && (
+        <div role="status" className="pl-2.5 pr-1 py-1 rounded-lg bg-zinc-800/50 flex items-center gap-1.5 text-xs text-zinc-300">
+          <span className="flex-1 min-w-0 truncate" title={last.text}>{last.text}</span>
+          {last.undo && (
+            <button
+              type="button"
+              disabled={still}
+              title={agentBusy ? wait : undefined}
+              onClick={() => {
+                const { undo } = last;
+                void act(async () => {
+                  await undoGitAction(root, undo!);
+                  setLast({ text: tr(lang, "취소했습니다", "Undone"), undo: null });
+                });
+              }}
+              className="reynr-btn-soft reynr-btn-small"
+            >
+              {tr(lang, "취소", "Undo")}
+            </button>
+          )}
+          <button type="button" onClick={() => setLast(null)} aria-label={tr(lang, "닫기", "Close")} className="reynr-icon-btn">
+            <LineIcon name="close" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  const dialog = asked && (
+    <Ask
+      key={asked.label}
+      lang={lang}
+      root={root}
+      asked={asked}
+      why={why}
+      onClose={() => setAsked(null)}
+      onRun={(action) => {
+        setAsked(null);
+        void run(action, asked.does === "ask" ? asked.of : "");
+      }}
+    />
+  );
+  return { menu, bar, dialog };
+}
+
+function Ask({ lang, root, asked, why, onClose, onRun }: { lang: UiLanguage; root: string; asked: Asked; why: string | null; onClose: () => void; onRun: (action: GitAction) => void }) {
+  const overlay = useDialog(true, onClose);
+  const old = asked.does === "name" && "rename" in asked.from ? asked.from.rename : "";
+  const [name, setName] = useState(old);
+  const [move, setMove] = useState(true);
+  const [seen, setSeen] = useState<GitPreview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (asked.does !== "ask") return;
+    let left = false;
+    previewGitAction(root, asked.action).then((p) => !left && setSeen(p), (e) => !left && setError(String(e)));
+    return () => void (left = true);
+  }, [root, asked]);
+
+  const typed = name.trim();
+  const action: GitAction =
+    asked.does === "ask"
+      ? asked.action
+      : "rename" in asked.from
+        ? { kind: "branchRename", name: old, to: typed }
+        : { kind: "branchNew", name: typed, at: asked.from.at, switch: move };
+  const blocked = why ?? (asked.does === "ask" && seen ? blockedBy(asked.action, seen, lang) : null);
+  const ready = !blocked && (asked.does === "ask" ? !!seen : typed !== "" && typed !== old);
+  const isDelete = action.kind === "branchDelete";
+  const button: Partial<Record<GitAction["kind"], string>> = {
+    branchNew: tr(lang, "만들기", "Create"),
+    branchRename: tr(lang, "바꾸기", "Rename"),
+    branchDelete: tr(lang, "삭제", "Delete"),
+    merge: tr(lang, "병합", "Merge"),
+    rebase: "Rebase",
+    cherryPick: tr(lang, "가져오기", "Cherry-pick"),
+    revert: tr(lang, "되돌리기", "Revert"),
+  };
+  return (
+    <div ref={overlay} className="reynr-overlay fixed inset-0 z-50 flex items-center justify-center p-4" onClick={onClose}>
+      <form
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="git-ask-title"
+        className="reynr-dialog w-full max-w-sm p-5 space-y-3"
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (ready) onRun(action);
+        }}
+      >
+        <h2 id="git-ask-title" className="break-words">{asked.label}</h2>
+        {asked.does === "name" ? (
+          <>
+            <input
+              autoFocus
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              spellCheck={false}
+              autoCapitalize="off"
+              aria-label={tr(lang, "브랜치 이름", "Branch name")}
+              placeholder={tr(lang, "브랜치 이름", "Branch name")}
+              className="w-full h-9 px-3 rounded-lg bg-zinc-950 text-[13px] text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+            />
+            {!old && (
+              <label className="flex items-center gap-2 text-xs text-zinc-300">
+                <input type="checkbox" checked={move} onChange={(e) => setMove(e.target.checked)} />
+                {tr(lang, "만들고 바로 이동", "Switch to it")}
+              </label>
+            )}
+          </>
+        ) : error ? (
+          <p className="text-xs text-rose-300 leading-relaxed">{error}</p>
+        ) : !seen ? (
+          <p className="text-xs text-zinc-500">{tr(lang, "무엇이 바뀌는지 확인하는 중…", "Looking at what will change…")}</p>
+        ) : (
+          <div className="space-y-2 text-xs text-zinc-400 leading-relaxed">
+            <p>
+              {isDelete
+                ? seen.count === 0
+                  ? tr(lang, "이 브랜치의 커밋은 다른 브랜치에도 모두 있습니다.", "All its commits are on other branches too.")
+                  : tr(lang, `다른 브랜치에 없는 커밋이 ${seen.count}개 있습니다.`, `${seen.count} commit(s) are on no other branch.`)
+                : tr(lang, `커밋 ${seen.count}개, 파일 ${seen.files}개`, `${seen.count} commit(s), ${seen.files} file(s)`)}
+            </p>
+            {seen.commits.length > 0 && (
+              <ul className="px-3 py-2 rounded-lg bg-zinc-950 text-zinc-300">
+                {seen.commits.map((title, i) => (
+                  <li key={i} className="truncate" title={title}>{title}</li>
+                ))}
+                {seen.count > seen.commits.length && <li className="text-zinc-500">{tr(lang, `외 ${seen.count - seen.commits.length}개`, `and ${seen.count - seen.commits.length} more`)}</li>}
+              </ul>
+            )}
+            {!blocked && seen.conflicts.length > 0 && (
+              <p className="text-amber-300">
+                {tr(lang, `양쪽에서 같은 곳을 고친 파일이 ${seen.conflicts.length}개 있습니다. 실행하면 멈추고, 직접 고치거나 AI에게 맡기거나 그만둘 수 있습니다: `, `${seen.conflicts.length} file(s) were changed in the same place on both sides. It will stop there, and you can solve them, ask the agent, or give up: `)}
+                <span className="font-mono break-all">{seen.conflicts.slice(0, 5).join(", ")}{seen.conflicts.length > 5 ? "…" : ""}</span>
+              </p>
+            )}
+            {!blocked && <p>{isDelete ? tr(lang, "삭제한 직후에는 취소할 수 있습니다.", "You can undo it right after.") : tr(lang, "먼저 체크포인트를 저장하고, 끝난 뒤 바로 취소할 수 있습니다.", "A checkpoint is saved first, and you can undo it right after.")}</p>}
+          </div>
+        )}
+        {blocked && <p className="text-xs text-amber-300 leading-relaxed">{blocked}</p>}
+        <div className="flex items-center justify-end gap-2">
+          <button type="button" autoFocus={asked.does === "ask"} onClick={onClose} className="reynr-btn">
+            {tr(lang, "닫기", "Close")}
+          </button>
+          <button type="submit" disabled={!ready} className="reynr-btn-primary">
+            {button[action.kind]}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

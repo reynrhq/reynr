@@ -69,29 +69,45 @@ struct ClaudeUsage {
 }
 
 /// Takes what one conversation reports. Every open Claude Code repeats the figures of its own last
-/// answer whenever it draws its screen, so an idle one says what has long changed.
+/// answer whenever it draws its screen, so an idle one says what has long changed. Once its five hours
+/// are over it leaves them out and still repeats the old week, so each limit is looked at by itself.
 fn take_claude(kept: &mut ClaudeUsage, id: &str, limits: Vec<Limit>, now: u64) -> bool {
     const KEPT: usize = 50;
     let before = kept.said.iter().position(|(of, _)| of == id).map(|i| kept.said.remove(i).1);
+    kept.said.push((id.to_string(), limits.clone()));
     if before.as_ref() == Some(&limits) {
-        kept.said.push((id.to_string(), limits));
         return false;
     }
-    kept.said.push((id.to_string(), limits.clone()));
     kept.said.drain(..kept.said.len().saturating_sub(KEPT));
-    // Of one that was not heard before nothing tells how old its figures are. Within a window they only grow.
-    let older = |new: &Limit, old: &Limit| {
-        const SAME: u64 = 600;
-        let (new_end, old_end) = (new.resets_at.unwrap_or(0), old.resets_at.unwrap_or(0));
-        new.minutes == old.minutes
-            && (new_end + SAME < old_end || (new_end <= old_end + SAME && new.used_percent < old.used_percent))
-    };
-    let shown = kept.usage.as_ref().map_or(&[][..], |u| &u.limits);
-    if before.is_none() && limits.iter().any(|new| shown.iter().any(|old| older(new, old))) {
-        return true;
+    let mut shown = kept.usage.as_ref().map_or(Vec::new(), |u| u.limits.clone());
+    let mut news = false;
+    for new in limits {
+        let said = before.iter().flatten().find(|l| l.minutes == new.minutes);
+        if said == Some(&new) {
+            continue;
+        }
+        let at = shown.iter().position(|l| l.minutes == new.minutes);
+        // Of one that was not heard before nothing tells how old its figure is. Within a window it only grows.
+        if said.is_none() && at.is_some_and(|i| is_older(&new, &shown[i])) {
+            continue;
+        }
+        news = true;
+        match at {
+            Some(i) => shown[i] = new,
+            None => shown.push(new),
+        }
     }
-    kept.usage = Some(Usage { cli: "claude".into(), provider: None, limits, at: now });
+    if news {
+        shown.sort_by_key(|l| l.minutes);
+        kept.usage = Some(Usage { cli: "claude".into(), provider: None, limits: shown, at: now });
+    }
     true
+}
+
+fn is_older(new: &Limit, shown: &Limit) -> bool {
+    const SAME: u64 = 600;
+    let (new_end, shown_end) = (new.resets_at.unwrap_or(0), shown.resets_at.unwrap_or(0));
+    new_end + SAME < shown_end || (new_end <= shown_end + SAME && new.used_percent < shown.used_percent)
 }
 
 fn codex_limits(line: &str) -> Vec<Limit> {
@@ -119,13 +135,16 @@ fn codex_usage(path: &Path) -> Option<Usage> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8_lossy(&bytes);
-    let limits = text
+    let (line, limits) = text
         .lines()
         .rev()
         .filter(|l| l.contains("\"rate_limits\""))
-        .map(codex_limits)
-        .find(|l| !l.is_empty())?;
-    Some(Usage { cli: "codex".into(), provider: None, limits, at: seconds(meta.modified().ok()?) })
+        .map(|l| (l, codex_limits(l)))
+        .find(|(_, limits)| !limits.is_empty())?;
+    // The file also changes when an old conversation is only opened again.
+    let said = serde_json::from_str::<Value>(line).ok().and_then(|v| crate::replies::millis_of(v["timestamp"].as_str()?));
+    let at = said.map_or_else(|| meta.modified().ok().map(seconds), |ms| u64::try_from(ms / 1000).ok())?;
+    Some(Usage { cli: "codex".into(), provider: None, limits, at })
 }
 
 /// "5 Hour", "7 Day" or "Weekly" in minutes.
@@ -208,7 +227,7 @@ pub async fn show_copilot_usage() -> Result<(), String> {
 fn read_usage_sync() -> Vec<Usage> {
     crate::collab::repair_command(endpoint_file_path().with_file_name("bin"));
     let claude = fs::read_to_string(claude_file()).ok().and_then(|raw| serde_json::from_str(&raw).ok());
-    let codex = newest_codex_sessions(5).iter().find_map(|p| codex_usage(p));
+    let codex = newest_codex_sessions(5).iter().filter_map(|p| codex_usage(p)).max_by_key(|u| u.at);
     [claude, codex].into_iter().flatten().chain(ask_omp()).collect()
 }
 
@@ -263,10 +282,41 @@ fn note_shown(task: &str, status: &Value) {
     let _ = write_private(&file, id);
 }
 
+fn model_file(task: &str) -> Option<PathBuf> {
+    is_plain_id(task).then(|| endpoint_file_path().with_file_name("models").join(task))
+}
+
+fn model_and_effort(name: &str, effort: Option<&str>) -> String {
+    match effort.filter(|e| !e.is_empty() && e.len() < 20 && e.chars().all(|c| c.is_ascii_alphanumeric())) {
+        Some(effort) => format!("{name} · {effort}"),
+        None => name.to_string(),
+    }
+}
+
+/// Which model Claude Code uses in a task, and how much it thinks. Its screen only says so at the start of a conversation.
+fn note_model(task: &str, status: &Value) {
+    let Some(name) = status["model"]["display_name"].as_str().filter(|n| !n.is_empty() && n.len() < 100) else { return };
+    let Some(file) = model_file(task) else { return };
+    let name = &model_and_effort(name, status["effort"]["level"].as_str());
+    if fs::read_to_string(&file).is_ok_and(|old| old == *name) {
+        return;
+    }
+    let _ = write_private(&file, name);
+}
+
+#[tauri::command]
+pub async fn shown_model(session_id: String) -> Option<String> {
+    let name = fs::read_to_string(model_file(&session_id)?).ok()?;
+    Some(name.chars().filter(|c| !c.is_control()).collect())
+}
+
 /// For when Claude Code ended in a task. Without a task, forget all of them.
 pub fn forget_shown(task: Option<&str>) {
     let _ = match task {
-        Some(task) => shown_file(task).map(fs::remove_file),
+        Some(task) => {
+            let _ = model_file(task).map(fs::remove_file);
+            shown_file(task).map(fs::remove_file)
+        }
         None => Some(fs::remove_dir_all(endpoint_file_path().with_file_name("shown"))),
     };
 }
@@ -295,9 +345,13 @@ pub fn run_usage_command() -> i32 {
     let status: Value = serde_json::from_slice(&input).unwrap_or_default();
     if let Ok(task) = std::env::var("REYNR_TASK") {
         note_shown(&task, &status);
+        note_model(&task, &status);
     }
     let limits = claude_limits(&status);
     if !limits.is_empty() {
+        // Several Claude Codes can report at once. Each must see what the one before it wrote.
+        let lock = fs::File::create(claude_file().with_extension("lock"));
+        let _held = lock.as_ref().map(fs::File::lock);
         let mut kept: ClaudeUsage =
             fs::read_to_string(claude_file()).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
         let id = status["session_id"].as_str().unwrap_or_default();
@@ -323,6 +377,13 @@ pub fn run_usage_command() -> i32 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn says_how_much_the_model_thinks_only_when_claude_does() {
+        assert_eq!(model_and_effort("Opus 5.6", Some("medium")), "Opus 5.6 · medium");
+        assert_eq!(model_and_effort("Haiku 5.5", None), "Haiku 5.5");
+        assert_eq!(model_and_effort("Haiku 5.5", Some("a\nb")), "Haiku 5.5");
+    }
 
     #[test]
     fn reads_what_claude_passes_to_its_status_line() {
@@ -357,6 +418,17 @@ mod tests {
         // Lowered by Anthropic: said by one that said something else before.
         take_claude(&mut kept, "d", limits(0.0, 27_000), 8);
         assert_eq!(shown(&kept), Some((0.0, 8)));
+
+        // Its five hours are over, so an idle one leaves them out. It still repeats its old week.
+        let week = |used: f64| Limit { minutes: 10_080, used_percent: used, resets_at: Some(90_000) };
+        let five = |used: f64, end: u64| Limit { minutes: 300, used_percent: used, resets_at: Some(end) };
+        let mut both = ClaudeUsage::default();
+        take_claude(&mut both, "a", vec![five(40.0, 9_000), week(89.0)], 1);
+        take_claude(&mut both, "b", vec![five(41.0, 27_000), week(91.0)], 2);
+        take_claude(&mut both, "a", vec![week(89.0)], 3);
+        assert_eq!(both.usage.as_ref().unwrap().limits, [five(41.0, 27_000), week(91.0)]);
+        take_claude(&mut both, "a", vec![five(43.0, 27_000), week(92.0)], 4);
+        assert_eq!(both.usage.as_ref().unwrap().limits, [five(43.0, 27_000), week(92.0)]);
 
         // The file of earlier versions, and the app reads the new one.
         let old = r#"{"cli":"claude","limits":[{"minutes":300,"used_percent":3.0,"resets_at":9}],"at":1}"#;
@@ -423,6 +495,9 @@ mod tests {
         fs::write(&file, body.join("\n")).unwrap();
         let usage = codex_usage(&file).unwrap();
         assert_eq!(usage.limits.iter().map(|l| l.used_percent).collect::<Vec<_>>(), [40.0, 12.0]);
+        let dated = json!({ "timestamp": "2026-12-30T13:37:38.109Z", "payload": { "rate_limits": { "primary": window(5.0, 300) } } });
+        fs::write(&file, dated.to_string()).unwrap();
+        assert_eq!(codex_usage(&file).unwrap().at, 1_798_637_858);
         fs::remove_dir_all(dir).unwrap();
     }
 }

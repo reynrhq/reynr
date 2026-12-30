@@ -1,0 +1,139 @@
+import { tr } from "./i18n";
+import type { UiLanguage } from "./settings";
+import { invoke } from "./backend";
+import type { GitGraph, GraphCommit } from "./tauri";
+
+/** What the graph can do. The names are those of `GitAction` in `gitops.rs`. */
+export type GitAction =
+  | { kind: "branchNew"; name: string; at: string; switch: boolean }
+  | { kind: "switch"; name: string; remote: boolean }
+  | { kind: "branchRename"; name: string; to: string }
+  | { kind: "branchDelete"; name: string }
+  | { kind: "fetch" | "pull" | "push" | "continue" | "abort" }
+  | { kind: "merge" | "rebase"; target: string }
+  | { kind: "cherryPick" | "revert"; id: string };
+
+/** A merge or the like that stopped at files both sides changed. */
+export interface Doing {
+  kind: "merge" | "rebase" | "cherry-pick" | "revert";
+  conflicts: string[];
+  /** Those with the marks of Git still in them. */
+  unsolved: string[];
+}
+export interface GitPreview {
+  commits: string[];
+  count: number;
+  files: number;
+  conflicts: string[];
+  pushed: boolean;
+  dirty: boolean;
+}
+export type GitUndo = Record<string, unknown>;
+
+export const runGitAction = (projectDir: string, action: GitAction) =>
+  invoke<{ doing: Doing | null; undo: GitUndo | null }>("git_act", { projectDir, action });
+export const previewGitAction = (projectDir: string, action: GitAction) => invoke<GitPreview>("git_act_preview", { projectDir, action });
+export const undoGitAction = (projectDir: string, undo: GitUndo) => invoke<void>("git_act_undo", { projectDir, undo });
+
+/** What a menu row does: run at once, ask for a name, or show first what will change. */
+export type Choice =
+  | { does: "run"; label: string; action: GitAction }
+  | { does: "name"; label: string; from: { at: string } | { rename: string } }
+  | { does: "ask"; label: string; action: GitAction; of: string };
+
+/** The commits the folder has, as far as they were read. */
+export function ownCommits(graph: GitGraph): Set<string> {
+  const byId = new Map(graph.commits.map((c) => [c.id, c]));
+  const own = new Set<string>();
+  const next = [graph.folders.find((f) => f.root === graph.root)?.head ?? ""];
+  while (next.length > 0) {
+    const id = next.pop()!;
+    if (!id || own.has(id)) continue;
+    own.add(id);
+    next.push(...(byId.get(id)?.parents ?? []));
+  }
+  return own;
+}
+
+/** Groups of a commit's menu. Nothing is in it that could not be done with this commit. */
+export function choicesFor(graph: GitGraph, commit: GraphCommit, lang: UiLanguage): Choice[][] {
+  const here = graph.folders.find((f) => f.root === graph.root);
+  const current = here?.branch ?? null;
+  const own = ownCommits(graph);
+  const mine = own.has(commit.id);
+  const open = new Set(graph.folders.map((f) => f.branch));
+  const local = new Set(graph.commits.flatMap((c) => c.refs.filter((r) => r.kind === "branch").map((r) => r.name)));
+  const into = current ?? tr(lang, "지금 커밋", "this commit");
+
+  const branches = commit.refs.filter((r) => r.kind !== "tag" && r.name !== current);
+  const go: Choice[] = [];
+  const join: Choice[] = [];
+  const manage: Choice[] = [];
+  for (const { name, kind } of branches) {
+    const remote = kind === "remote";
+    if (remote ? !local.has(name.slice(name.indexOf("/") + 1)) : !open.has(name)) go.push({ does: "run", label: tr(lang, `${name} 브랜치로 이동`, `Switch to ${name}`), action: { kind: "switch", name, remote } });
+    if (!mine) {
+      const target = `refs/${remote ? "remotes" : "heads"}/${name}`;
+      join.push({ does: "ask", label: tr(lang, `${name} 브랜치를 ${into}에 병합`, `Merge ${name} into ${into}`), action: { kind: "merge", target }, of: name });
+      if (current) join.push({ does: "ask", label: tr(lang, `${current} 브랜치를 ${name} 위로 rebase`, `Rebase ${current} onto ${name}`), action: { kind: "rebase", target }, of: name });
+    }
+    if (!remote && !open.has(name)) {
+      manage.push({ does: "name", label: tr(lang, `${name} 이름 바꾸기`, `Rename ${name}`), from: { rename: name } });
+      manage.push({ does: "ask", label: tr(lang, `${name} 브랜치 삭제`, `Delete ${name}`), action: { kind: "branchDelete", name }, of: name });
+    }
+  }
+  if (current && commit.refs.some((r) => r.kind === "branch" && r.name === current)) manage.unshift({ does: "name", label: tr(lang, `${current} 이름 바꾸기`, `Rename ${current}`), from: { rename: current } });
+
+  const one: Choice[] = [{ does: "name", label: tr(lang, "여기서 새 브랜치 만들기", "New branch from here"), from: { at: commit.id } }];
+  // Git asks which side of a merge is meant, so those are left out.
+  if (commit.parents.length < 2)
+    one.push(
+      mine
+        ? { does: "ask", label: tr(lang, "이 커밋의 변경 되돌리기", "Revert this commit"), action: { kind: "revert", id: commit.id }, of: commit.title }
+        : { does: "ask", label: tr(lang, `이 커밋만 ${into}에 가져오기`, `Cherry-pick this commit into ${into}`), action: { kind: "cherryPick", id: commit.id }, of: commit.title }
+    );
+  return [go, one, join, manage].filter((g) => g.length > 0);
+}
+
+/** Why it can't be done, as far as it is known before trying. */
+export function blockedBy(action: GitAction, seen: GitPreview, lang: UiLanguage): string | null {
+  if (action.kind === "branchDelete") return null;
+  if (seen.dirty) return tr(lang, "커밋하지 않은 변경이 있습니다. 먼저 커밋해 주세요.", "There are uncommitted changes. Commit them first.");
+  if (action.kind === "rebase" && seen.pushed)
+    return tr(lang, "이미 푸시한 커밋이 있어 rebase하지 않습니다. 다른 사람이 받은 커밋이 바뀌게 됩니다. 대신 병합해 주세요.", "Some commits were already pushed, so they are not rebased: others may have them. Merge instead.");
+  return null;
+}
+
+const NAMES: Record<Doing["kind"], [string, string]> = {
+  merge: ["병합", "The merge"],
+  rebase: ["rebase", "The rebase"],
+  "cherry-pick": ["커밋 가져오기", "The cherry-pick"],
+  revert: ["커밋 되돌리기", "The revert"],
+};
+export const doingName = (lang: UiLanguage, doing: Doing) => NAMES[doing.kind][lang === "ko" ? 0 : 1];
+
+/** For the message box of an agent. The user reads it before sending. */
+export function solveMessage(lang: UiLanguage, doing: Doing): string {
+  const files = doing.conflicts.map((f) => `- ${f}`).join("\n");
+  return lang === "ko"
+    ? `Git ${NAMES[doing.kind][0]} 중에 아래 파일이 충돌했습니다. 양쪽 변경의 의도를 살려 충돌 표시를 모두 없애 주세요. git add, commit, continue, abort는 하지 마세요. 마무리는 제가 합니다.\n${files}`
+    : `These files are in conflict during a Git ${doing.kind}. Resolve them so that both sides keep their intent, and remove every conflict marker. Don't run git add, commit, continue or abort. I will finish it myself.\n${files}`;
+}
+
+export function doneText(lang: UiLanguage, action: GitAction, of: string): string {
+  switch (action.kind) {
+    case "branchNew": return tr(lang, `${action.name} 브랜치를 만들었습니다`, `Created ${action.name}`);
+    case "switch": return tr(lang, `${action.name} 브랜치로 이동했습니다`, `Switched to ${action.name}`);
+    case "branchRename": return tr(lang, `${action.to} 이름으로 바꿨습니다`, `Renamed to ${action.to}`);
+    case "branchDelete": return tr(lang, `${action.name} 브랜치를 삭제했습니다`, `Deleted ${action.name}`);
+    case "fetch": return tr(lang, "원격 저장소를 확인했습니다", "Checked the remote");
+    case "pull": return tr(lang, "새 커밋을 받았습니다", "Pulled the new commits");
+    case "push": return tr(lang, "푸시했습니다", "Pushed");
+    case "merge": return tr(lang, `${of} 브랜치를 병합했습니다`, `Merged ${of}`);
+    case "rebase": return tr(lang, `${of} 위로 rebase했습니다`, `Rebased onto ${of}`);
+    case "cherryPick": return tr(lang, "커밋을 가져왔습니다", "Picked the commit");
+    case "revert": return tr(lang, "커밋의 변경을 되돌렸습니다", "Reverted the commit");
+    case "continue": return tr(lang, "마무리했습니다", "Finished");
+    case "abort": return tr(lang, "시작하기 전으로 돌아갔습니다", "Back to how it was before");
+  }
+}

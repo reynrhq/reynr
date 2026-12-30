@@ -30,29 +30,42 @@ function show(next: HTMLElement | null): void {
 }
 
 /** Message boxes that lie over a terminal. What is meant for the terminal goes there while they are open. */
-const boxes = new Map<string, (text: string) => void>();
+interface Box {
+  insert: (text: string) => void;
+  /** Shows these files as small pictures, as if they were pasted. */
+  show: (paths: string[]) => void;
+}
+const boxes = new Map<string, Box>();
 
-export function takePaths(sessionId: string, insert: (text: string) => void): () => void {
-  boxes.set(sessionId, insert);
+export function takePaths(sessionId: string, insert: Box["insert"], show: Box["show"]): () => void {
+  const box = { insert, show };
+  boxes.set(sessionId, box);
   return () => {
-    if (boxes.get(sessionId) === insert) boxes.delete(sessionId);
+    if (boxes.get(sessionId) === box) boxes.delete(sessionId);
   };
 }
+
+/** The kinds that can be pasted too. */
+export const isPicture = (path: string): boolean => /\.(?:png|jpe?g|gif|webp)$/i.test(path);
 
 /** Writes into the message box of the chat, for the user to finish and send. */
 export function writeInMessage(sessionId: string, text: string): boolean {
   const box = boxes.get(sessionId);
-  box?.(text);
+  box?.insert(text);
   return box !== undefined;
 }
 
-function insert(sessionId: string, paths: string[]): void {
+/** Write paths into a task, and leave pressing Enter to the user. */
+export function insertPaths(sessionId: string, paths: string[]): void {
   const box = boxes.get(sessionId);
   const quote = box ? pathInMessage : quotePath;
-  const quoted = paths.map((p) => quote(p, isWindows())).filter((p) => p !== null);
+  // One whose path can't be written could not be sent either.
+  const pictures = box ? paths.filter((p) => isPicture(p) && quote(p, isWindows()) !== null) : [];
+  if (pictures.length > 0) box?.show(pictures);
+  const quoted = paths.filter((p) => !pictures.includes(p)).map((p) => quote(p, isWindows())).filter((p) => p !== null);
   if (quoted.length === 0) return;
   const text = `${quoted.join(" ")} `;
-  if (box) box(text);
+  if (box) box.insert(text);
   else insertText(sessionId, text);
 }
 
@@ -60,7 +73,7 @@ function insert(sessionId: string, paths: string[]): void {
 function drop(paths: string[], x: number, y: number): void {
   const target = pane(x, y);
   show(null);
-  if (target) insert(target.dataset.dropTerminal!, paths);
+  if (target) insertPaths(target.dataset.dropTerminal!, paths);
 }
 
 /** Full path of a file of the project, the way this system writes it. */
@@ -70,7 +83,7 @@ export function fullPath(root: string, relPath: string, windows = isWindows()): 
 
 /** Write a path into a task, and leave pressing Enter to the user. */
 export function insertPath(sessionId: string, path: string): void {
-  insert(sessionId, [path]);
+  insertPaths(sessionId, [path]);
 }
 
 /** Files dragged in from outside, such as a screenshot. */

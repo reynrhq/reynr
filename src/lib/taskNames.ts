@@ -31,12 +31,12 @@ export function saveTaskName(sessionId: string, name: string): string | undefine
 
 const SHELL_TITLES = ["일반 셸", "Shell"];
 
-export function taskName(lang: UiLanguage, session: { title: string; name?: string; command?: string }): string {
+export function taskName(lang: UiLanguage, session: { title: string; name?: string; command?: string; ended?: unknown }): string {
   if (session.name) return session.name;
   // An agent that the user started in a plain shell. Its name goes away with it.
   const agent = SHELL_TITLES.includes(session.title) ? AGENT_CLIS.find((c) => c.id === session.command) : undefined;
-  // The agent ended and left its shell.
-  if (!session.command && AGENT_CLIS.some((c) => c.name === session.title || c.short === session.title)) {
+  // The agent ended and left its shell. While its chat is still there it keeps its name.
+  if (!session.command && !session.ended && AGENT_CLIS.some((c) => c.name === session.title || c.short === session.title)) {
     return displaySessionTitle(lang, SHELL_TITLES[0]);
   }
   // Quick questions used to be titled with the short name.

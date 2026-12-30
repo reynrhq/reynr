@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { UndoneNote } from "./UndoneNote";
 import { CheckpointList, turnTitle, type RecordProps } from "./CheckpointList";
+import { useGitActions } from "./GitActions";
 import { HistoryGraph } from "./HistoryGraph";
 import type { CheckpointCompare } from "../lib/fileTabs";
 import type { Project } from "../lib/projects";
@@ -135,6 +136,8 @@ export function HistoryPanel({
     setBusy(false);
   };
 
+  const gitActions = useGitActions({ lang, root, graph: view === "graph" ? graph : null, busy, agentBusy, act, agent: agents[0] ?? null, onWritten, onOpenNow });
+
   const backedUp = isKo ? "직전 상태는 체크포인트로 저장했습니다." : "The previous state was saved as a checkpoint.";
   const nameOf = (cp: GitCheckpoint) => (cp.turn ? turnTitle(cp.turn, isKo) : displayCheckpointLabel(lang, cp.label));
 
@@ -244,6 +247,9 @@ export function HistoryPanel({
         </div>
       </div>
 
+      {gitActions.bar}
+      {gitActions.dialog}
+
       {error && (
         <p className="mx-2.5 mt-2 px-2.5 py-2 rounded-lg bg-rose-950/50 text-xs text-rose-300 leading-relaxed">{error}</p>
       )}
@@ -264,6 +270,7 @@ export function HistoryPanel({
             onMissing={() => entries?.some((e) => e.ref_name === focus?.refName) && setView("list")}
             onMore={() => setLimit((n) => n + MORE_COMMITS)}
             onOpenNow={onOpenNow}
+            menu={gitActions.menu}
           />
         )
       ) : (

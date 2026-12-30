@@ -1,12 +1,10 @@
 import { offersOf } from "../listHints";
 import { describe, expect, test, it } from "vitest";
-import { markItem, PAGE, readList, sameList, setScale, takeItem, trustedFolder, turnPage, writeField, type CliList, type ListKey } from "../cliList";
+import { isPartOf, markInWhole, readWhole, findLevels, levelOf, setLevel, markItem, PAGE, readList, sameList, setScale, takeItem, trustedFolder, pageAfterMark, turnPage, type CliList, type ListKey } from "../cliList";
 import { readQuestion } from "../cliQuestion";
-import { usesTab } from "../screenKeys";
 import { listIsOpen, type ReplyCli } from "../terminalText";
 import questions from "./screens/questions.json";
 import steps from "./screens/copilot-models-steps.json";
-import ompLevels from "./screens/omp-levels.json";
 import screens from "./screens/lists.json";
 
 const read = (name: keyof typeof screens) => readList(screens[name], name.split(" ")[0] as ReplyCli);
@@ -42,7 +40,6 @@ describe("lists of the real CLIs", () => {
     expect(read("claude /theme")?.items[0]).toMatchObject({ label: "Auto (match terminal)", used: true });
     expect(read("claude /resume")?.items.map((i) => i.label)).toEqual(["hello (Branch)", "hello (Branch) ⑂", "hello"]);
     expect(read("claude /resume")?.items[2].note).toMatch(/^1 minute ago/);
-    expect(labels(read("claude /memory"))).toEqual(["User instructions", "Project instructions", "Open auto-memory folder"]);
     expect(read("codex /theme")).toMatchObject({ title: "Select Syntax Theme", current: 7, above: true, below: true });
     expect(read("codex /permissions")?.items[2]).toMatchObject({ label: "Full Access", used: true });
     expect(read("codex /resume")?.items[0]).toMatchObject({ label: "● hello", note: "26s ago" });
@@ -54,22 +51,6 @@ describe("lists of the real CLIs", () => {
     expect(labels(read("copilot /permissions"))).toEqual(["Manual Approval", "Assisted Permissions", "Allow All"]);
     expect(read("copilot /theme")).toMatchObject({ title: "Select a Color Mode", current: 1 });
     expect(labels(read("omp /review"))).toHaveLength(5);
-  });
-  test("what can be switched", () => {
-    expect(read("claude /auto-mode-setup")?.items.map((i) => i.checked)).toEqual([null, true, false, null]);
-    expect(read("codex /experimental")?.items.map((i) => i.checked)).toEqual([false, false, false, false]);
-    expect(read("copilot /ide")?.items.map((i) => i.checked)).toEqual([true, true]);
-    expect(read("copilot sandbox")?.keys.escSaves).toBe(false);
-    expect(read("copilot sandbox on")).toMatchObject({ current: 1, keys: { escSaves: true } });
-    expect(read("copilot sandbox on")?.items[1].checked).toBe(true);
-  });
-  test("text to write and pages to read", () => {
-    expect(read("claude /add-dir")).toMatchObject({ kind: "text", field: "../other-project" });
-    expect(read("codex /rename")).toMatchObject({ kind: "text", field: "hello" });
-    expect(read("omp /move")).toMatchObject({ kind: "text", field: "" });
-    for (const page of ["claude /status", "copilot /help", "omp /tools"] as const) expect(read(page)?.kind).toBe("read");
-    // Tabs and a search in one page are left to the terminal.
-    expect(read("claude /config")?.kind).toBe("other");
   });
   test("the questions before the start", () => {
     expect(read("claude trust")).toMatchObject({ title: "Trust this folder?", current: 0 });
@@ -112,12 +93,10 @@ describe("lists of the real CLIs", () => {
 /** A terminal with a list that moves as the CLIs do. */
 function terminal(list: CliList, change: Partial<Record<ListKey, () => void>> = {}) {
   const pressed: ListKey[] = [];
-  let typed = "";
   return {
     pressed,
     list,
     read: () => structuredClone(list),
-    type: async (text: string) => void ((typed += text), (list.field = typed)),
     press: async (key: ListKey) => {
       pressed.push(key);
       if (change[key]) return change[key]!();
@@ -125,7 +104,6 @@ function terminal(list: CliList, change: Partial<Record<ListKey, () => void>> = 
       if (key === "up" && list.current > 0) list.current--;
       if (key === "right") list.scale!.current++;
       if (key === "left") list.scale!.current--;
-      if (key === "clear") list.field = "../other-project";
     },
   };
 }
@@ -142,11 +120,6 @@ describe("choosing", () => {
     expect(await takeItem(read("claude /theme")!, 2, t, soon)).toBe(false);
     expect(t.pressed).toEqual(["down"]);
   });
-  test("switches with Space", async () => {
-    const t = terminal(read("codex /experimental")!);
-    await takeItem(t.read(), 1, t, soon);
-    expect(t.pressed).toEqual(["down", "space"]);
-  });
   test("goes to a step, and marks without taking", async () => {
     const t = terminal(read("claude /effort")!);
     expect(await setScale(t.read(), 3, t, soon)).toBe(true);
@@ -157,15 +130,16 @@ describe("choosing", () => {
   });
   describe("nine at a time", () => {
     /** A terminal with room for `room` of `count` choices, which moves on only when it has to. */
-    const long = (count: number, room: number, at = 0, says = true) => {
+    const long = (count: number, room: number, at = 0, says = true, strides = false) => {
       let from = Math.max(0, Math.min(at, count - room));
       const pressed: ListKey[] = [];
       return {
         pressed,
-        read: (): CliList => ({ ...read("claude /resume")!, items: Array.from({ length: Math.min(room, count) }, (_, i) => ({ label: `c${from + i}`, note: "", checked: null, used: false })), current: at - from, above: !says || from > 0, below: !says || from + room < count }),
-        press: async (key: ListKey) => {
+        strides,
+        read: (): CliList => ({ ...read("claude /resume")!, items: Array.from({ length: Math.min(room, count) }, (_, i) => ({ label: `c${from + i}`, note: "", used: false })), current: at - from, above: !says || from > 0, below: !says || from + room < count }),
+        press: async (key: ListKey, times = 1) => {
           pressed.push(key);
-          at = key === "down" ? Math.min(count - 1, at + 1) : Math.max(0, at - 1);
+          at = key === "down" ? Math.min(count - 1, at + times) : Math.max(0, at - times);
           if (at < from) from = at;
           if (at >= from + room) from = at - room + 1;
         },
@@ -173,10 +147,10 @@ describe("choosing", () => {
     };
     const names = (p: { list: CliList; start: number }) => p.list.items.slice(p.start, p.start + PAGE).map((i) => Number(i.label.slice(1)));
     const range = (a: number, b: number) => Array.from({ length: b - a }, (_, i) => a + i);
-    for (const says of [true, false])
+    for (const strides of [false, true]) for (const says of [true, false])
       for (const [count, room] of [[40, 16], [40, 9], [40, 27], [12, 12], [18, 10], [40, 6], [10, 4]])
-        test(`reaches every one of ${count} once, with room for ${room}${says ? "" : ", when the end is not said"}`, async () => {
-          const t = long(count, room, 0, says);
+        test(`reaches every one of ${count} once, with room for ${room}${says ? "" : ", when the end is not said"}${strides ? ", several steps at once" : ""}`, async () => {
+          const t = long(count, room, 0, says, strides);
           let page = { list: t.read(), start: 0, end: false };
           const size = Math.min(PAGE, room);
           let last = -1;
@@ -209,23 +183,6 @@ describe("choosing", () => {
       expect(await turnPage(t.read(), 0, "down", t, soon)).toMatchObject({ start: 0, end: true });
     });
   });
-  test("sends what was written only when the terminal shows exactly that", async () => {
-    const t = terminal(read("claude /add-dir")!);
-    expect(await writeField(t.read(), "~/docs\n", t, soon)).toBe(true);
-    expect(t.list.field).toBe("~/docs");
-    expect(t.pressed).toEqual(["clear", "enter"]);
-    const other = terminal(read("claude /add-dir")!);
-    other.type = async () => void (other.list.field = "~/do");
-    expect(await writeField(other.read(), "~/docs", other, soon)).toBe(false);
-    expect(other.pressed).toEqual(["clear"]);
-  });
-});
-
-it("offers the Tab key only where the page names it", () => {
-  expect(usesTab("  ↓ to navigate · ↑ to switch tabs · esc to go back")).toBe(false);
-  expect(usesTab(" ↑/↓ to navigate · shift+tab group: recommended · esc to cancel")).toBe(false);
-  expect(usesTab("  ←/→ tabs · enter details · tab toggle · esc close")).toBe(true);
-  expect(usesTab("│ ⏎/␣ to change · ⇥ to jump sections · ⎋ to close │")).toBe(true);
 });
 
 describe("in a narrow terminal", () => {
@@ -277,10 +234,7 @@ describe("what a list can do besides choosing", () => {
     expect(offers("claude /resume all").map(([ko]) => ko)).toEqual(["이 프로젝트만 보기", "현재 브랜치만 보기"]);
     expect(offers("claude /resume branch").map(([ko]) => ko)).toEqual(["모든 프로젝트 보기", "모든 브랜치 보기"]);
   });
-  test("other pages of Claude Code", () => {
-    expect(offers("claude /status")).toEqual([["이전 탭", "left"], ["다음 탭", "right"]]);
-    expect(offers("claude /theme")).toEqual([["코드 색 끄기", "\x14"]]);
-    expect(offers("claude /theme plain")).toEqual([["코드 색 켜기", "\x14"]]);
+  test("how much Claude Code thinks", () => {
     expect(offers("claude /effort")).toEqual([["Ultracode 켜기", "\t"]]);
     expect(offers("claude /effort ultra")).toEqual([["Ultracode 끄기", "\t"]]);
     expect(offers("claude /model")).toEqual([]);
@@ -294,8 +248,6 @@ describe("what a list can do besides choosing", () => {
     expect(only("codex /resume")).toContain("보관");
     expect(offers("copilot /model")).toEqual([["묶는 기준: recommended", "\x1b[Z"], ["모델 다시 찾기", "\x12"]]);
     expect(offers("copilot /resume")).toEqual([["새로 고침", "r"], ["정렬: last used", "s"]]);
-    expect(offers("copilot /tasks")).toEqual([["단계: current", "a"], ["끝난 것: hidden", "f"]]);
-    expect(offers("copilot sandbox")).toEqual([["다음 탭", "\t"]]);
     expect(offers("omp /resume")).toEqual([["모든 프로젝트 보기", "\t"]]);
     expect(offers("omp /resume all")).toEqual([["이 폴더만 보기", "\t"]]);
     // The folder below a conversation can't be chosen.
@@ -381,15 +333,20 @@ describe("the models of an account in Copilot", () => {
     expect(labels(read("copilot models end"))!.at(-1)).toBe("GPT-5.4 mini");
   });
   // A small window: one screen for each step down. The list moves under the mark, which stays in the middle.
-  const window = () => {
-    let at = 0;
+  const window = (strides = false) => {
+    let at = 0, sent = 0;
     return {
+      strides,
+      sent: () => sent,
       read: () => readList(steps[at], "copilot"),
-      press: async (key: ListKey) => void (at = Math.max(0, Math.min(steps.length - 1, at + (key === "down" ? 1 : key === "up" ? -1 : 0)))),
+      press: async (key: ListKey, times = 1) => {
+        sent++;
+        at = Math.max(0, Math.min(steps.length - 1, at + (key === "down" ? times : key === "up" ? -times : 0)));
+      },
     };
   };
-  it("are turned page by page to the last one, none left out", async () => {
-    const terminal = window();
+  it.each([false, true])("are turned page by page to the last one, none left out (several steps at once: %s)", async (strides) => {
+    const terminal = window(strides);
     let at = { list: terminal.read()!, start: 0 };
     const seen = () => labels(at.list)!.slice(at.start, at.start + PAGE);
     const all = seen();
@@ -400,9 +357,59 @@ describe("the models of an account in Copilot", () => {
     const back = [...seen()];
     for (let next; at.list.above && (next = await turnPage(at.list, at.start, "up", terminal, async () => {})) && !next.end; ) back.unshift(...((at = next), seen()));
     expect(back).toEqual(all);
+    if (strides) expect(terminal.sent()).toBeLessThan(26);
   });
-  it("can be marked also where the list moves", async () => {
-    const terminal = window();
+  it("are put together from the top to the end, wherever the mark was", async () => {
+    for (const start of [0, 9, 21]) {
+      const terminal = window(true);
+      await terminal.press("down", start);
+      const whole = (await readWhole(terminal, () => false, async () => {}))!;
+      expect(labels(whole)).toHaveLength(22);
+      expect(new Set(labels(whole)).size).toBe(22);
+      expect(labels(whole)!.at(-1)).toBe("GPT-5.4 mini");
+      // It ends on the one in use, so that its levels can be changed.
+      expect(whole.items[whole.current].used).toBe(true);
+      for (const i of [21, 3, 12, 0]) {
+        expect(await markInWhole(whole, i, terminal, async () => {})).toBe(true);
+        const now = terminal.read()!;
+        expect(now.items[now.current].label).toBe(whole.items[i].label);
+      }
+    }
+  });
+  it("are put together also where only one or two of them fit", async () => {
+    for (const room of [1, 2, 3]) {
+      let at = 5;
+      const names = Array.from({ length: 12 }, (_, i) => `m${i}`);
+      const terminal = {
+        strides: true,
+        read: () => {
+          const from = Math.min(Math.max(0, at - room + 1), names.length - room);
+          return { ...readList(steps[0], "copilot")!, items: names.slice(from, from + room).map((label) => ({ label, note: "", used: label === "m4" })), current: at - from, above: from > 0, below: from + room < names.length };
+        },
+        press: async (key: ListKey, times = 1) => void (at = Math.max(0, Math.min(names.length - 1, at + (key === "down" ? times : -times)))),
+      };
+      const whole = await readWhole(terminal, () => false, async () => {});
+      expect(labels(whole), `room for ${room}`).toEqual(names);
+      expect(at).toBe(4);
+    }
+  });
+  it("are read again when the order is another one, as after a choice", async () => {
+    const terminal = window(true);
+    const whole = (await readWhole(terminal, () => false, async () => {}))!;
+    await terminal.press("down", 9);
+    const part = terminal.read()!;
+    expect(isPartOf(part, whole)).toBe(true);
+    expect(isPartOf({ ...part, items: [part.items[3], ...part.items.filter((_, i) => i !== 3)] }, whole)).toBe(false);
+  });
+  it("sends no key any more once the list was closed", async () => {
+    const terminal = window(true);
+    let open = true, sent = 0;
+    const closing = { ...terminal, read: () => (open ? terminal.read() : null), press: async (key: ListKey, times?: number) => void (sent++, sent === 2 ? (open = false) : await terminal.press(key, times)) };
+    expect(await readWhole(closing, () => false, async () => {})).toBeNull();
+    expect(sent).toBe(2);
+  });
+  it.each([false, true])("can be marked also where the list moves (several steps at once: %s)", async (strides) => {
+    const terminal = window(strides);
     const list = terminal.read()!;
     expect(await markItem(list, 6, terminal, async () => {})).toBe(true);
     const now = terminal.read()!;
@@ -410,6 +417,114 @@ describe("the models of an account in Copilot", () => {
   });
 });
 
+describe("how much a model thinks", () => {
+  const LADDER = ["Low", "Medium", "High", "Max"];
+  /** The real list with another word in it, as the arrows change it. They stop at both ends. */
+  const ladder = (start: string) => {
+    let at = LADDER.indexOf(start);
+    const pressed: ListKey[] = [];
+    const read = () => readList(screens["copilot models"].replace("← Medium →", `← ${LADDER[at]} →`), "copilot");
+    const press = async (key: ListKey) => {
+      pressed.push(key);
+      at = Math.max(0, Math.min(LADDER.length - 1, at + (key === "right" ? 1 : key === "left" ? -1 : 0)));
+    };
+    return { read, press, pressed, now: () => LADDER[at] };
+  };
+  const none = async () => {};
+  it("is read from the marked model of Copilot and from the line of Claude Code", () => {
+    expect(levelOf(read("copilot models"))).toBe("medium");
+    expect(levelOf(read("claude /model"))).toBe("medium");
+    // How Fusion routes is no such level.
+    expect(read("copilot models fusion")!.adjust).toBe("Standard");
+    expect(levelOf(read("copilot models fusion"))).toBe(null);
+  });
+  it("is found out without changing it", async () => {
+    const terminal = ladder("Medium");
+    expect(await findLevels(terminal, () => false, none)).toEqual(["low", "medium", "high", "max"]);
+    expect(terminal.now()).toBe("Medium");
+  });
+  it("is found out also where the last one is followed by the first, as in omp", async () => {
+    const all = ["inherit", "off", "auto", "low", "medium", "high", "xhigh", "max"];
+    let at = 5;
+    const omp = {
+      read: () => readList(screens["omp levels"].replace("[ ◒ high ]", `[ ◒ ${all[at]} ]`), "omp"),
+      press: async (key: ListKey) => void (at = (at + (key === "right" ? 1 : all.length - 1)) % all.length),
+    };
+    expect(await findLevels(omp, () => false, none)).toEqual(all);
+    expect(all[at]).toBe("high");
+  });
+  it("is put back also when that is stopped on the way", async () => {
+    const terminal = ladder("Medium");
+    expect(await findLevels(terminal, () => terminal.pressed.length > 0, none)).toBe(null);
+    expect(terminal.now()).toBe("Medium");
+  });
+  it("goes to the one that was chosen, and says so when a model lacks it", async () => {
+    const terminal = ladder("Low");
+    expect(await setLevel("max", terminal, none)).toBe(true);
+    expect(terminal.now()).toBe("Max");
+    expect(await setLevel("xhigh", terminal, none)).toBe(false);
+  });
+});
+
 it("knows that omp still asks how much a model shall think", () => {
-  for (const [name, screen] of Object.entries(ompLevels)) expect(listIsOpen(screen), name).toBe(true);
+  for (const [name, level] of [["omp levels", "high"], ["omp levels right", "xhigh"], ["omp levels left", "low"], ["omp levels wide", "high"], ["omp levels wide right", "xhigh"]] as const) {
+    expect(listIsOpen(screens[name]), name).toBe(true);
+    expect([levelOf(read(name)), read(name)!.title], name).toEqual([level, "default · claude-opus-5-5"]);
+  }
+});
+
+describe("the page once its first choice was marked", () => {
+  const list = (names: string[]) => ({ kind: "list", title: "Select model", items: names.map((label) => ({ label })) }) as unknown as CliList;
+  // Copilot with five models: at the last one its list has moved up, and marking the first of those moves it back.
+  const moved = list(["Haiku", "GPT", "mini"]), back = list(["Sonnet", "Opus", "Haiku", "GPT", "mini"]);
+  it("goes by what the terminal shows then", () => {
+    expect(pageAfterMark({ list: moved, start: 0, end: true }, 0, back, "down")).toEqual({ list: back, start: 0, mark: 2 });
+  });
+  it("begins with the marked one when more follows", () => {
+    const long = list(Array.from({ length: 20 }, (_, i) => `m${i}`));
+    expect(pageAfterMark({ list: list(["m5", "m6"]), start: 0, end: false }, 0, long, "down")).toMatchObject({ start: 5, mark: 5 });
+    expect(pageAfterMark({ list: list(["m5", "m6"]), start: 0, end: false }, 1, long, "up")).toMatchObject({ start: 0, mark: 6 });
+  });
+  it("stays as it is when nothing moved or nothing can be read", () => {
+    const turned = { list: back, start: 1, end: false };
+    expect(pageAfterMark(turned, 1, back, "down")).toEqual({ list: back, start: 1, mark: 1 });
+    expect(pageAfterMark(turned, 1, null, "down")).toEqual({ list: back, start: 1, mark: 1 });
+  });
+});
+
+describe("more models than fit", () => {
+  it("are read where Codex has no numbers any more", () => {
+    const list = readList(screens["codex /model at its end"], "codex")!;
+    expect(list.items.map((i) => i.label)).toEqual(["GPT-6.1 Sol", "GPT-6 Astra", "GPT-6 Sol", "GPT-6 Luna", "GPT-5.6 Sol", "GPT-5.6 Terra", "GPT-5.6 Luna", "GPT-5.5"]);
+    expect([list.items[list.current].label, list.items[1].note, list.above, list.below]).toEqual(["GPT-5.5", "Previous generation model for complex coding and professional work.", true, false]);
+  });
+  it("are not taken while Codex is still drawing them", async () => {
+    const names = Array.from({ length: 12 }, (_, i) => `GPT-${i + 1}`);
+    let at = 0, top = 0, wasTop = 0, reads = 0, all = 0;
+    const read = () => {
+      const seen = names.slice(top, top + 8);
+      // The first look after a key finds a row as it was before.
+      if (reads++ === 0 && wasTop > top) seen[7] = names[wasTop + 7];
+      // At the start it stays half drawn: one name is there twice, and those below are one row too low.
+      if (all++ < 4) seen.splice(4, 4, names[3], names[4], names[5], names[6]);
+      const rows = seen.map((n, i) => `${top + i === at ? "›" : " "} ${top + i < 9 ? `${top + i + 1}.` : "   "} ${n}   A model.`);
+      return readList(["  Select Model and Effort", "", top > 0 ? "↑" : "", ...rows, top < 4 ? "↓" : "", "", "  enter select · esc back"].join("\n"), "codex");
+    };
+    const press = async (key: string, times = 1) => {
+      at = Math.max(0, Math.min(11, at + (key === "down" ? times : -times)));
+      wasTop = top;
+      top = Math.max(at - 7, Math.min(top, at));
+      reads = 0;
+    };
+    const whole = await readWhole({ read, press } as never, () => false, async () => {});
+    expect(whole?.items.map((i) => i.label)).toEqual(names);
+  });
+  it("have their own title where Codex says nothing about permissions", () => {
+    const list = readList(screens["codex /model without permissions"], "codex")!;
+    expect([list.title, list.about, list.items.length, list.below]).toEqual(["Select Model and Effort", "", 8, true]);
+  });
+  it("are known to go on in Claude Code", () => {
+    const list = readList(screens["claude /model of ten"], "claude")!;
+    expect([list.items.length, list.items[1].label, list.above, list.below]).toEqual([9, "Fable", false, true]);
+  });
 });

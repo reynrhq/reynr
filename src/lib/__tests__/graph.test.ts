@@ -12,7 +12,7 @@ const record = (id: string, time: number, head = "", root = "/p", more: Partial<
   id, ref_name: id, label: id, created_at: time, commit: id, turn: turn(root, time), head, committed: false, ...more,
 });
 const graph = (more: Partial<GitGraph>): GitGraph => ({
-  key: "k", root: "/p", commits: [], more: false, folders: [{ root: "/p", head: "c3", branch: "main" }], records: [], running: [], ...more,
+  key: "k", root: "/p", commits: [], more: false, folders: [{ root: "/p", head: "c3", branch: "main" }], records: [], running: [], doing: null, sync: { remote: false, upstream: null, ahead: 0, behind: 0 }, ...more,
 });
 const line = [commit("c3", 30, ["c2"]), commit("c2", 20, ["c1"]), commit("c1", 10)];
 const ids = (g: GitGraph, dirty = false) => drawGraph(g, dirty).rows.map((r) => r.node.id);

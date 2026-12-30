@@ -2,6 +2,7 @@
 //! matched to the commit it went into by the contents of its files, never by its time or its name.
 
 use crate::git::{git_list_records, is_git_repo, nul_fields, run_git, run_git_with_input, GitCheckpoint};
+use crate::gitops::{doing, Doing};
 use crate::history::{repo_root, TurnInfo, OPEN_REF_PREFIX};
 use serde::Serialize;
 use std::collections::hash_map::DefaultHasher;
@@ -71,6 +72,27 @@ pub struct Graph {
     pub records: Vec<GraphRecord>,
     /// Work that goes on now, or was cut off.
     pub running: Vec<TurnInfo>,
+    /// A merge or the like that stopped at conflicts.
+    pub doing: Option<Doing>,
+    pub sync: Sync,
+}
+
+/// How the branch stands to the one it is pushed to, as of the last fetch.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Sync {
+    /// There is somewhere to push to.
+    pub remote: bool,
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+}
+
+fn sync(dir: &Path) -> Sync {
+    let remote = text(dir, &["remote"]).is_ok_and(|r| !r.trim().is_empty());
+    let upstream = text(dir, &["rev-parse", "--abbrev-ref", "@{upstream}"]).ok().map(|u| u.trim().to_string());
+    let counts = upstream.as_ref().and_then(|_| text(dir, &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]).ok());
+    let mut counts = counts.iter().flat_map(|c| c.split_whitespace()).map(|n| n.parse().unwrap_or(0));
+    Sync { remote, upstream, ahead: counts.next().unwrap_or(0), behind: counts.next().unwrap_or(0) }
 }
 
 fn text(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -172,8 +194,9 @@ fn read(project_dir: &str, limit: usize, known: Option<&str>) -> Result<Option<G
     let limit = limit.clamp(1, MAX_COMMITS);
     let refs = text(dir, &["for-each-ref", "--sort=-committerdate", "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream)"])?;
     let list = text(dir, &["worktree", "list", "--porcelain"])?;
+    let doing = doing(dir);
     let mut hasher = DefaultHasher::new();
-    (&refs, &list, limit).hash(&mut hasher);
+    (&refs, &list, limit, &doing).hash(&mut hasher);
     let key = format!("{:x}", hasher.finish());
     if known == Some(key.as_str()) {
         return Ok(None);
@@ -258,7 +281,7 @@ fn read(project_dir: &str, limit: usize, known: Option<&str>) -> Result<Option<G
         .filter_map(|body| serde_json::from_str::<TurnInfo>(body.trim()).ok())
         .collect();
     let root = repo_root(dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(Some(Graph { key, root, commits, more, folders, records, running }))
+    Ok(Some(Graph { key, root, commits, more, folders, records, running, doing, sync: sync(dir) }))
 }
 
 #[tauri::command]

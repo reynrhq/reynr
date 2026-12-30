@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { placed, resultOf, resultText } from "../commandNotes";
+import { awayConversation, otherFolder, placed, resultOf, resultText } from "../commandNotes";
 import { commandAtEnter } from "../slashMenu";
 
 describe("the result of a command", () => {
@@ -30,6 +30,18 @@ describe("the result of a command", () => {
     expect(resultOf([...before, "• Model changed to b", "› Ask"], before, "codex", "/model")).toBe("Model changed to b");
     expect(resultOf([...before, "• Model changed to a"], before, "codex", "/model")).toBe("Model changed to a");
     expect(resultOf(before, before, "codex", "/model")).toBeNull();
+  });
+  it("is not what the agent writes while it works", () => {
+    const working = "• Working (3s • esc to interrupt) · 1 background terminal running";
+    expect(resultOf(["• Ran sleep", working], [], "codex", "/model", true)).toBeNull();
+    expect(resultOf(["• Model changed to b", "• An answer", working], [], "codex", "/model", true)).toBe("Model changed to b");
+    expect(resultOf([working], [], "codex", "/rename")).toBeNull();
+    // Copilot 1.0.129 keeps it until then.
+    const kept = resultOf([" ◉ x · 15s      ┃", "", "Queued (1)", " └ /model claude-opus-5.5", " ~/work [⎇ main]", "╻▄▄▄", "┃"], [], "copilot", "/model", true);
+    expect(resultText("ko", { command: "/model", result: kept })).toBe("지금 하는 일이 끝나면 모델이 바뀝니다: claude-opus-5.5");
+    const foot = [" π > ⬢ Fake > 🗑 ~/work > ⑂ main ▶─0.0%", "╰─"];
+    expect(resultOf([" ANSWER", ...foot], foot, "omp", "/model", true)).toBeNull();
+    expect(resultOf([" ANSWER", " Default model: a/b", ...foot], foot, "omp", "/model", true)).toBe("Default model: a/b");
   });
 });
 
@@ -112,4 +124,35 @@ describe("a conversation of another folder", () => {
     const result = resultOf(screen, [], "omp", "/resume");
     expect(resultText("ko", { command: "/resume", result })).toMatch(/^다른 폴더의 대화를 열었습니다/);
   });
+  it("can be brought here when Claude Code names it in full", () => {
+    const says = (id: string) => `This session is from a different directory. To resume, run: cd /tmp/a && claude --resume ${id}`;
+    const id = "17b3046e-8eb7-4c0a-9e8d-0d9a1c4f2b11";
+    expect(awayConversation(says(id))).toBe(id);
+    expect(resultText("ko", { command: "/resume", result: says(id) })).toMatch(/가져올 수 있습니다/);
+    for (const other of ["17b3046e", "x; rm -rf /", ""]) expect(awayConversation(says(other))).toBeNull();
+    expect(awayConversation(null)).toBeNull();
+  });
+  it("tells the folder that Codex names, also a long one", () => {
+    const ask = (dir: string) => `› hi\n\n  Working directory · resume\n\n  Session = latest cwd recorded in the resumed session\n\n› 1. Use session directory (${dir})\n  2. Use current directory (/b)\n`;
+    expect(otherFolder(ask("/work/my shop"))).toBe("/work/my shop");
+    expect(otherFolder(ask("/private/tmp/a/\n     home/work"))).toBe("/private/tmp/a/home/work");
+    expect(otherFolder("› hi\n\n• Hello")).toBeNull();
+  });
+});
+
+it("does not take an old line of Copilot for a result when its scroll bar appears", () => {
+  const box = ["╻▄▄▄▄▄▄", "┃", "╹▀▀▀▀▀▀"];
+  const old = " ● No Copilot instructions found for this repository.";
+  const bar = (l: string) => `${l.padEnd(80)}┃`;
+  const page = [" ● Allowed directories", "   /a", "   /b", "   /c"].map(bar);
+  expect(resultOf([bar(old), ...page, ...box], [old, ...box], "copilot", "/list-dirs")).toBeNull();
+  expect(resultOf([bar(old), bar(" ● Added /a"), ...box], [old, ...box], "copilot", "/add-dir /a")).toBe("Added /a");
+  expect(resultOf([bar(old), bar(" ● Allowed directories for file access:"), bar(""), bar("   1. /a"), ...box], [old, ...box], "copilot", "/list-dirs")).toBeNull();
+});
+
+it("does not take the news of omp about an update for a result", () => {
+  const box = [" π > ◔ Sonnet 5.6 > app > ⑂ main ▶─2%─", "╰─"];
+  const news = ["─".repeat(40), " Update Available", " New version 19.9.0 is available. Run: omp update", "─".repeat(40), ""];
+  expect(resultOf([...news, ...box], box, "omp", "/model")).toBeNull();
+  expect(resultOf([...news, " Default model: anthropic/claude-sonnet-5-6", "", ...box], box, "omp", "/model")).toBe("Default model: anthropic/claude-sonnet-5-6");
 });

@@ -623,7 +623,7 @@ pub(crate) fn commit_tree(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn create_checkpoint_internal(dir: &Path, label: &str) -> Result<GitCheckpoint, String> {
+pub(crate) fn create_checkpoint_internal(dir: &Path, label: &str) -> Result<GitCheckpoint, String> {
     if !is_git_repo(dir) {
         return Err("reynr:not-a-git-repo".to_string());
     }
@@ -1231,7 +1231,7 @@ pub async fn git_file_ids(
         .map_err(|e| format!("Task join error: {e}"))?
 }
 
-fn git_error(out: &std::process::Output) -> String {
+pub(crate) fn git_error(out: &std::process::Output) -> String {
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if stderr.is_empty() { String::from_utf8_lossy(&out.stdout).trim().to_string() } else { stderr }
 }
@@ -1282,7 +1282,7 @@ fn commit_reviewed(dir: &Path, message: &str, files: &HashMap<String, String>) -
 }
 
 /// Push the current branch, setting its upstream the first time.
-fn push_branch(dir: &Path) -> Result<(), String> {
+pub(crate) fn push_branch(dir: &Path) -> Result<(), String> {
     if run_git(dir, &["push"])?.status.success() {
         return Ok(());
     }

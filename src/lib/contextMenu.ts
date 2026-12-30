@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 /** A row of a right-click menu. "line" separates groups. */
 export type MenuEntry =
   | "line"
-  | { label: string; keys?: string; disabled?: boolean; onSelect: () => void };
+  | { label: string; keys?: string; disabled?: boolean; checked?: boolean; onSelect: () => void };
 
 export interface OpenMenu {
   x: number;
@@ -36,6 +36,13 @@ export function openMenuAt(x: number, y: number, entries: MenuEntry[], title?: s
 export function openMenuBelow(button: HTMLElement, entries: MenuEntry[]): void {
   const r = button.getBoundingClientRect();
   openMenuAt(r.left, r.bottom + 4, entries);
+}
+
+const ROW_PX = 32;
+/** Over a button at the lower edge of the window. */
+export function openMenuAbove(button: HTMLElement, entries: MenuEntry[]): void {
+  const r = button.getBoundingClientRect();
+  openMenuAt(r.left, r.top - entries.length * ROW_PX - 14, entries);
 }
 
 /** Where a right click, or the menu key on a focused row, happened. */

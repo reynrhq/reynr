@@ -418,6 +418,103 @@ pub async fn read_project_image(project_dir: String, rel_path: String) -> Result
     .map_err(|e| format!("Task join error: {e}"))?
 }
 
+fn is_picture_name(path: &str) -> bool {
+    let kind = path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+    matches!(kind.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp")
+}
+
+/// For the small preview of a picture that the user dropped into the chat or chose for it.
+fn read_picture_sync(path: &str) -> Result<String, String> {
+    if !is_picture_name(path) {
+        return Err("reynr:not-an-image".into());
+    }
+    let meta = fs::metadata(path).map_err(|e| format!("reynr:file-read-failed: {e}"))?;
+    if !meta.is_file() {
+        return Err("reynr:not-an-image".into());
+    }
+    if meta.len() > MAX_IMAGE_BYTES as u64 {
+        return Err("reynr:image-too-large".into());
+    }
+    image_url(path, &fs::read(path).map_err(|e| format!("reynr:file-read-failed: {e}"))?)
+}
+
+#[tauri::command]
+pub async fn read_picture(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || read_picture_sync(&path))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
+}
+
+/// Copies the file of a picture to a place the user chose. The dialog has asked before replacing a file.
+fn save_picture_sync(path: &str, to: &str) -> Result<(), String> {
+    if !is_picture_name(path) || !is_picture_name(to) {
+        return Err("reynr:not-an-image".into());
+    }
+    // Read as a whole first: copied onto itself, a file would be emptied.
+    let bytes = fs::read(path).map_err(|e| format!("reynr:file-read-failed: {e}"))?;
+    fs::write(to, bytes).map_err(|e| format!("reynr:file-write-failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn save_picture(path: String, to: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || save_picture_sync(&path, &to))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
+}
+
+/// How long a pasted picture stays. An agent may be told about it again when a task goes on.
+const PASTED_KEPT: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
+/// The temporary folder of the system: Copilot reads from there without asking, unlike from the home folder.
+fn pasted_dir() -> PathBuf {
+    std::env::temp_dir().join("reynr-pasted")
+}
+
+/// Only pictures this wrote itself are taken away.
+fn remove_old_pictures(dir: &Path, kept: std::time::Duration) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > kept);
+        if old && name.starts_with("picture-") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn save_picture_in(dir: &Path, url: &str) -> Result<String, String> {
+    use base64::Engine;
+    let (mime, data) = url.strip_prefix("data:").and_then(|u| u.split_once(";base64,")).ok_or("reynr:not-an-image")?;
+    let extension = match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => return Err("reynr:not-an-image".into()),
+    };
+    if data.len() / 4 * 3 > MAX_IMAGE_BYTES {
+        return Err("reynr:picture-too-large".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| "reynr:not-an-image")?;
+    let failed = |e: std::io::Error| format!("reynr:file-write-failed: {e}");
+    fs::create_dir_all(dir).map_err(failed)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(failed)?;
+    }
+    remove_old_pictures(dir, PASTED_KEPT);
+    let path = dir.join(format!("picture-{}.{extension}", &uuid::Uuid::new_v4().simple().to_string()[..12]));
+    fs::write(&path, bytes).map_err(failed)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub async fn save_pasted_picture(url: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || save_picture_in(&pasted_dir(), &url))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
+}
+
 #[tauri::command]
 pub async fn search_project_files(
     project_dir: String,
@@ -534,6 +631,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_pasted_picture_becomes_a_file_and_old_ones_go() {
+        let dir = std::env::temp_dir().join(format!("reynr-pasted-test-{}", uuid::Uuid::new_v4()));
+        let path = save_picture_in(&dir, "data:image/png;base64,iVBORw0KGgo=").expect("saved");
+        assert!(path.ends_with(".png"));
+        assert_eq!(fs::read(&path).expect("read"), b"\x89PNG\r\n\x1a\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&dir).expect("folder").permissions().mode() & 0o777, 0o700);
+        }
+        fs::write(dir.join("other.txt"), "not ours").expect("write");
+        remove_old_pictures(&dir, std::time::Duration::from_secs(60));
+        assert!(Path::new(&path).exists());
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        remove_old_pictures(&dir, std::time::Duration::from_millis(1));
+        assert!(!Path::new(&path).exists() && dir.join("other.txt").exists());
+        for bad in ["data:text/html;base64,PGI+", "data:image/svg+xml;base64,PHN2Zz4=", "data:image/png;base64,***", "/etc/hosts"] {
+            assert!(save_picture_in(&dir, bad).is_err(), "{bad}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn finds_only_places_that_exist() {
         let dir = std::env::temp_dir().join(format!("reynr-places-{}", std::process::id()));
         fs::create_dir_all(dir.join("src")).unwrap();
@@ -613,5 +733,29 @@ mod tests {
         assert!(write_project_file_sync(root_str, "../evil.txt".into(), "x".into(), String::new()).is_err());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reads_only_pictures_for_the_preview() {
+        let dir = std::env::temp_dir().join(format!("reynr-preview-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        fs::write(at("내 그림.PNG"), b"x").unwrap();
+        fs::write(at("secret.txt"), b"x").unwrap();
+        fs::create_dir(at("folder.png")).unwrap();
+        assert_eq!(read_picture_sync(&at("내 그림.PNG")).unwrap(), "data:image/png;base64,eA==");
+        assert_eq!(read_picture_sync(&at("secret.txt")).unwrap_err(), "reynr:not-an-image");
+        assert_eq!(read_picture_sync(&at("folder.png")).unwrap_err(), "reynr:not-an-image");
+        assert!(read_picture_sync(&at("gone.png")).unwrap_err().starts_with("reynr:file-read-failed"));
+
+        save_picture_sync(&at("내 그림.PNG"), &at("copy.png")).unwrap();
+        assert_eq!(fs::read(at("copy.png")).unwrap(), b"x");
+        save_picture_sync(&at("copy.png"), &at("copy.png")).unwrap();
+        assert_eq!(fs::read(at("copy.png")).unwrap(), b"x");
+        assert_eq!(save_picture_sync(&at("secret.txt"), &at("a.png")).unwrap_err(), "reynr:not-an-image");
+        assert_eq!(save_picture_sync(&at("copy.png"), &at("a.sh")).unwrap_err(), "reynr:not-an-image");
+        assert!(save_picture_sync(&at("gone.png"), &at("copy.png")).is_err());
+        assert_eq!(fs::read(at("copy.png")).unwrap(), b"x");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

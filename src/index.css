@@ -215,7 +215,7 @@ button:disabled {
     color 0.15s;
 }
 
-.reynr-icon-btn:hover {
+.reynr-icon-btn:hover:not([aria-disabled="true"]) {
   background: var(--color-zinc-800);
   color: var(--color-zinc-100);
 }
@@ -508,14 +508,11 @@ input[type="checkbox"] {
 .reynr-chat-jump {
   border-radius: 10px;
   background: var(--color-zinc-900);
-  opacity: 0.75;
-  transition: opacity 0.15s;
+  /* Not see-through, since the buttons of a message can lie below it. */
+  color: var(--color-zinc-500);
 }
 [data-pin-open] ~ * .reynr-chat-jump {
   visibility: hidden;
-}
-.reynr-chat-jump:is(:hover, :focus-within) {
-  opacity: 1;
 }
 
 .reynr-composer {
@@ -622,6 +619,14 @@ html[data-theme="light"] .reynr-segment button[aria-pressed="true"] {
 /* Buttons lying on the canvas instead of a card. */
 :is(header, .reynr-side) .reynr-icon-btn:is(:hover, [data-on="true"]) {
   background: var(--color-raised);
+}
+
+/* Words that were found in the chat, and the one it is at. */
+::highlight(reynr-found) {
+  background-color: color-mix(in srgb, var(--color-amber-300) 18%, transparent);
+}
+::highlight(reynr-found-now) {
+  background-color: color-mix(in srgb, var(--color-amber-300) 40%, transparent);
 }
 
 /* What the person wrote. The chat follows the text size setting. */

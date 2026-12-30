@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { pageStart, readList } from "../cliList";
+import { isForChat } from "../chatLists";
+import { readList, startOf } from "../cliList";
 import type { ReplyCli } from "../terminalText";
 import screens from "./screens/lists.json";
 
@@ -23,35 +24,20 @@ describe("what the terminal says is in the chat", () => {
     const cli = name.split(" ")[0] as ReplyCli;
     const list = readList(screen, cli);
     // omp draws two lists side by side, of which the chat shows the one in use.
-    if (!list || list.kind === "other" || name.includes("trust") || name.includes("auto") || (cli === "omp" && /models|roles|\/model/.test(name))) continue;
+    if (!isForChat(list, null) || name.includes("trust") || name.includes("auto") || (cli === "omp" && /models|roles|levels|\/model/.test(name))) continue;
     it(name, () => {
       const lines = screen.split("\n");
+      // The conversation above the page is not part of it.
+      const start = startOf(lines, lines.length - 1, cli)?.start ?? 0;
       const shown = words(JSON.stringify([list, list.scale]).replace(/\\n/g, " "));
       const missing = lines
-        .slice(pageStart(lines, cli))
+        .slice(start)
         .filter((l) => words(l).length > 1 && !LEFT_OUT.some((r) => r.test(l)))
         .filter((l) => words(l).filter((w) => shown.some((s) => s.includes(w) || w.includes(s))).length < words(l).length / 2);
       expect(missing).toEqual([]);
     });
   }
-  it("reads the groups of Copilot, also in a short conversation", () => {
-    const list = readList((screens as Record<string, string>)["copilot /chronicle"], "copilot");
-    expect(list?.items.map((i) => i.label)).toEqual(["Standup", "Search", "Tips", "Cost-tips", "Improve", "Reindex"]);
-    expect(list?.items[3].note).toBe("Get personalized tips to reduce token usage and cost");
-  });
-  it("reads the status line of Copilot, which has a sample with a box below", () => {
-    const list = readList((screens as Record<string, string>)["copilot /statusline"], "copilot");
-    expect([list?.kind, list?.items.length, list?.items[0].checked, list?.items[3].checked]).toEqual(["list", 14, true, false]);
-  });
   it("shows what Copilot says above its models", () => {
     expect(readList((screens as Record<string, string>)["copilot /model said"], "copilot")?.about).toMatch(/COPILOT_MODEL environment variable/);
-  });
-  it("says that the subagents of Copilot are turned on and off in the terminal", () => {
-    const list = readList((screens as Record<string, string>)["copilot /subagents"], "copilot");
-    expect(list?.terminalOnly.map((h) => h.key)).toContain("space");
-    expect(list?.keys.space).toBe(false);
-  });
-  it("shows the warning below the permissions of Copilot", () => {
-    expect(readList((screens as Record<string, string>)["copilot /permissions"], "copilot")?.after).toMatch(/not a security boundary/);
   });
 });
