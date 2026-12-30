@@ -34,7 +34,7 @@ export interface CheckpointListProps {
   onError: (message: string) => void;
 }
 
-function formatRelativeTime(unixSeconds: number, isKo: boolean): string {
+export function formatRelativeTime(unixSeconds: number, isKo: boolean): string {
   if (!unixSeconds) return "";
   const diffSec = Math.max(0, Math.floor(Date.now() / 1000) - unixSeconds);
   if (diffSec < 60) return isKo ? "방금 전" : "just now";
@@ -55,6 +55,12 @@ export function turnTitle(turn: TurnInfo, isKo: boolean): string {
 }
 
 const STATUS_COLOR: Record<string, string> = { A: "text-emerald-400", D: "text-rose-400" };
+
+/** What can be done with a record, which is the same in the list and in the graph. */
+export type RecordProps = Pick<
+  CheckpointListProps,
+  "lang" | "root" | "files" | "busy" | "agentBusy" | "active" | "onOpen" | "onUndo" | "onRestore" | "onRestoreFile"
+>;
 
 export function CheckpointList(props: CheckpointListProps) {
   const { lang, root, checkpoints, focus, onChanged, onError } = props;
@@ -135,27 +141,116 @@ export function CheckpointList(props: CheckpointListProps) {
   );
 }
 
-function CheckpointItem({
+export function CheckpointItem({
+  cp,
+  open,
+  onToggle,
+  onDelete,
+  focus,
+  ...record
+}: RecordProps & {
+  cp: GitCheckpoint;
+  open: boolean;
+  onToggle: () => void;
+  onDelete?: () => void;
+  focus?: { refName: string } | null;
+}) {
+  const { lang, busy } = record;
+  const isKo = lang === "ko";
+  const turn = cp.turn ?? null;
+  const name = turn ? turnTitle(turn, isKo) : displayCheckpointLabel(lang, cp.label);
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const focused = focus?.refName === cp.ref_name;
+  useEffect(() => {
+    if (focused) rowRef.current?.scrollIntoView({ block: "nearest" });
+  }, [focused, focus]);
+
+  return (
+    <div ref={rowRef} className={`rounded-lg ${open ? "bg-zinc-800/40" : ""}`}>
+      <div className="group flex items-center rounded-lg hover:bg-zinc-800/50 transition">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={onToggle}
+          title={isKo ? `${name}\n바뀐 파일 보기` : `${name}\nShow changed files`}
+          className="flex-1 min-w-0 flex items-center gap-2 pl-2 py-1.5 text-left"
+        >
+          <ChevronIcon open={open} />
+          {turn?.kind === "undo" ? (
+            <LineIcon name="restore" className="w-3.5 h-3.5 text-zinc-500" />
+          ) : turn ? (
+            <SessionKindIcon command={turn.command ?? undefined} title={turn.title} />
+          ) : (
+            <LineIcon name="flag" className="w-3.5 h-3.5 text-zinc-400" />
+          )}
+          <span className="min-w-0">
+            <span className="block text-xs text-zinc-200 truncate">{name}</span>
+            <span className="block text-[11px] text-zinc-500 truncate">
+              {formatRelativeTime(cp.created_at, isKo)}
+              {turn?.kind === "turn" && ` · ${displaySessionTitle(lang, turn.title)}`}
+              {turn?.interrupted && (isKo ? " · 중단됨" : " · interrupted")}
+            </span>
+          </span>
+        </button>
+        {onDelete && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onDelete}
+            aria-label={isKo ? `${name} 삭제` : `Delete ${name}`}
+            title={isKo ? "기록에서 삭제 (파일은 그대로)" : "Delete from history (files stay as they are)"}
+            className={`reynr-icon-btn shrink-0 focus-visible:opacity-100 group-hover:opacity-100 ${open ? "" : "opacity-0"}`}
+          >
+            <LineIcon name="trash" />
+          </button>
+        )}
+      </div>
+
+      {open && <RecordDetail {...record} cp={cp} />}
+    </div>
+  );
+}
+
+export function FileButton({ lang, file, onClick }: { lang: UiLanguage; file: ChangedFile; onClick: () => void }) {
+  const slash = file.path.lastIndexOf("/") + 1;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={`${file.path}\n${lang === "ko" ? "좌우로 비교" : "Compare side by side"}`}
+      className="flex-1 min-w-0 flex items-center gap-2 pl-2 py-1.5 text-left"
+    >
+      <span className={`font-mono font-bold shrink-0 ${STATUS_COLOR[file.status] ?? "text-amber-400"}`}>{file.status}</span>
+      <span className="min-w-0 truncate">
+        <span className="text-zinc-200">{file.path.slice(slash)}</span>
+        <span className="ml-1.5 text-[11px] text-zinc-500">{file.path.slice(0, slash)}</span>
+      </span>
+      <span className="ml-auto pr-1 font-mono text-[11px] shrink-0 flex items-center gap-1">
+        {file.additions > 0 && <span className="text-emerald-400">+{file.additions}</span>}
+        {file.deletions > 0 && <span className="text-rose-400">-{file.deletions}</span>}
+      </span>
+    </button>
+  );
+}
+
+/** The files of a record, and the buttons to undo it or to go back to it. */
+export function RecordDetail({
   lang,
   root,
   files,
   busy,
   agentBusy,
-  focus,
   active,
   onOpen,
   onUndo,
   onRestore,
   onRestoreFile,
   cp,
-  open,
-  onToggle,
-  onDelete,
-}: CheckpointListProps & {
+  elsewhere = false,
+}: RecordProps & {
   cp: GitCheckpoint;
-  open: boolean;
-  onToggle: () => void;
-  onDelete: () => void;
+  /** Made in another folder of the repository, so nothing can be put back from here. */
+  elsewhere?: boolean;
 }) {
   const isKo = lang === "ko";
   const [since, setSince] = useState(false);
@@ -165,15 +260,10 @@ function CheckpointItem({
   const [confirming, setConfirming] = useState<string | null>(null);
 
   const [conflicts, setConflicts] = useState<string[] | null>(null);
-  const rowRef = useRef<HTMLDivElement | null>(null);
 
   const turn = cp.turn ?? null;
   const name = turn ? turnTitle(turn, isKo) : displayCheckpointLabel(lang, cp.label);
   const refName = cp.ref_name;
-  const focused = focus?.refName === refName;
-  useEffect(() => {
-    if (focused) rowRef.current?.scrollIntoView({ block: "nearest" });
-  }, [focused, focus]);
 
   const load = useCallback(() => {
     let cancelled = false;
@@ -191,7 +281,7 @@ function CheckpointItem({
 
   // What the checkpoint had changed never changes; the difference from now does.
   const nowKey = since ? files : null;
-  useEffect(() => (open ? load() : undefined), [open, load, nowKey]);
+  useEffect(load, [load, nowKey]);
 
   const show = (next: boolean) => {
     if (next !== since) setChanges(null);
@@ -232,225 +322,174 @@ function CheckpointItem({
   );
 
   return (
-    <div ref={rowRef} className={`rounded-lg ${open ? "bg-zinc-800/40" : ""}`}>
-      <div className="group flex items-center rounded-lg hover:bg-zinc-800/50 transition">
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={onToggle}
-          title={isKo ? `${name}\n바뀐 파일 보기` : `${name}\nShow changed files`}
-          className="flex-1 min-w-0 flex items-center gap-2 pl-2 py-1.5 text-left"
-        >
-          <ChevronIcon open={open} />
-          {turn?.kind === "undo" ? (
-            <LineIcon name="restore" className="w-3.5 h-3.5 text-zinc-500" />
-          ) : turn ? (
-            <SessionKindIcon command={turn.command ?? undefined} title={turn.title} />
-          ) : (
-            <LineIcon name="flag" className="w-3.5 h-3.5 text-zinc-400" />
-          )}
-          <span className="min-w-0">
-            <span className="block text-xs text-zinc-200 truncate">{name}</span>
-            <span className="block text-[11px] text-zinc-500 truncate">
-              {formatRelativeTime(cp.created_at, isKo)}
-              {turn?.kind === "turn" && ` · ${displaySessionTitle(lang, turn.title)}`}
-              {turn?.interrupted && (isKo ? " · 중단됨" : " · interrupted")}
-            </span>
-          </span>
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onDelete}
-          aria-label={isKo ? `${name} 삭제` : `Delete ${name}`}
-          title={isKo ? "기록에서 삭제 (파일은 그대로)" : "Delete from history (files stay as they are)"}
-          className={`reynr-icon-btn shrink-0 focus-visible:opacity-100 group-hover:opacity-100 ${open ? "" : "opacity-0"}`}
-        >
-          <LineIcon name="trash" />
-        </button>
-      </div>
-
-      {open && (
-        <div className="px-2 pb-2 space-y-1.5">
-          {turn && turn.together.length > 0 && (
-            <p className="px-1 text-[11px] text-amber-200 leading-relaxed">
-              {isKo
-                ? `같은 폴더에서 함께 일한 작업이 있어 그 변경도 섞여 있습니다: ${turn.together.map((n) => displaySessionTitle(lang, n)).join(", ")}`
-                : `Also includes changes of tasks that ran in the same folder: ${turn.together.join(", ")}`}
-            </p>
-          )}
-          <div className="flex rounded-lg bg-zinc-800 p-0.5 text-[11px]" role="group">
-            {[false, true].map((v) => (
-              <button
-                key={String(v)}
-                type="button"
-                aria-pressed={since === v}
-                onClick={() => show(v)}
-                title={
-                  v
-                    ? isKo
-                      ? "이 시점과 지금 파일의 차이"
-                      : "Difference between this checkpoint and now"
-                    : turn
-                      ? isKo
-                        ? "작업을 시작할 때와 끝났을 때의 차이"
-                        : "Difference between the start and the end of the task"
-                      : isKo
-                      ? "체크포인트를 저장할 때 마지막 커밋에서 바뀌어 있던 내용"
-                      : "What had changed since the last commit when it was saved"
-                }
-                className={`flex-1 px-2 py-0.5 rounded-md transition ${
-                  since === v ? "bg-zinc-950 text-zinc-100" : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                {v
+    <div className="px-2 pb-2 space-y-1.5">
+      {turn && turn.together.length > 0 && (
+        <p className="px-1 text-[11px] text-amber-200 leading-relaxed">
+          {isKo
+            ? `같은 폴더에서 함께 일한 작업이 있어 그 변경도 섞여 있습니다: ${turn.together.map((n) => displaySessionTitle(lang, n)).join(", ")}`
+            : `Also includes changes of tasks that ran in the same folder: ${turn.together.join(", ")}`}
+        </p>
+      )}
+      {!elsewhere && (
+        <div className="flex rounded-lg bg-zinc-800 p-0.5 text-[11px]" role="group">
+          {[false, true].map((v) => (
+            <button
+              key={String(v)}
+              type="button"
+              aria-pressed={since === v}
+              onClick={() => show(v)}
+              title={
+                v
                   ? isKo
-                    ? "지금과 비교"
-                    : "Compared with now"
+                    ? "이 시점과 지금 파일의 차이"
+                    : "Difference between this checkpoint and now"
                   : turn
                     ? isKo
-                      ? "이 작업의 변경"
-                      : "Changes in this task"
+                      ? "작업을 시작할 때와 끝났을 때의 차이"
+                      : "Difference between the start and the end of the task"
                     : isKo
-                      ? "저장 당시 변경"
-                      : "Changes when saved"}
-              </button>
-            ))}
-          </div>
-
-          {error ? (
-            <p className="px-1 py-1 text-[11px] text-rose-300">{error}</p>
-          ) : !changes ? (
-            <p className="px-1 py-1 text-[11px] text-zinc-500">{isKo ? "불러오는 중…" : "Loading…"}</p>
-          ) : changes.length === 0 ? (
-            <p className="px-1 py-1 text-[11px] text-zinc-500">
-              {since
+                    ? "체크포인트를 저장할 때 마지막 커밋에서 바뀌어 있던 내용"
+                    : "What had changed since the last commit when it was saved"
+              }
+              className={`flex-1 px-2 py-0.5 rounded-md transition ${
+                since === v ? "bg-zinc-950 text-zinc-100" : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              {v
                 ? isKo
-                  ? "지금 파일과 똑같습니다."
-                  : "Same as the files now."
-                : isKo
-                  ? "저장할 때 커밋하지 않은 변경이 없었습니다."
-                  : "Nothing was uncommitted when it was saved."}
-            </p>
-          ) : (
-            <ul className="max-h-72 overflow-y-auto">
-              {changes.map((f) => {
-                const slash = f.path.lastIndexOf("/") + 1;
-                const on = active?.path === f.path && active.refName === refName && active.since === since;
-                return (
-                  <li key={f.path}>
-                    <div
-                      className={`flex items-center rounded-lg text-xs transition ${on ? "bg-zinc-800" : "hover:bg-zinc-800/50"}`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onOpen(f.path, { refName, label: name, since, turn: turn !== null })}
-                        title={isKo ? `${f.path}\n좌우로 비교` : `${f.path}\nCompare side by side`}
-                        className="flex-1 min-w-0 flex items-center gap-2 pl-2 py-1.5 text-left"
-                      >
-                        <span className={`font-mono font-bold shrink-0 ${STATUS_COLOR[f.status] ?? "text-amber-400"}`}>
-                          {f.status}
-                        </span>
-                        <span className="min-w-0 truncate">
-                          <span className="text-zinc-200">{f.path.slice(slash)}</span>
-                          <span className="ml-1.5 text-[11px] text-zinc-500">{f.path.slice(0, slash)}</span>
-                        </span>
-                        <span className="ml-auto pr-1 font-mono text-[11px] shrink-0 flex items-center gap-1">
-                          {f.additions > 0 && <span className="text-emerald-400">+{f.additions}</span>}
-                          {f.deletions > 0 && <span className="text-rose-400">-{f.deletions}</span>}
-                        </span>
-                      </button>
-                      {since && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => setConfirming((prev) => (prev === f.path ? null : f.path))}
-                          aria-label={isKo ? `${f.path} 이 시점으로 되돌리기` : `Restore ${f.path}`}
-                          title={isKo ? "이 파일만 이 시점으로 되돌리기" : "Restore only this file"}
-                          className="reynr-icon-btn shrink-0"
-                        >
-                          <LineIcon name="restore" />
-                        </button>
-                      )}
-                    </div>
-                    {confirming === f.path &&
-                      confirmBox(
-                        f.status === "A"
-                          ? isKo
-                            ? "이 시점에는 없던 파일이라 삭제됩니다. 지금 상태는 체크포인트에 백업합니다."
-                            : "This file didn't exist then, so it will be deleted. A checkpoint is saved first."
-                          : isKo
-                            ? "이 파일만 이 시점으로 되돌립니다. 지금 상태는 체크포인트에 백업합니다."
-                            : "Only this file goes back. A checkpoint is saved first.",
-                        () => onRestoreFile(f.path, cp)
-                      )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+                  ? "지금과 비교"
+                  : "Compared with now"
+                : turn
+                  ? isKo
+                    ? "이 작업의 변경"
+                    : "Changes in this task"
+                  : isKo
+                    ? "저장 당시 변경"
+                    : "Changes when saved"}
+            </button>
+          ))}
+        </div>
+      )}
 
-          {turn && !since ? (
-            conflicts ? (
-              confirmBox(
-                <>
-                  {isKo
-                    ? "아래 파일은 그 뒤에 같은 곳이 또 바뀌었습니다. 이 파일은 두고 나머지만 되돌릴까요?"
-                    : "These files changed again in the same place. Leave them and undo the rest?"}
-                  <span className="block mt-1 font-mono break-all">{conflicts.join(", ")}</span>
-                </>,
-                () => onUndo(cp, true).then(() => setConflicts(null)),
-                isKo ? "나머지만 되돌리기" : "Undo the rest"
-              )
-            ) : (
-              <>
-                <button
-                  type="button"
-                  disabled={busy || agentBusy}
-                  onClick={() => void onUndo(cp, false).then((c) => setConflicts(c.length > 0 ? c : null))}
-                  className="w-full py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs text-zinc-200 transition"
+      {error ? (
+        <p className="px-1 py-1 text-[11px] text-rose-300">{error}</p>
+      ) : !changes ? (
+        <p className="px-1 py-1 text-[11px] text-zinc-500">{isKo ? "불러오는 중…" : "Loading…"}</p>
+      ) : changes.length === 0 ? (
+        <p className="px-1 py-1 text-[11px] text-zinc-500">
+          {since
+            ? isKo
+              ? "지금 파일과 똑같습니다."
+              : "Same as the files now."
+            : isKo
+              ? "저장할 때 커밋하지 않은 변경이 없었습니다."
+              : "Nothing was uncommitted when it was saved."}
+        </p>
+      ) : (
+        <ul className="max-h-72 overflow-y-auto">
+          {changes.map((f) => {
+            const on = active?.path === f.path && active.refName === refName && active.since === since;
+            return (
+              <li key={f.path}>
+                <div
+                  className={`flex items-center rounded-lg text-xs transition ${on ? "bg-zinc-800" : "hover:bg-zinc-800/50"}`}
                 >
-                  {turn.kind === "undo"
-                    ? isKo
-                      ? "되돌리기 취소"
-                      : "Reverse this undo"
-                    : isKo
-                      ? "이 작업만 되돌리기"
-                      : "Undo only this task"}
-                </button>
-                <p className="px-1 text-[11px] text-zinc-500 leading-relaxed">
-                  {agentBusy
-                    ? isKo
-                      ? "에이전트가 이 폴더에서 일하는 동안에는 되돌릴 수 없습니다."
-                      : "Not available while an agent works in this folder."
-                    : isKo
-                      ? "그 뒤에 한 작업은 그대로 둡니다."
-                      : "Later work stays as it is."}
-                </p>
-              </>
-            )
-          ) : confirming === "" ? (
-            confirmBox(
-              isKo
-                ? "위에 보이는 파일을 모두 이 시점으로 되돌립니다. 지금 상태는 체크포인트에 백업합니다."
-                : "Every file above goes back to this checkpoint. The current state is backed up first.",
-              () => onRestore(cp)
-            )
-          ) : (
+                  <FileButton lang={lang} file={f} onClick={() => onOpen(f.path, { refName, label: name, since, turn: turn !== null })} />
+                  {since && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setConfirming((prev) => (prev === f.path ? null : f.path))}
+                      aria-label={isKo ? `${f.path} 이 시점으로 되돌리기` : `Restore ${f.path}`}
+                      title={isKo ? "이 파일만 이 시점으로 되돌리기" : "Restore only this file"}
+                      className="reynr-icon-btn shrink-0"
+                    >
+                      <LineIcon name="restore" />
+                    </button>
+                  )}
+                </div>
+                {confirming === f.path &&
+                  confirmBox(
+                    f.status === "A"
+                      ? isKo
+                        ? "이 시점에는 없던 파일이라 삭제됩니다. 지금 상태는 체크포인트에 백업합니다."
+                        : "This file didn't exist then, so it will be deleted. A checkpoint is saved first."
+                      : isKo
+                        ? "이 파일만 이 시점으로 되돌립니다. 지금 상태는 체크포인트에 백업합니다."
+                        : "Only this file goes back. A checkpoint is saved first.",
+                    () => onRestoreFile(f.path, cp)
+                  )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {elsewhere ? (
+        <p className="px-1 text-[11px] text-zinc-500 leading-relaxed">
+          {isKo
+            ? "다른 작업 폴더에서 한 일입니다. 그 작업을 열면 되돌릴 수 있습니다."
+            : "Done in the separate folder of another task. Open that task to undo it."}
+        </p>
+      ) : turn && !since ? (
+        conflicts ? (
+          confirmBox(
+            <>
+              {isKo
+                ? "아래 파일은 그 뒤에 같은 곳이 또 바뀌었습니다. 이 파일은 두고 나머지만 되돌릴까요?"
+                : "These files changed again in the same place. Leave them and undo the rest?"}
+              <span className="block mt-1 font-mono break-all">{conflicts.join(", ")}</span>
+            </>,
+            () => onUndo(cp, true).then(() => setConflicts(null)),
+            isKo ? "나머지만 되돌리기" : "Undo the rest"
+          )
+        ) : (
+          <>
             <button
               type="button"
               disabled={busy || agentBusy}
-              onClick={() => {
-                // Show what restoring would change before asking.
-                show(true);
-                setConfirming("");
-              }}
+              onClick={() => void onUndo(cp, false).then((c) => setConflicts(c.length > 0 ? c : null))}
               className="w-full py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs text-zinc-200 transition"
             >
-              {isKo ? "전체를 이 시점으로 되돌리기" : "Restore everything to this checkpoint"}
+              {turn.kind === "undo"
+                ? isKo
+                  ? "되돌리기 취소"
+                  : "Reverse this undo"
+                : isKo
+                  ? "이 작업만 되돌리기"
+                  : "Undo only this task"}
             </button>
-          )}
-        </div>
+            <p className="px-1 text-[11px] text-zinc-500 leading-relaxed">
+              {agentBusy
+                ? isKo
+                  ? "에이전트가 이 폴더에서 일하는 동안에는 되돌릴 수 없습니다."
+                  : "Not available while an agent works in this folder."
+                : isKo
+                  ? "그 뒤에 한 작업은 그대로 둡니다."
+                  : "Later work stays as it is."}
+            </p>
+          </>
+        )
+      ) : confirming === "" ? (
+        confirmBox(
+          isKo
+            ? "위에 보이는 파일을 모두 이 시점으로 되돌립니다. 지금 상태는 체크포인트에 백업합니다."
+            : "Every file above goes back to this checkpoint. The current state is backed up first.",
+          () => onRestore(cp)
+        )
+      ) : (
+        <button
+          type="button"
+          disabled={busy || agentBusy}
+          onClick={() => {
+            // Show what restoring would change before asking.
+            show(true);
+            setConfirming("");
+          }}
+          className="w-full py-1 rounded-md bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs text-zinc-200 transition"
+        >
+          {isKo ? "전체를 이 시점으로 되돌리기" : "Restore everything to this checkpoint"}
+        </button>
       )}
     </div>
   );

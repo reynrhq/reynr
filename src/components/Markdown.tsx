@@ -66,7 +66,7 @@ function CodeBlock({ code, info, lang }: { code: string; info: string; lang: UiL
   return (
     <figure className="reynr-code" data-info={info}>
       <figcaption>
-        <span>{info || tr(lang, "텍스트", "text")}</span>
+        <span>{info && info !== "text" ? info : tr(lang, "텍스트", "text")}</span>
         <CopyButton text={code} lang={lang} />
       </figcaption>
       <pre>

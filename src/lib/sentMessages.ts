@@ -55,9 +55,13 @@ export function keepSent(sessionId: string, sent: SentMessage[]): void {
 /** macOS writes the Hangul of file names in parts (NFD), and the CLIs record it whole. */
 const plain = (text: string) => text.normalize("NFC").replace(/\s+/g, " ").trim();
 
-export function stillPending(sent: SentMessage[], turns: Pick<ReplyTurn, "prompt" | "at">[]): SentMessage[] {
+const CLOCK_MS = 2000;
+export function stillPending(all: SentMessage[], turns: Pick<ReplyTurn, "prompt" | "at" | "aside">[]): SentMessage[] {
+  // omp answers these beside the conversation, before those that wait for the agent.
+  const asides = turns.filter((t) => t.aside);
+  const sent = all.filter((m) => !asides.some((t) => plain(t.prompt) === plain(m.text).replace(/^(?:\/btw|\?) */, "? ") && Date.parse(t.at ?? "") > m.at - CLOCK_MS));
   const last = turns[turns.length - 1]?.at ?? null;
-  const since = (m: SentMessage) => turns.slice(turns.findIndex((t) => t.at === m.after) + 1);
+  const since = (m: SentMessage) => turns.slice(turns.findIndex((t) => t.at === m.after) + 1).filter((t) => !t.aside);
   const turnOf = (m: SentMessage) => since(m).find((t) => plain(t.prompt).includes(plain(m.text)));
   // They are taken up in order, so all before one that was are done, however the CLI wrote them.
   const done = sent.reduce((n, m, i) => (last !== m.after && m.waiting && turnOf(m) ? i : n), -1);
@@ -65,7 +69,11 @@ export function stillPending(sent: SentMessage[], turns: Pick<ReplyTurn, "prompt
     if (last === m.after) return true;
     if (m.waiting) return i > done;
     // Any new turn is the one of a message that was sent to a free agent, except those of the messages before.
-    const others = new Set(sent.slice(0, i).map(turnOf));
-    return since(m).every((t) => others.has(t));
+    const before = sent.slice(0, i);
+    const others = new Set(before.map(turnOf));
+    // Copilot makes one turn of those that wait together.
+    const rest = (t: Pick<ReplyTurn, "prompt">) =>
+      before.filter((b) => turnOf(b) === t).reduce((left, b) => left.replace(plain(b.text), () => ""), plain(t.prompt));
+    return since(m).every((t) => others.has(t) && !rest(t).includes(plain(m.text)));
   });
 }

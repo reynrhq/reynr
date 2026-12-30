@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const TURN_REF_PREFIX: &str = "refs/reynr/turns/";
 /// What the files looked like when a task that is still running began.
-const OPEN_REF_PREFIX: &str = "refs/reynr/open/";
+pub(crate) const OPEN_REF_PREFIX: &str = "refs/reynr/open/";
 
 /// Only automatic records are cleaned up; checkpoints the user saved never are.
 const KEEP_TURNS: usize = 200;
@@ -35,6 +35,8 @@ pub struct TurnInfo {
     pub session: String,
     /// Top folder of the repository or worktree it ran in.
     pub root: String,
+    /// The commit that folder was at. Empty in records of older versions.
+    pub head: String,
     pub started_ms: u64,
     pub ended_ms: u64,
     pub files: usize,
@@ -88,10 +90,15 @@ fn open_ref(id: &str) -> String {
     format!("{OPEN_REF_PREFIX}s-{id}")
 }
 
+fn head_of(root: &Path) -> String {
+    git(root, &["rev-parse", "--verify", "-q", "HEAD"]).unwrap_or_default()
+}
+
 /// Remember the files as they are now. `finish` with the same id makes the record.
 pub fn begin(root: &Path, id: &str, info: &TurnInfo) -> Result<(), String> {
     let tree = snapshot_tree(root)?;
-    let body = serde_json::to_string(info).map_err(|e| e.to_string())?;
+    let info = TurnInfo { root: root.to_string_lossy().into_owned(), head: head_of(root), ..info.clone() };
+    let body = serde_json::to_string(&info).map_err(|e| e.to_string())?;
     let commit = commit_tree(root, &tree, &[], &format!("Reynr\n\n{body}"))?;
     git(root, &["update-ref", &open_ref(id), &commit]).map(|_| ())
 }
@@ -108,6 +115,7 @@ pub fn finish(root: &Path, id: &str, mut info: TurnInfo) -> Result<Option<String
     }
     info.ended_ms = now_ms();
     info.root = root.to_string_lossy().into_owned();
+    info.head = head_of(root);
     info.files = changed.len();
     info.names = changed.iter().take(NAMES_SHOWN).map(|(_, p)| p.clone()).collect();
     let body = serde_json::to_string(&info).map_err(|e| e.to_string())?;

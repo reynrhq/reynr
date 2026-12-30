@@ -8,6 +8,7 @@ import fullScreen from "./screens/fullScreen.json";
 import boxes from "./screens/boxes.json";
 // The same with 34 columns.
 import narrow from "./screens/boxesNarrow.json";
+import typos from "./screens/copilot-typo.json";
 
 type Screen = "empty" | "typed" | "emptied" | "list" | "down" | "narrow" | "nothing";
 const CLIS = ["claude", "codex", "copilot", "omp"] as const;
@@ -145,5 +146,22 @@ describe("a prediction of omp", () => {
   });
   it("is not offered when its end is cut off", () => {
     expect(see("Add a test too", "#8d94a3", 3, 17)).toEqual([true, null]);
+  });
+});
+
+describe("a command written in full in Copilot", () => {
+  const frame = (box: string, above: string[]) => [...above, "╻▄▄▄▄▄▄▄▄▄▄▄▄", `┃ ${box}`, "╹▀▀▀▀▀▀▀▀▀▀▀▀", " Interactive"];
+  it("is listed though only its forms are shown", () => {
+    const lines = frame("/model [plan|auto|<model-id>]", ["┃   /model plan  Set the model used while in plan mode", "┃   /model --repo  Set the model default"]);
+    expect(readSlashMenu(lines, "copilot", "/model")?.items).toEqual([{ name: "model", about: "" }]);
+    expect(readSlashMenu(lines, "copilot", "/mode")).toBeNull();
+  });
+});
+
+// Recorded from Copilot after a letter too many was taken out again.
+describe("the list of Copilot after a typo", () => {
+  it("is read past the room it left free", () => {
+    const seen = typos.map((s) => [s.typed, readSlashMenu(s.lines, "copilot", s.typed)?.items[0]?.name]);
+    expect(seen).toEqual([["/usag", "usage"], ["/resu", "resume"], ["/cl", "clear"], ["/help", "help"]]);
   });
 });

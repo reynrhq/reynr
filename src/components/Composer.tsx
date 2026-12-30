@@ -111,8 +111,6 @@ export function Composer({
   useEffect(() => {
     if (focusRequest !== null) boxRef.current?.focus();
   }, [focusRequest]);
-  const changeRef = useRef(change);
-  changeRef.current = change;
   useEffect(
     () =>
       takePaths(sessionId, (paths) => {
@@ -120,10 +118,12 @@ export function Composer({
         if (!box) return;
         const before = box.value.slice(0, box.selectionStart);
         const added = before && !/\s$/.test(before) ? ` ${paths}` : paths;
+        box.focus();
         box.setRangeText(added, box.selectionStart, box.selectionEnd, "end");
         const caret = box.selectionStart;
-        changeRef.current(box.value);
-        box.focus();
+        // As if it was typed. React would otherwise not know of it, and take it for no change when the user
+        // deletes it again: the box would stay high and the text could come back.
+        box.dispatchEvent(new Event("input", { bubbles: true }));
         requestAnimationFrame(() => box.setSelectionRange(caret, caret));
       }),
     [sessionId]
@@ -132,19 +132,41 @@ export function Composer({
   useLayoutEffect(() => {
     const box = boxRef.current;
     if (!box) return;
-    box.style.height = "auto";
-    box.style.height = `${box.scrollHeight}px`;
+    let width = -1;
+    const fit = () => {
+      if (box.clientWidth === width) return;
+      width = box.clientWidth;
+      // What is around it keeps its height meanwhile, or the chat above would move for a moment and stay there.
+      const frame = box.parentElement!;
+      frame.style.height = `${frame.offsetHeight}px`;
+      box.style.height = "auto";
+      box.style.height = `${box.scrollHeight}px`;
+      frame.style.height = "";
+    };
+    fit();
+    // In a narrower or wider box the same text takes other lines.
+    let frame = 0;
+    const seen = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fit);
+    });
+    seen.observe(box);
+    return () => {
+      seen.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, [text, scale]);
 
   const query = /^\/[\w:.-]*$/.test(text) ? text : null;
-  const [closed, setClosed] = useState(false);
+  /** What was written when its list was closed. Written on, there is a list again, as in the terminal. */
+  const [closedAt, setClosedAt] = useState<string | null>(null);
   const [picked, setPicked] = useState(0);
   useEffect(() => {
     setPicked(0);
-    if (query === null) setClosed(false);
+    setClosedAt(null);
   }, [query]);
   // While the message waits to be sent nothing else may go into the box of the CLI, or it would be in its way.
-  const asks = query !== null && !closed && !sending && focusRequest !== null && status !== "blocked";
+  const asks = query !== null && query !== closedAt && !sending && focusRequest !== null && status !== "blocked";
   const { menu, why, loadMore, takeBack } = useSlashMenu(sessionId, cli, asks ? query : null, status === "working");
   const count = menu?.items.length ?? 0;
   useEffect(() => {
@@ -290,7 +312,7 @@ export function Composer({
   }, [inFront]);
   // Not left to the status: with a command in the background Claude Code says it works on, although it
   // has answered and waits for the next message.
-  const [suggestion, setSuggestion] = useState<string | null>(null);
+  const [suggested, setSuggestion] = useState<string | null>(null);
   const suggests = (cli === "claude" || cli === "omp") && inFront && text === "" && status !== "blocked";
   useEffect(() => {
     if (!suggests) return setSuggestion(null);
@@ -299,6 +321,8 @@ export function Composer({
     const timer = setInterval(look, 700);
     return () => clearInterval(timer);
   }, [suggests, sessionId, cli]);
+  // Gone together with the first letter: its button takes room, and the height is measured at once.
+  const suggestion = suggests ? suggested : null;
   const takeSuggestion = () => {
     if (!suggestion) return;
     change(suggestion);
@@ -415,7 +439,7 @@ export function Composer({
                 if (step || e.key === "Escape" || fills) {
                   e.preventDefault();
                   if (step) setPicked((n) => Math.max(0, Math.min(n + step, count - 1)));
-                  else if (e.key === "Escape") setClosed(true);
+                  else if (e.key === "Escape") setClosedAt(query);
                   else pick(chosen);
                   return;
                 }

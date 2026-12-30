@@ -107,10 +107,13 @@ const GROUPS = [
       body: () =>
         clip("close", "가운데 작업만 되돌리고 나머지는 남는 모습", "Undoing the task in the middle while the rest stays", true) +
         h("how", "되돌리기", "Undo") +
-        steps(["오른쪽 <b>기록</b> 탭을 엽니다. 작업이 끝날 때마다 한 줄씩 쌓입니다.", "Open the <b>History</b> tab. Each finished task adds one entry."],
+        steps(["오른쪽 <b>기록</b> 탭을 엽니다. 작업이 끝날 때마다 그래프에 하나씩 쌓입니다.", "Open the <b>History</b> tab. Each finished task is added to the graph."],
           ["되돌릴 작업을 눌러 바뀐 파일을 봅니다.", "Press the task to see the files it changed."],
           ["<b>이 작업만 되돌리기</b>를 누릅니다.", "Press <b>Undo only this task</b>."]) +
         p("AI가 터미널 명령으로 바꾼 파일도 함께 되돌립니다.", "Files the agent changed with terminal commands are included.") +
+        h("graph", "그래프 보기", "Read the graph") +
+        p("커밋과 브랜치 사이에 AI가 한 작업과 체크포인트를 보여 줍니다. 브랜치마다 색이 다르고, 맨 왼쪽 줄이 지금 보고 있는 브랜치입니다. 커밋을 누르면 바뀐 파일과 그 커밋에 들어간 작업이 나옵니다.", "It shows what agents did, and your checkpoints, between commits and branches. Every branch has its own colour, and the leftmost line is the one you are on. Press a commit to see its files and the tasks that went into it.") +
+        p("시간 순서로만 보려면 <b>목록</b>을, 직접 저장한 것만 보려면 <b>체크포인트</b>를 누릅니다.", "Press <b>List</b> for a plain list by time, or <b>Checkpoints</b> for the ones you saved.") +
         h("overlap", "같은 곳이 또 바뀌었다면", "If the same lines changed again") +
         p("겹친 파일을 먼저 알려 주고, 정하기 전에는 아무것도 바꾸지 않습니다. <b>나머지만 되돌리기</b>를 누르면 겹친 파일은 그대로 둡니다.", "Reynr lists those files first and changes nothing until you decide. <b>Undo the rest</b> leaves them alone.") +
         h("tell", "되돌린 것을 에이전트에게 알리기", "Tell the agent about the undo") +
@@ -167,6 +170,8 @@ const GROUPS = [
         p("Claude Code나 omp가 다음에 할 말을 제안하면 빈 입력칸에 흐리게 보입니다. <kbd>Tab</kbd>이나 <kbd>→</kbd>를 누르면 채워지고, <kbd>Enter</kbd>로 보냅니다.", "When Claude Code or omp suggests your next message, it shows faintly in the empty box. Press <kbd>Tab</kbd> or <kbd>→</kbd> to fill it in and <kbd>Enter</kbd> to send it.") +
         p("답변 아래의 핀을 누르면 그 답변이 채팅 맨 위에 한 줄로 남습니다. 줄을 누르면 펼쳐지고, <b>대화에서 보기</b>로 원래 자리에 갑니다. 작업마다 하나입니다.", "Press the pin below an answer to keep it at the top of the chat as one line. Press the line to open it, and <b>Show in the chat</b> to go to where it was. Each task keeps one.") +
         p("<kbd>/</kbd>를 치면 그 AI의 명령이 나옵니다. <kbd>↑</kbd><kbd>↓</kbd>로 고르고 <kbd>Enter</kbd>로 채운 뒤, 한 번 더 눌러 보냅니다. <code>/model</code>처럼 목록이 열리는 명령은 입력칸 위에 그 목록이 나옵니다. 누르면 골라지고, 닫으려면 <kbd>Esc</kbd>를 누릅니다. 탭이나 검색이 있는 화면은 그대로 보이고, 아래 버튼이나 키보드로 고릅니다. 터미널에서 목록을 열었다면 닫힌 뒤 채팅으로 돌아옵니다. 결과는 채팅에 한 줄로 남습니다.", "Type <kbd>/</kbd> to see the agent's own commands. Choose with <kbd>↑</kbd><kbd>↓</kbd>, fill it in with <kbd>Enter</kbd>, and press it once more to send. When a command opens a list, such as <code>/model</code>, it appears above the message box. Press a choice to take it, or <kbd>Esc</kbd> to close it. A page with tabs or a search is shown as it is: use the buttons below it or the keyboard. After a list you opened in the terminal, the chat comes back. What came of it is noted in the chat.") +
+        p("긴 목록은 아홉 개씩 나오고 <b>아래로 더 보기</b>로 넘깁니다. <code>/resume</code>에서 모든 프로젝트의 대화 보기처럼 키로 하던 일은 목록 아래 버튼으로 합니다. 터미널에서만 되는 것은 그 아래에 적혀 있습니다.", "A long list shows nine at a time. Press <b>Show more</b> for the next ones. What the terminal does with keys, such as showing the conversations of every project in <code>/resume</code>, has a button below the list. What only works in the terminal is listed there too.") +
+        p("<code>!ls</code>처럼 <code>!</code>를 앞에 쓰면 명령을 바로 실행하고 결과도 채팅에 나옵니다. omp에서는 <code>?</code>나 <code>/btw</code>로 하던 일을 멈추지 않고 옆 질문을 할 수 있습니다.", "Start with <code>!</code>, as in <code>!ls</code>, to run a command yourself. Its result is shown in the chat. In omp, <code>?</code> or <code>/btw</code> asks a side question without stopping the work.") +
         p("폴더를 신뢰하는지처럼 AI가 시작할 때 묻는 것도 채팅에서 답합니다. Reynr가 대신 답하지 않습니다. 로그인만 터미널에서 합니다.", "Questions an agent asks when it starts, such as whether you trust the folder, are answered in the chat too. Reynr never answers for you. Only signing in is done in the terminal.") +
         p("답변이나 터미널에 나온 주소와 파일 경로를 누르면 열기와 복사를 고를 수 있습니다.", "Press an address or a file path in an answer or in the terminal to open or copy it.") +
         p("셸에서 <code>claude</code>처럼 직접 켠 AI도 채팅으로 볼 수 있습니다. 끝내면 다시 셸이 됩니다. 셸에서 <code>exit</code>하면 왼쪽 목록에서도 없어집니다.", "An agent you start yourself in a shell, such as <code>claude</code>, has a chat too. When you quit it, the task is a shell again. Type <code>exit</code> in a shell to close it and take it off the list.") +

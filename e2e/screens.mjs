@@ -352,14 +352,20 @@ await Promise.all([
   ),
 
   // A notice goes by itself after six seconds, which a slow machine takes to press the buttons.
-  test("notices", { setup: `const later = window.setTimeout; window.setTimeout = (run, ms, ...a) => later(run, ms === 6000 ? 60000 : ms, ...a);` }, async (t) => {
+  test("notices", { setup: `localStorage.setItem("reynr.notifications.v1", "true"); const later = window.setTimeout; window.setTimeout = (run, ms, ...a) => later(run, ms === 6000 ? 60000 : ms, ...a);` }, async (t) => {
     const open = (button) => button.evaluate((e) => {
       const r = e.getBoundingClientRect();
       return e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
     });
-    const notice = t.page.getByText("Restored 3 background session(s)");
-    await notice.waitFor();
     await t.row("s3").click();
+    await t.page.waitForTimeout(500);
+    // The tasks that kept running are in the list, with nothing to press about it.
+    t.ok("starts without one", (await t.page.getByRole("button", { name: "Dismiss" }).count()) === 0);
+    await t.page.evaluate(() => { window.__demo.status("s1", "working"); });
+    await t.page.waitForTimeout(100);
+    await t.page.evaluate(() => { window.__demo.status("s1", "done"); });
+    const notice = t.page.getByText(/ finished \(shop\)$/).first();
+    await notice.waitFor();
     for (const name of [EN.chat, "Terminal"]) t.ok(`leaves ${name} free`, await open(t.button(name)));
     await t.page.getByRole("button", { name: /^shop: / }).click();
     const dialog = t.page.locator(".reynr-overlay");
@@ -410,6 +416,23 @@ await Promise.all([
     await t.button(EN.chat).click();
     await t.page.getByLabel(EN.box).waitFor();
     t.ok("has no button to stop what it cannot stop", await until(async () => !(await t.page.getByRole("button", { name: "Stop", exact: true }).filter({ visible: true }).count())));
+  }),
+  test("chat-keeps-keys", {}, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const inTerminal = () => page.evaluate(() => Boolean(document.activeElement?.closest(".xterm")));
+    const box = page.locator('[data-session-pane="s3"] .reynr-composer textarea');
+    await box.click();
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.press("Shift+Tab");
+      ok("the covered terminal never gets the keyboard", !(await inTerminal()));
+    }
+    // The title above it is where a click used to go to the terminal.
+    const title = await page.locator('[data-session-pane="s3"] .\\@container').first().boundingBox();
+    await page.mouse.click(title.x + title.width * 0.45, title.y + title.height / 2);
+    ok("a click on the title goes to the message box", await until(() => box.evaluate((b) => b === document.activeElement)));
+    await page.locator('[data-session-pane="s3"]').getByRole("button", { name: "Terminal", exact: true }).click();
+    ok("shown again, the terminal has it", await until(inTerminal));
   }),
   test("chat-keys", { setup: `window.__demo.metas[2].status.status = "working";` }, async (t) => {
     const { page, ok } = t;
@@ -570,6 +593,15 @@ await Promise.all([
     await talk.locator("[data-part]").first().hover();
     await talk.locator("[data-part]").first().getByRole("button", { name: "Pin to the top" }).click();
     ok("the first one can be pinned by itself", await until(async () => (await talk.locator('[data-part] button[aria-pressed="true"]').count()) === 1));
+  }),
+  // What the agent says between two steps is read like an answer, not looked for in the closed list of steps.
+  test("chat-said", { setup: `const T = (s) => new Date(1767000000000 + s * 1000).toISOString(); const step = (l, s) => ({ kind: "run", label: l, detail: null, at: T(s), ended: T(s + 1), failed: false }); window.__demo.metas[2].status.status = "working"; window.__demo.talk = [{ prompt: "Is it public?", reply: "All of it is done.", at: T(0), since: T(20), ended: T(30), from: 1, tools: 1, steps: [step("ran again", 21)], helpers: [], earlier: [{ remark: true, reply: "I will look at the page itself.", at: T(0), ended: T(1), tools: 0, steps: [] }, { remark: true, reply: "Not yet. It is written, but not public.", at: T(1), ended: T(20), tools: 1, steps: [step("looked", 2)] }] }];` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    const talk = page.locator(".reynr-chat").filter({ visible: true });
+    ok("all that was said is there, in its order", await until(async () => (await talk.locator(".reynr-prose").allInnerTexts()).map((x) => x.trim()).join(" | ") === "I will look at the page itself. | Not yet. It is written, but not public. | All of it is done."), await talk.locator(".reynr-prose").allInnerTexts());
+    ok("the steps between are closed", (await talk.getByText("looked", { exact: true }).count()) === 0);
+    ok("only the answer has buttons", (await talk.getByRole("button", { name: "Copy answer" }).count()) === 1);
   }),
   test("chat-late-scroll", { setup: `window.__demo.metas[2].status.status = "working"; const at = new Date().toISOString(); window.__grow = (n) => { window.__demo.talk = [{ prompt: "Sort them", reply: "", at, ended: null, from: 1, tools: n, steps: Array.from({ length: n }, (_, i) => ({ kind: "other", label: "Tool", detail: "step " + (i + 1), failed: false, at, ended: null })), helpers: [] }]; }; __grow(60);
     window.addEventListener("scroll", (e) => { if (!window.__late || e.late) return; e.stopImmediatePropagation(); const to = e.target; setTimeout(() => to.dispatchEvent(Object.assign(new Event("scroll"), { late: true })), 300); }, true);` }, async (t) => {
@@ -732,6 +764,37 @@ await Promise.all([
     ok("goes on to the last one though the page stands still now and then", await until(async () => { await box.press("ArrowDown"); return (await options()).length === 32; }, 8), await options());
   }),
 
+  // Going for more must not begin before the list for the new letters was read, or it is never read.
+  test("slash-typo", { setup: `const line = "─".repeat(60), all = ["mobile", "model", "compact"]; let text = "";
+    const draw = () => { const list = text.startsWith("/") ? all.filter((c) => c.startsWith(text.slice(1))) : [];
+      return "\\x1b[2J\\x1b[H\\r\\n" + line + "\\r\\n❯ " + (text || "\\x1b[2mTry it\\x1b[0m") + "\\r\\n" + line + "\\r\\n" + (text && !list.length ? "  No commands match" : list.map((c, i) => (i ? "    /" : "  ❯ /") + c.padEnd(20) + "About " + c).join("\\r\\n")); };
+    window.__demo.screens.s3 = draw();
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { for (const k of a.data.replace(/\\x1b(?:[[O][?\\d;]*[A-Za-z])?/g, "")) text = k === "\\x7f" ? text.slice(0, -1) : text + k; const now = draw(); setTimeout(() => window.__demo.out("s3", now), 250); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    const options = async () => (await page.getByRole("option").allInnerTexts()).map((o) => o.trim().split("\n")[0]).join();
+    await box.click();
+    await box.pressSequentially("/mo", { delay: 60 });
+    ok("lists what the CLI lists", await until(async () => (await options()) === "/mobile,/model"), await options());
+    for (const pause of [0, 120, 300, 900]) {
+      await box.pressSequentially("d", { delay: 60 });
+      await page.waitForTimeout(pause);
+      await box.pressSequentially("q", { delay: 60 });
+      await page.waitForTimeout(pause);
+      await box.press("Backspace");
+      await page.waitForTimeout(1800);
+      ok(`and again once a typo was taken out (${pause})`, await until(async () => (await options()) === "/model"), await options());
+      await box.press("Backspace");
+      await page.waitForTimeout(1200);
+      ok(`and one letter less (${pause})`, await until(async () => (await options()) === "/mobile,/model"), await options());
+    }
+    await box.press("Escape");
+    ok("Esc closes it", await until(async () => (await options()) === ""), await options());
+    await box.pressSequentially("d");
+    ok("written on, it is there again", await until(async () => (await options()) === "/model"), await options());
+  }),
+
   // After a slash the chat shows the list the CLI itself draws, here by a stand-in for Claude Code.
   test("slash", { setup: `const line = "─".repeat(60), all = Array.from({ length: 30 }, (_, i) => "cmd-" + (i + 1)).concat("model", "compact"); let text = "", at = 0;
     const draw = () => { const q = text.slice(1), list = text.startsWith("/") ? all.filter((c) => c.startsWith(q)) : []; at = Math.min(at, Math.max(0, list.length - 1)); const from = Math.max(0, Math.min(at - 4, list.length - 8)); const left = list.length - from - 8;
@@ -794,7 +857,7 @@ await Promise.all([
   test("list-typed", { setup: `const rule = "─".repeat(60); let typed = "", open = false, done = ""; window.__demo.metas[2].status.status = "done";
     const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n  Select model\\r\\n\\r\\n  ❯ 1. Opus\\r\\n    2. Sonnet\\r\\n\\r\\n  ↑/↓ to navigate · enter to save · esc to cancel" : "\\r\\n" + done + (typed.startsWith("/") ? "  ❯ /model          Switch model\\r\\n    /mobile         Show a code\\r\\n" : "") + rule + "\\r\\n❯ " + typed + "\\r\\n" + rule);
     window.__demo.screens.s3 = draw();
-    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { const d = a.data; if (open && d === "\\x1b") { open = false; done = "❯ /model\\r\\n  ⎿  Kept model as Opus\\r\\n\\r\\n"; } else if (d === "\\r") { open = typed.startsWith("/"); typed = ""; } else if (d >= " ") typed += d; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { const d = a.data; if (open && d === "\\x1b") { open = false; done = "❯ /model\\r\\n  ⎿  Kept model as Opus\\r\\n\\r\\n"; } else if (d === "\\r") { open = typed.startsWith("/"); typed = ""; } else if (d >= " ") typed += d; setTimeout(() => window.__demo.out("s3", (window.__drawn = draw())), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
     const { page, ok } = t;
     await chat(t, EN);
     const notes = page.locator("[data-command]").filter({ visible: true });
@@ -804,9 +867,14 @@ await Promise.all([
     await page.keyboard.press("Enter");
     await page.waitForTimeout(400);
     await page.keyboard.type("/mo", { delay: 30 });
-    await page.waitForTimeout(200);
+    // The app looks at the terminal four times a second. On a busy computer its timers are late, and so are these.
+    const looks = (n) => page.evaluate((n) => new Promise((r) => { const timer = setInterval(() => { if (--n <= 0) { clearInterval(timer); r(); } }, 250); }), n);
+    const drawn = (words) => until(() => page.evaluate((w) => (window.__drawn ?? "").includes(w), words));
+    await drawn("❯ /mo\r\n");
+    await looks(2);
     await page.keyboard.press("Enter");
-    await page.waitForTimeout(900);
+    await drawn("Select model");
+    await looks(5);
     await page.keyboard.press("Escape");
     ok("the chat comes back", await until(async () => (await t.button("Chat").getAttribute("aria-pressed")) === "true", 6));
     ok("with the command and its result", await until(async () => /\/model[\s\S]*Kept model as Opus/.test(await notes.allInnerTexts().then((x) => x.join("|")).catch(() => "")), 4), await notes.allInnerTexts().catch(() => ""));
@@ -861,6 +929,81 @@ await Promise.all([
     await t.look?.("question-keys");
     await page.keyboard.press("Enter");
     ok("and Enter takes it", await until(async () => /^(?:down,down,enter|3)$/.test(await keys())), await keys());
+  }),
+  // What the terminal offers with a key is a button in the chat. Without it, no conversation could be reached here.
+  test("list-offers", { setup: `const rule = "▔".repeat(60); let all = false, open = true;
+    const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Resume session\\r\\n\\r\\n  ⌕ type to search\\r\\n    shop\\r\\n\\r\\n" + (all ? "  ❯ Fix the menu\\r\\n    1 hour ago · main\\r\\n\\r\\n  enter to resume · ctrl+a to only show current repo · ctrl+b to only show\\r\\n  current branch · ctrl+r to rename · esc to close" : "  No sessions in this project yet\\r\\n\\r\\n  ctrl+a to show all projects · ctrl+b to only show current branch · esc to\\r\\n  close") : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
+    window.__demo.screens.s3 = draw(); window.__keys = [];
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { window.__keys.push(a.data); if (a.data === "\\x01") all = !all; else if (a.data === "\\x1b") open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const card = page.locator("[data-list-card]");
+    ok("the page is in the chat", await until(() => card.isVisible(), 5));
+    ok("without the folder below the search", !/shop/.test(await card.innerText()), await card.innerText());
+    await page.waitForTimeout(500);
+    await card.getByRole("button", { name: "Show all projects" }).click();
+    ok("the button shows all projects", await until(() => card.getByText("Fix the menu").isVisible(), 5));
+    ok("and turns into the way back", await until(() => card.getByRole("button", { name: "Only this project" }).isVisible()));
+    ok("what is left to the terminal is named", /rename \(ctrl\+r\)/.test(await card.locator("[data-terminal-only]").innerText()), await card.locator("[data-terminal-only]").innerText());
+    await t.look?.("list-offers");
+    await until(() => card.getByRole("button", { name: "Only this project" }).isEnabled());
+    // A key right after the page has changed was meant for the one before.
+    await page.waitForTimeout(600);
+    ok("the card has the keyboard", await card.evaluate((c) => c === document.activeElement));
+    await page.keyboard.press("Control+a");
+    ok("its key works too", await until(() => card.getByText("No sessions in this project yet").isVisible(), 5));
+    ok("nothing else was pressed", (await page.evaluate(() => window.__keys.filter((k) => !k.startsWith("\x1b[?")).join())) === "\x01,\x01", await page.evaluate(() => window.__keys));
+  }),
+  // Claude Code shows part of a long list, says how many are beyond it, and counts in the title.
+  test("list-long", { width: 1500, height: 1300, setup: `const rule = "▔".repeat(60); let at = 0, from = 0, open = true; const N = 30, H = 14;
+    const draw = () => { if (at < from) from = at; if (at >= from + H) from = at - H + 1; const rows = []; for (let i = from; i < from + H; i++) rows.push((i === at ? "  ❯ " : "    ") + "Talk " + (i + 1) + "\\r\\n    1 hour ago · main" + (i === from + H - 1 ? "" : "\\r\\n"));
+      return "\\x1b[2J\\x1b[H" + (open ? rule + "\\r\\n  Resume session (" + (at + 1) + " of " + N + ")\\r\\n\\r\\n  ⌕ type to search\\r\\n    shop\\r\\n" + (from ? "    ↑ " + from + " more" : "") + "\\r\\n" + rows.join("\\r\\n") + (from + H < N ? "\\r\\n    ↓ " + (N - from - H) + " more" : "") + "\\r\\n\\r\\n  enter to resume · esc to close" : "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60)); };
+    window.__demo.screens.s3 = draw();
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { if (/\\[B|OB/.test(a.data)) at = Math.min(N - 1, at + 1); else if (/\\[A|OA/.test(a.data)) at = Math.max(0, at - 1); else if (a.data === "\\r") { window.__took = at + 1; open = false; } else if (a.data === "\\x1b") open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    // The list takes all the room of the conversation, so there is none to wait for.
+    await t.row("s3").click();
+    await page.locator('[data-session-pane="s3"]').getByRole("button", { name: EN.chat, exact: true }).click();
+    const card = page.locator("[data-list-card]");
+    ok("the list is in the chat", await until(() => card.isVisible(), 5));
+    const names = () => card.locator("li").evaluateAll((all) => all.map((e) => /Talk \d+/.exec(e.innerText)?.[0]));
+    ok("each conversation is there once", (await names()).join() === Array.from({ length: 9 }, (_, i) => `Talk ${i + 1}`).join(), await names());
+    ok("nine are shown, each with its key", (await card.locator("li button > span:first-child").allInnerTexts()).join() === "1,2,3,4,5,6,7,8,9");
+    await t.look?.("list-long");
+    ok("nothing is above the first", (await card.getByRole("button", { name: "Show those above" }).count()) === 0);
+    // A press right after the list came was meant for something else.
+    await page.waitForTimeout(600);
+    const more = card.getByRole("button", { name: "Show more" });
+    for (let i = 0; i < 12 && (await more.count()); i++) {
+      const before = (await names()).join(), at = Date.now();
+      await more.click();
+      // The terminal is moved one key at a time, up to eighteen for a page: 16 s when it takes 0.9 s for each.
+      ok("more are shown", await until(async () => (await names()).join() !== before, 25), (await card.innerText()).slice(-300));
+      console.log(`     list-long: page ${i + 2} after ${Date.now() - at} ms`);
+      await until(async () => !(await more.count()) || (await more.isEnabled()), 5);
+    }
+    ok("the last one is reached", (await names()).at(-1) === "Talk 30", await names());
+    ok("the numbers begin again", (await card.locator("li button > span:first-child").allInnerTexts())[0] === "1");
+    await card.getByRole("button", { name: /Talk 29/ }).click();
+    ok("another than the marked one opens", await until(() => page.evaluate(() => window.__took === 29), 5), await page.evaluate(() => window.__took));
+  }),
+  // The next tab can be a page that is drawn as it is. It takes the keyboard over from the card before it.
+  test("list-to-page", { setup: `const rule = "▔".repeat(60); let tab = 0, open = true;
+    const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Settings  Status   Config\\r\\n\\r\\n" + (tab ? "    Verbose output        off\\r\\n    Time format           auto\\r\\n\\r\\n  ↓ to navigate · ←/→ to switch · esc to close" : "  Version:   2.1.358\\r\\n\\r\\n  ←/→ to switch · esc to close") : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
+    window.__demo.screens.s3 = draw();
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { if (/\\[C|OC/.test(a.data)) tab = 1; else if (a.data === "\\x1b") open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const card = page.locator("[data-list-card]"), drawn = page.locator("[data-screen-card]");
+    await until(() => card.isVisible(), 5);
+    await page.waitForTimeout(500);
+    await card.getByRole("button", { name: "Next tab" }).click();
+    ok("the next tab is drawn", await until(() => drawn.isVisible(), 5));
+    await page.waitForTimeout(900);
+    ok("and has the keyboard", await drawn.evaluate((c) => c.contains(document.activeElement)));
+    await page.keyboard.press("Escape");
+    ok("so Esc closes it", await until(async () => (await drawn.count()) === 0, 5));
+    ok("and the message box has the keyboard", await until(() => page.evaluate(() => Boolean(document.activeElement?.closest(".reynr-composer")))));
   }),
   test("list-keys", { width: 1500, setup: `const rule = "▔".repeat(60); let at = 0, open = true; const names = ["Default (recommended)", "Opus", "Sonnet"];
     const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + n.padEnd(24) + (i ? "" : "✔") + "  About " + n).join("\\r\\n") + "\\r\\n\\r\\n  ◐ Medium effort (default) ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
@@ -960,12 +1103,13 @@ await Promise.all([
     await page.waitForTimeout(1800);
     ok("the terminal stays while something is written there", (await t.button("Terminal").getAttribute("aria-pressed")) === "true");
     await page.evaluate(() => window.__open());
-    await page.waitForTimeout(900);
+    // The app has to see it open twice, which takes a busy computer longer.
+    await page.waitForTimeout(2500);
     ok("also while a page is open there", (await t.button("Terminal").getAttribute("aria-pressed")) === "true");
     await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("write_session", { sessionId: "s3", data: "\x1b" }));
     ok("the chat is back after it", await until(async () => (await t.button("Chat").getAttribute("aria-pressed")) === "true", 5));
   }),
-  test("usage", { settings: { showUsage: true }, setup: `const at = Math.floor(Date.now() / 1000); const l = (minutes, used_percent) => ({ minutes, used_percent, resets_at: at + 7200 }); window.__demo.usage = [{ cli: "claude", at, limits: [l(300, 31), l(10080, 85)] }, { cli: "codex", at, limits: [l(10080, 12)] }, { cli: "omp", provider: "anthropic", at, limits: [l(300, 40), l(10080, 62)] }, { cli: "omp", provider: "openai-codex", at, limits: [l(300, 9), l(10080, 20)] }]; window.__demo.metas[2].command = "copilot";` }, async (t) => {
+  test("usage", { settings: { showUsage: true }, setup: `const at = Math.floor(Date.now() / 1000); const l = (minutes, used_percent, ends = 7200) => ({ minutes, used_percent, resets_at: at + ends }); window.__demo.usage = [{ cli: "claude", at, limits: [l(300, 31), l(10080, 85)] }, { cli: "codex", at, limits: [l(10080, 12)] }, { cli: "omp", provider: "anthropic", at, limits: [l(300, 40, 9000), l(10080, 62, 90000)] }, { cli: "omp", provider: "openai-codex", at, limits: [l(300, 9, 9000), l(10080, 20, 90000)] }]; window.__demo.metas[2].command = "copilot";` }, async (t) => {
     const { page, ok } = t;
     const meters = page.getByRole("meter");
     ok("every subscription is shown", await until(async () => (await meters.count()) === 7), await meters.count());
@@ -975,9 +1119,23 @@ await Promise.all([
     
     await t.button("Turn on").click();
     ok("then turns it on", await until(async () => (await t.calls("show_copilot_usage")).length === 1 && (await page.getByText("Show Copilot usage").count()) === 0));
+    ok("and says from when it is shown", await until(() => page.getByText("Shown from the next Copilot task").isVisible()));
     await t.look?.("usage");
   }),
+  // A company often has a plan without a limit. Copilot then writes no figure.
+  test("usage-no-limit", { settings: { showUsage: true }, setup: `localStorage.setItem("reynr.copilotPlan.v1", JSON.stringify({ used: "no limit", at: Date.now() / 1000 })); localStorage.setItem("reynr.copilotUsageShown.v1", JSON.stringify({ asked: true })); window.__demo.usage = []; window.__demo.metas[2].command = "copilot";` }, async (t) => {
+    const { page, ok } = t;
+    ok("it says that there is no limit", await until(() => page.getByText("No limit", { exact: true }).isVisible()));
+    ok("and nothing else", (await page.getByRole("meter").count()) === 0 && (await page.getByText(/Show Copilot usage|next Copilot task/).count()) === 0);
+    await t.look?.("usage-no-limit");
+  }),
 
+  // omp writes its figures down once an hour, so they fall behind for the same subscription.
+  test("usage-same", { settings: { showUsage: true }, setup: `const at = Math.floor(Date.now() / 1000); const l = (minutes, used_percent, ends) => ({ minutes, used_percent, resets_at: at + ends }); window.__demo.usage = [{ cli: "claude", at, limits: [l(300, 59, 7200), l(10080, 60, 90000)] }, { cli: "omp", provider: "anthropic", at: at - 3000, limits: [l(300, 28, 7230), l(10080, 57, 90030)] }];` }, async (t) => {
+    const { page, ok } = t;
+    const said = () => page.getByRole("meter").evaluateAll((all) => all.map((m) => m.getAttribute("aria-valuenow")).join());
+    ok("omp shows the same as Claude Code", await until(async () => (await said()) === "59,60,59,60"), await said());
+  }),
   test("shell-folders", { setup: `for (const [i, f] of ["shop", "docs"].entries()) { const q = structuredClone(window.__demo.metas[2]); q.session_id = "q" + i; q.project_id = "__kitdeck_quick_chat__"; q.title = "Shell"; q.command = null; q.cwd = "/Users/me/projects/" + f; q.status.status = "idle"; window.__demo.metas.push(q); } for (const [i, c, n] of [[2, "claude", "Claude Code"], [3, "codex", "Codex CLI"]]) { const q = structuredClone(window.__demo.metas[2]); q.session_id = "q" + i; q.project_id = "__kitdeck_quick_chat__"; q.title = n; q.command = c; q.cwd = i === 2 ? "/Users/me/projects/blog" : "/Users/me"; q.status.status = "idle"; window.__demo.metas.push(q); }` }, async (t) => {
     const { page, ok } = t;
     ok("so do agents", /blog\s*Claude Code/.test(await t.row("q2").innerText()) && /Home folder\s*Codex CLI/.test(await t.row("q3").innerText()), await t.row("q2").innerText());
@@ -991,7 +1149,7 @@ await Promise.all([
 
   // Claude Code lists the commands above its box when it has the whole screen. While it works only the slash is typed.
   test("slash-full-screen", { setup: `const line = "─".repeat(60); let text = ""; const all = ["add-dir", "compact", "mobile", "model"];
-    const draw = () => { const list = text.startsWith("/") ? all.filter((c) => c.startsWith(text.slice(1))) : []; return "\\x1b[2J\\x1b[H❯ hello\\r\\n\\r\\n⏺ Hi\\r\\n\\r\\n" + list.map((c, i) => (i ? "    /" : "  ❯ /") + c.padEnd(20) + "About " + c + "\\r\\n").join("") + line + "\\r\\n❯ " + text + "\\r\\n" + line + "\\r\\n  auto mode on"; };
+    const draw = () => { if (window.__broken) return "\\x1b[2J\\x1b[Hsomething else"; const list = text.startsWith("/") ? all.filter((c) => c.startsWith(text.slice(1))) : []; return "\\x1b[2J\\x1b[H❯ hello\\r\\n\\r\\n⏺ Hi\\r\\n\\r\\n" + list.map((c, i) => (i ? "    /" : "  ❯ /") + c.padEnd(20) + "About " + c + "\\r\\n").join("") + line + "\\r\\n❯ " + text + "\\r\\n" + line + "\\r\\n  auto mode on"; };
     window.__demo.screens.s3 = draw(); window.__typed = () => text; window.__keys = "";
     const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3" && !a.data.startsWith("\\x1b[?")) { window.__keys += a.data; for (const k of a.data.match(/\\x1b\\[.|./gs) ?? []) if (k === "\\x7f") text = text.slice(0, -1); else if (k.length === 1) text += k; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
     const { page, ok } = t;
@@ -1009,7 +1167,8 @@ await Promise.all([
     ok("types only the slash then", await page.evaluate(() => /^(\/|\x7f|\x1b\[B)*$/.test(window.__keys)), await page.evaluate(() => JSON.stringify(window.__keys)));
     await box.fill("");
     await page.waitForTimeout(400);
-    await page.evaluate(() => { window.__demo.status("s3", "done"); window.__demo.out("s3", "\x1b[2J\x1b[Hsomething else"); });
+    // A redraw of the made-up terminal that comes late must not put the box back.
+    await page.evaluate(() => { window.__demo.status("s3", "done"); window.__broken = true; window.__demo.out("s3", "\x1b[2J\x1b[Hsomething else"); });
     await page.waitForTimeout(300);
     await box.pressSequentially("/m", { delay: 60 });
     ok("says why there is no list", await until(() => page.getByRole("status").filter({ hasText: "couldn't be read" }).isVisible(), 6));
@@ -1168,7 +1327,8 @@ await Promise.all([
     await page.waitForTimeout(1500);
     ok("and still stays in the chat", (await box.isVisible()) && (await open.isVisible()));
     await show(`❯ /model\r\n  ⎿  Set model to One\r\n\r\n${line}\r\n❯ \r\n${line}`);
-    ok("shows what came of it", await until(() => page.locator("[data-command]").getByText("Set model to One").isVisible(), 4));
+    // The Mac that runs the checks can be so slow that it takes longer than 4 seconds.
+    ok("shows what came of it", await until(() => page.locator("[data-command]").getByText("Set model to One").isVisible(), 15));
   }),
 
   // Nothing was asked yet, so nothing can be lost.
@@ -1280,6 +1440,23 @@ await Promise.all([
     for (let i = 0; i < 6; i++) { await box.pressSequentially("line " + i); await box.press("Shift+Enter"); }
     await page.waitForTimeout(300);
     ok("and stays there while the box grows", (await left()) <= 3, await left());
+    // The box is measured with each letter. The chat must not move with that, not even for a moment.
+    const moves = await page.evaluate(async () => {
+      const chat = [...document.querySelectorAll(".reynr-chat")].find((e) => e.clientHeight);
+      const seen = [];
+      const note = () => seen.push(Math.round(chat.scrollHeight - chat.scrollTop - chat.clientHeight));
+      chat.addEventListener("scroll", note);
+      for (const letter of "several letters") {
+        document.execCommand("insertText", false, letter);
+        await new Promise((r) => setTimeout(r));
+        note();
+        await new Promise((r) => requestAnimationFrame(r));
+        note();
+      }
+      chat.removeEventListener("scroll", note);
+      return seen.filter((px) => px > 3);
+    });
+    ok("no letter moves it", moves.length === 0, moves);
     await box.fill("");
     await page.waitForTimeout(300);
     ok("and when it is small again", (await left()) <= 3, await left());
@@ -1367,6 +1544,132 @@ await Promise.all([
     ok("the first says it was stopped", all[0].includes("You stopped it"), all[0]);
     ok("one that only ended does not", all[1].includes("Ended without an answer"), all[1]);
     ok("the last one says it without a next message", all[2].includes("You stopped it"), all[2]);
+  }),
+
+  // A path that was let go over the message box belongs to the text like one that was typed.
+  test("path-in-box", {}, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    const send = page.getByRole("button", { name: "Send", exact: true }).filter({ visible: true });
+    const height = () => box.evaluate((b) => b.offsetHeight);
+    const low = await height();
+    const drop = async () => {
+      const from = await page.getByText("package.json", { exact: true }).filter({ visible: true }).first().boundingBox();
+      const to = await box.boundingBox();
+      await box.evaluate((b) => {
+        window.__carets = [];
+        const end = performance.now() + 900;
+        const look = () => { window.__carets.push([b.selectionStart, b.value.length, document.activeElement === b].join()); if (performance.now() < end) requestAnimationFrame(look); };
+        look();
+      });
+      await page.mouse.move(from.x + 5, from.y + 5);
+      await page.mouse.down();
+      await page.mouse.move(to.x + 60, to.y - 60, { steps: 4 });
+      await page.mouse.up();
+      await until(async () => (await box.inputValue()).includes("package.json"));
+      await page.waitForTimeout(900);
+      return page.evaluate(() => window.__carets.filter((c, i, all) => c !== all[i - 1]));
+    };
+    const carets = await drop();
+    const written = await box.inputValue();
+    ok("the cursor goes behind it at once", carets.every((c) => { const [at, length] = c.split(",").map(Number); return at === length; }), carets);
+    ok("it can be sent", await send.isEnabled(), written);
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    ok("taken out, there is nothing to send", await until(() => send.isDisabled(), 2));
+    await page.waitForTimeout(1200);
+    ok("it stays out", (await box.inputValue()) === "", await box.inputValue());
+    ok("and the box is as low as before", (await height()) === low, [low, await height()]);
+    // With words in front, only the path is taken out again.
+    await page.keyboard.type("look at");
+    const after = await drop();
+    ok("behind words the cursor does not jump either", after.every((c) => { const [at, length] = c.split(",").map(Number); return at === length; }), after);
+    const whole = await box.inputValue();
+    ok("the words stay in front of it", /^look at \S*package\.json $/.test(whole), whole);
+    for (let i = whole.length; i > "look at".length; i--) await page.keyboard.press("Backspace");
+    await page.waitForTimeout(1200);
+    ok("then only the words are left", (await box.inputValue()) === "look at", await box.inputValue());
+    // Long ones make the box higher, and it comes down again.
+    for (let i = 0; i < 4; i++) await drop();
+    const high = await height();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    ok("a high box comes down again", high > low && (await until(async () => (await height()) === low, 2)), [low, high, await height()]);
+  }),
+
+  // Folded, a project says how many tasks it has, right in front of its button for a new one.
+  test("folded-count", {}, async (t) => {
+    const { page, ok } = t;
+    const project = page.locator('aside [data-order="p1"]');
+    await project.locator('button[title="Collapse"]').first().click();
+    const count = project.locator("[data-task-count]");
+    await count.waitFor();
+    const gap = async () => {
+      const [a, b] = [await count.boundingBox(), await project.getByRole("button", { name: /New task/i }).first().boundingBox()];
+      return [Math.round(a.x), Math.round(b.x - a.x - a.width)];
+    };
+    const before = await gap();
+    ok("the number is next to the button", before[1] >= 0 && before[1] <= 6, before);
+    ok("and says what it counts", /^\d+ tasks$/.test(await count.getAttribute("title")), await count.getAttribute("title"));
+    await project.hover();
+    await page.waitForTimeout(300);
+    ok("it stays there under the pointer", (await gap()).join() === before.join(), [before, await gap()]);
+  }),
+
+  // The button of a suggestion takes room next to the text. Once it has gone, the text needs fewer lines.
+  test("box-height", { setup: `window.__demo.metas[2].status.status = "done"; const rule = "─".repeat(60); window.__demo.screens.s3 = "\\x1b[2J\\x1b[H" + rule + "\\r\\n❯ \\x1b[7mr\\x1b[27m\\x1b[2mun the tests\\x1b[0m\\r\\n" + rule;` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    const use = page.getByRole("button", { name: "Tab to use" });
+    const sizes = () => box.evaluate((b) => { const now = b.offsetHeight, style = b.style.height; b.style.height = "auto"; const needs = b.scrollHeight; b.style.height = style; return [now, needs]; });
+    const wrong = [];
+    let seen = 0;
+    for (let n = 50; n <= 110; n += 6) {
+      await box.fill("");
+      if (await until(() => use.isVisible(), 3)) seen++;
+      await box.fill("word ".repeat(40).slice(0, n));
+      await painted(page);
+      const [now, needs] = await sizes();
+      if (now !== needs) wrong.push([n, now, needs]);
+    }
+    ok("the suggestion was there each time", seen === 11, seen);
+    ok("the box is as high as its text", wrong.length === 0, wrong);
+    await box.fill("word ".repeat(30));
+    const before = (await sizes())[0];
+    await page.setViewportSize({ width: 980, height: 780 });
+    ok("also after its width has changed", await until(async () => { const [now, needs] = await sizes(); return now === needs && now !== before; }, 3), [before, await sizes()]);
+  }),
+
+  // A question beside the work stands below it, where it was asked. The work goes on above.
+  test("aside-order", { setup: `const T = (s) => new Date(Date.now() + s * 1000).toISOString();
+    const step = { kind: "run", label: "sleep 10", detail: null, at: T(-20), ended: null, failed: false };
+    window.__demo.metas[2].command = "omp"; window.__demo.metas[2].status.status = "working";
+    window.__demo.talk = [{ prompt: "Wait a while", reply: "", at: T(-20), ended: T(-5), tools: 1, steps: [step], helpers: [], from: 1 }, { prompt: "? what now", reply: "I am waiting", at: T(-8), ended: T(-6), tools: 0, steps: [], helpers: [], from: 2, aside: true }];` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    const all = () => page.locator(".reynr-chat article").allInnerTexts();
+    await page.getByText("I am waiting").waitFor();
+    const [work, aside] = await all();
+    ok("the work comes first and goes on", work.includes("Wait a while") && /Working/.test(work), work);
+    ok("the question is below it and does not work", aside.includes("? what now") && !/Working|Ended|Went on|stopped/.test(aside), aside);
+    const seen = await page.locator(".reynr-chat").evaluate((p) => { const top = p.getBoundingClientRect(); return [...p.querySelectorAll("article")].map((a) => { const r = a.getBoundingClientRect(); return r.bottom > top.top + 20 && r.top < top.bottom - 20; }); });
+    ok("both are in view", seen.every(Boolean), seen);
+    await page.evaluate(() => { const d = window.__demo; const now = new Date().toISOString(); d.talk = [{ ...d.talk[0], reply: "Waited long enough", ended: now, steps: d.talk[0].steps.map((s) => ({ ...s, ended: now })) }, d.talk[1]]; });
+    ok("its answer comes above the question", await until(async () => (await all())[0].includes("Waited long enough")), await all());
+  }),
+
+  // A restart cut the work off. The chat must not look as if the agent had answered.
+  test("restart-cut", { setup: `window.__demo.metas[2].status.status = "idle"; const T = (s) => new Date(1767000000000 + s * 1000).toISOString();
+    const one = (i, more) => ({ prompt: "Question " + i, reply: "", at: T(i * 100), ended: T(i * 100 + 1), tools: 1, steps: [{ kind: "run", label: "sleep", detail: null, at: T(i * 100), ended: T(i * 100 + 1), failed: false }], helpers: [], from: i * 100, stopped: true, lost: true, ...more });
+    window.__demo.talk = [one(1, { cut: true }), one(2, { reply: "Half of it" })];` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    await page.getByText("Question 2").waitFor();
+    const all = await page.locator(".reynr-chat article").allInnerTexts();
+    ok("an earlier one says what stopped it", all[0].includes("Interrupted by a restart") && !all[0].includes("You stopped it") && !all[0].includes("continue"), all[0]);
+    ok("the last one also how to go on", all[1].includes("Half of it") && all[1].includes("Send 'continue'"), all[1]);
   }),
 
   // Markdown has no way to break a line in a table, so models write <br>.
@@ -1621,6 +1924,8 @@ await Promise.all([
     const first = await grow(2);
     ok("the question comes into view", first.n === 2 && first.left < 3 && first.question >= 0, first);
     const many = await grow(40);
+    // Tells a page that was only slow from one that stopped following.
+    if (many.left >= 3) many.later = await until(async () => (await at()).left < 3, 4);
     ok("the steps are followed", many.left < 3 && many.question < -100, many);
     await page.locator(".reynr-chat").hover();
     await page.mouse.wheel(0, -300);
@@ -1727,6 +2032,62 @@ await Promise.all([
     // Without WebGL the terminal writes its rows as elements.
     const rows = page.locator(".xterm-rows").filter({ visible: true, hasText: "Built the sign-in screen." });
     ok("the terminal still shows its text", await until(async () => (await rows.count()) === 1, 10), await rows.count());
+  }),
+
+  // Commits, branches and a task's folder around the three records of the demo.
+  test("graph", {
+    setup: `const s = Math.floor(Date.now()/1000), c = (id, ago, parents, title, more) => ({ id: id.repeat(40), parents: parents.map((p) => p.repeat(40)), time: s - ago*60, title, author: "Minsu", mine: true, refs: [], turns: [], ...more });
+      const F = __demo.turns[2].files;
+      __demo.commitFiles = { ["b".repeat(40)]: { files: F.slice(0, 1) }, ["d".repeat(40)]: { files: F } };
+      __demo.graph = () => ({ more: true,
+        commits: [
+          c("a", 8, ["b"], "Show the price with tax", { refs: [{ name: "feature/pay", kind: "branch" }], author: "Jiwoo", mine: false }),
+          c("b", 10, ["d"], "Add the sign-in screen", { refs: [{ name: "main", kind: "branch" }], turns: [{ ref_name: "refs/reynr/turns/t1", whole: false }] }),
+          c("d", 50, ["e", "f"], "Merge the new layout", { refs: [{ name: "v1.2.0", kind: "tag" }] }),
+          c("f", 70, ["e"], "New layout"),
+          c("e", 90, ["0"], "Set up the project"),
+        ],
+        folders: [{ root: __demo.P, head: "b".repeat(40), branch: "main" }, { root: "/w/pay", head: "a".repeat(40), branch: "feature/pay" }],
+        running: [{ kind: "turn", title: "Fix the coupon", command: "codex", session: "s9", root: "/w/pay", started_ms: Date.now(), ended_ms: 0, files: 0, names: [], together: [], interrupted: false }] });`,
+  }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s1").click();
+    await t.button("History").click();
+    const graph = page.locator("[data-graph]");
+    await graph.waitFor();
+    const titles = () => graph.locator("[data-node] > button").evaluateAll((all) => all.map((b) => b.title));
+    const list = await titles();
+    const at = (x) => list.findIndex((y) => y.includes(x));
+    ok("what isn't committed is on top of its branch", at("Uncommitted changes") >= 0 && at("Uncommitted changes") < at("checkout.ts") && at("checkout.ts") < at("Pricing.tsx") && at("Pricing.tsx") < at("Add the sign-in screen"), list);
+    ok("the work that goes on is on its own branch", at("Fix the coupon") >= 0 && at("Fix the coupon") < at("Show the price with tax"), list);
+    ok("a task that was committed is in its commit only", !list.some((x) => x.startsWith("login")), list);
+    ok("shows branches and tags", /main/.test(await graph.innerText()) && /v1\.2\.0/.test(await graph.innerText()));
+    const colors = await graph.locator("svg path[d*='V']").evaluateAll((all) => [...new Set(all.map((e) => getComputedStyle(e).stroke))]);
+    ok("every branch has a colour of its own", colors.length >= 3, colors);
+    if (pictures) await page.screenshot({ path: join(pictures, "graph-view.png") });
+    const row = (x) => graph.locator("[data-node]").filter({ has: page.locator(`button[title*="${x}"]`) }).first();
+    await row("Add the sign-in screen").locator("button").first().click();
+    ok("opens the files of a commit", await until(async () => (await t.calls("git_checkpoint_changes")).some((c) => c.refName === "b".repeat(40) && !c.since)));
+    await graph.getByText("Tasks in this commit").waitFor();
+    await graph.locator('button[title*="Show changed files"]').first().click();
+    await graph.getByRole("button", { name: "Undo only this task" }).waitFor();
+    if (pictures) await page.screenshot({ path: join(pictures, "graph-open.png") });
+    ok("nothing is wider than the panel", await graph.evaluate((e) => e.scrollWidth <= e.clientWidth), await graph.evaluate((e) => [e.scrollWidth, e.clientWidth]));
+    await graph.getByRole("button", { name: "Undo only this task" }).click();
+    ok("undoes one task of a commit", await until(async () => (await t.calls("git_undo_turn"))[0]?.refName === "refs/reynr/turns/t1"));
+    ok("the undo joins the graph", await until(async () => (await titles()).some((x) => x.startsWith("Undid"))));
+    await row("Merge the new layout").locator("button").first().click();
+    await row("Merge the new layout").locator('button[title*="Compare side by side"]').first().click();
+    ok("compares a file of a commit", await until(async () => (await t.calls("git_checkpoint_file")).some((c) => c.refName === "d".repeat(40))));
+    await page.getByText("Before the commit").waitFor();
+    await graph.getByRole("button", { name: "Show older commits" }).click();
+    ok("reads older commits", await until(async () => (await t.calls("git_graph")).some((c) => c.limit === 400)));
+    await page.getByRole("button", { name: "List", exact: true }).click();
+    ok("the list is still there", await until(async () => (await graph.count()) === 0 && (await page.locator('button[title*="Show changed files"]').count()) >= 3));
+    await page.reload();
+    await t.row("s1").click();
+    await t.button("History").click();
+    ok("the choice is kept", (await page.getByRole("button", { name: "List", exact: true }).getAttribute("aria-pressed")) === "true");
   }),
 
   test("tell-history", {}, async (t) => {

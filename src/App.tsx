@@ -339,14 +339,6 @@ export default function App() {
           list.map((s) => ({ ...s, reattached: true }))
         );
         setActiveProjectId((curr) => curr ?? mapped[0]?.projectId ?? null);
-
-        addToast({
-          projectId: mapped[0].projectId,
-          sessionId: mapped[0].id,
-          title: tr(langRef.current, `백그라운드 세션 ${mapped.length}개 복구됨`, `Restored ${mapped.length} background session(s)`),
-          body: tr(langRef.current, "앱을 닫은 동안 계속 실행되던 작업에 다시 연결했습니다.", "Reconnected to tasks that kept running while the app was closed."),
-          kind: "done",
-        });
       })
       .catch(() => {
         // Ignore if daemon is not available (e.g. browser preview)
@@ -753,7 +745,7 @@ export default function App() {
   const renewDaemon = async () => {
     const live = new Set((await listSessions()).map((m) => m.session_id));
     const conversations = await shownConversations(sessionsRef.current.filter((s) => live.has(s.id)));
-    await shutdownDaemon();
+    await shutdownDaemon(true);
     // The new process has to know this before the agents start.
     await setCollab(collabIds, settings.language === "ko", startRoles).catch(() => {});
     setSessions((prev) => prev.map((s) => (live.has(s.id) ? startedAgain(s, conversations.get(s.id)) : s)));
@@ -1862,7 +1854,7 @@ export default function App() {
                   onClick={(e) => {
                     if ((e.target as HTMLElement).closest("button, select")) return;
                     e.currentTarget.parentElement
-                      ?.querySelector<HTMLElement>(".xterm-helper-textarea")
+                      ?.querySelector<HTMLElement>(answers ? ".reynr-composer textarea" : ".xterm-helper-textarea")
                       ?.focus();
                   }}
                 >
@@ -2489,6 +2481,7 @@ export default function App() {
                       : null
                   }
                   onOpen={(path, checkpoint) => fileTabs.open(path, "diff", undefined, checkpoint)}
+                  onOpenNow={(path) => fileTabs.open(path, "diff")}
                   onSaved={(cp) => setHistoryFocus({ refName: cp.ref_name })}
                   onNotice={showNotice}
                   agents={sessions.filter((s) => replyCli(s.command)).map((s) => s.id)}

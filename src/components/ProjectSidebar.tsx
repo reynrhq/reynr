@@ -546,9 +546,6 @@ export function ProjectSidebar({
                     </div>
 
                     <div className="flex items-center gap-0.5 shrink-0">
-                      {!isExpanded && projSessions.length > 0 && (
-                        <span className="text-[11px] px-1 text-zinc-500">{projSessions.length}</span>
-                      )}
                       <button
                         type="button"
                         onClick={(e) => {
@@ -575,6 +572,12 @@ export function ProjectSidebar({
                       >
                         <LineIcon name="close" />
                       </button>
+                      {/* Next to the button that is always there: the two before it only show under the pointer. */}
+                      {!isExpanded && projSessions.length > 0 && (
+                        <span data-task-count className="text-[11px] px-1 text-zinc-500" title={isKo ? `작업 ${projSessions.length}개` : `${projSessions.length} task${projSessions.length === 1 ? "" : "s"}`}>
+                          {projSessions.length}
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={(e) => {

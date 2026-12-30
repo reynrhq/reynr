@@ -224,9 +224,9 @@ export function boxIsEmpty(sessionId: string, cli: CliId): boolean {
 const FRAME = /^[─╌━╭╮╰╯├┤│┃╹╻▄▀\s]*$/;
 /** Claude Code's note below its box that it goes on when the limit is over. Its Esc closes no list. */
 const GOES_ON_LATER = /^\s*Continuing automatically at .* esc to cancel\s*$/i;
-const WAY_OUT = /(\besc|⎋)\s+(to\s+)?(save & close|close|clear|cancel|back|go back|exit|deny|decline)\b/i;
+const WAY_OUT = /(\besc|⎋)\s+(to\s+)?(save & close|close|clear|cancel|back|go back|exit|deny|decline|use session)\b/i;
 /** The pages of omp, whose keys are cut off before the one that closes them in a narrow terminal. */
-const CUT_OFF = /^│ (?:\[?(?:[⏎⌫⌦↑↓←→␣⇥⎋⌃⌥]|F\d|PgUp)\S* .*…|\S+ → .*\[ .+ \].*)\s*│$/;
+const CUT_OFF = /^│ (?:\[?(?:[⏎⌫⌦↑↓←→␣⇥⎋⌃⌥]|F\d|PgUp)\S* .*…|(?:\S+ · )?\S+ → .*\[ .+ \].*)\s*│$/;
 /** A page of Claude Code that is longer than the terminal has its keys further down. */
 const GOES_ON = /^\s*▔{20,}\s*$[^▔]*\s{3}↓\s*$/m;
 
@@ -256,6 +256,15 @@ export function popupText(screen: string): string | null {
 export function listIsOpen(screen: string): boolean {
   const last = screen.split("\n").filter((l) => !FRAME.test(l) && !GOES_ON_LATER.test(l)).slice(-2);
   return popupText(screen) !== null || isCutOff(screen) || WAY_OUT.test(last.join(" ")) || GOES_ON.test(screen.trimEnd().split("\n").slice(-200).join("\n")) || CUT_OFF.test(last[last.length - 1]?.trim() ?? "");
+}
+
+/**
+ * What to recognise the conversation by. A list such as that of /resume names other conversations, so
+ * nothing of it says which one this is.
+ */
+export function conversationText(sessionId: string): string {
+  const screen = terminalText(sessionId);
+  return listIsOpen(screen) ? "" : screen;
 }
 
 /** What an arrow key sends in the mode the program chose. */

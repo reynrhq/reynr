@@ -1,9 +1,12 @@
+import { offersOf } from "../listHints";
 import { describe, expect, test, it } from "vitest";
-import { markItem, moreItems, readList, setScale, takeItem, trustedFolder, writeField, type CliList, type ListKey } from "../cliList";
+import { markItem, PAGE, readList, sameList, setScale, takeItem, trustedFolder, turnPage, writeField, type CliList, type ListKey } from "../cliList";
 import { readQuestion } from "../cliQuestion";
 import { usesTab } from "../screenKeys";
 import { listIsOpen, type ReplyCli } from "../terminalText";
 import questions from "./screens/questions.json";
+import steps from "./screens/copilot-models-steps.json";
+import ompLevels from "./screens/omp-levels.json";
 import screens from "./screens/lists.json";
 
 const read = (name: keyof typeof screens) => readList(screens[name], name.split(" ")[0] as ReplyCli);
@@ -152,12 +155,59 @@ describe("choosing", () => {
     expect(await markItem(models.read(), 1, models, soon)).toBe(true);
     expect(models.pressed).toEqual(["down"]);
   });
-  test("shows more only while there is more", async () => {
-    const t = terminal(read("codex /model")!);
-    t.list.below = false;
-    expect(await moreItems(t.read(), "down", t, soon)).toBe(true);
-    expect(t.pressed.every((k) => k === "down")).toBe(true);
-    expect(t.pressed).toHaveLength(7);
+  describe("nine at a time", () => {
+    /** A terminal with room for `room` of `count` choices, which moves on only when it has to. */
+    const long = (count: number, room: number, at = 0, says = true) => {
+      let from = Math.max(0, Math.min(at, count - room));
+      const pressed: ListKey[] = [];
+      return {
+        pressed,
+        read: (): CliList => ({ ...read("claude /resume")!, items: Array.from({ length: Math.min(room, count) }, (_, i) => ({ label: `c${from + i}`, note: "", checked: null, used: false })), current: at - from, above: !says || from > 0, below: !says || from + room < count }),
+        press: async (key: ListKey) => {
+          pressed.push(key);
+          at = key === "down" ? Math.min(count - 1, at + 1) : Math.max(0, at - 1);
+          if (at < from) from = at;
+          if (at >= from + room) from = at - room + 1;
+        },
+      };
+    };
+    const names = (p: { list: CliList; start: number }) => p.list.items.slice(p.start, p.start + PAGE).map((i) => Number(i.label.slice(1)));
+    const range = (a: number, b: number) => Array.from({ length: b - a }, (_, i) => a + i);
+    for (const says of [true, false])
+      for (const [count, room] of [[40, 16], [40, 9], [40, 27], [12, 12], [18, 10], [40, 6], [10, 4]])
+        test(`reaches every one of ${count} once, with room for ${room}${says ? "" : ", when the end is not said"}`, async () => {
+          const t = long(count, room, 0, says);
+          let page = { list: t.read(), start: 0, end: false };
+          const size = Math.min(PAGE, room);
+          let last = -1;
+          for (let i = 0; i < 20 && last < count - 1; i++) {
+            const now = names(page);
+            expect(now[0]).toBeLessThanOrEqual(last + 1);
+            expect(now).toEqual(range(now[0], now[0] + now.length));
+            if (now.at(-1)! < count - 1) expect(now).toEqual(range(last + 1, last + 1 + size));
+            last = now.at(-1)!;
+            if (last < count - 1) page = (await turnPage(page.list, page.start, "down", t, soon))!;
+          }
+          expect(last).toBe(count - 1);
+          let first = names(page)[0];
+          for (let i = 0; i < 20 && first > 0; i++) {
+            page = (await turnPage(page.list, page.start, "up", t, soon))!;
+            expect(names(page).at(-1)! + 1).toBeGreaterThanOrEqual(first);
+            expect(names(page)).toHaveLength(size);
+            expect(names(page)[0]).toBeLessThan(first);
+            first = names(page)[0];
+          }
+          expect(first).toBe(0);
+        });
+    test("turns within what the terminal shows without a key", async () => {
+      const t = long(18, 18);
+      expect(names((await turnPage(t.read(), 0, "down", t, soon))!)).toEqual(range(9, 18));
+      expect(t.pressed).toEqual([]);
+    });
+    test("says so when there was nothing further", async () => {
+      const t = long(9, 9, 0, false);
+      expect(await turnPage(t.read(), 0, "down", t, soon)).toMatchObject({ start: 0, end: true });
+    });
   });
   test("sends what was written only when the terminal shows exactly that", async () => {
     const t = terminal(read("claude /add-dir")!);
@@ -214,4 +264,152 @@ it("reads all models of omp whichever is marked, with the line it draws below th
     expect(list.items.map((i) => i.label)).toEqual(["fake-1", "fake-2"]);
     expect([list.current, list.above, list.below]).toEqual([marked, false, false]);
   }
+});
+
+describe("what a list can do besides choosing", () => {
+  const offers = (name: keyof typeof screens) => read(name)!.actions.map((a) => [a.ko, a.press]);
+  const only = (name: keyof typeof screens) => read(name)!.terminalOnly.map((h) => h.ko);
+  test("the conversations of Claude Code, also when there are none here", () => {
+    expect(offers("claude /resume")).toEqual([["모든 프로젝트 보기", "\x01"], ["현재 브랜치만 보기", "\x02"]]);
+    expect(only("claude /resume")).toEqual(["미리보기", "이름 바꾸기", "검색"]);
+    expect(read("claude /resume none")).toMatchObject({ kind: "read", about: "  No sessions in this project yet" });
+    expect(offers("claude /resume none")).toEqual(offers("claude /resume"));
+    expect(offers("claude /resume all").map(([ko]) => ko)).toEqual(["이 프로젝트만 보기", "현재 브랜치만 보기"]);
+    expect(offers("claude /resume branch").map(([ko]) => ko)).toEqual(["모든 프로젝트 보기", "모든 브랜치 보기"]);
+  });
+  test("other pages of Claude Code", () => {
+    expect(offers("claude /status")).toEqual([["이전 탭", "left"], ["다음 탭", "right"]]);
+    expect(offers("claude /theme")).toEqual([["코드 색 끄기", "\x14"]]);
+    expect(offers("claude /theme plain")).toEqual([["코드 색 켜기", "\x14"]]);
+    expect(offers("claude /effort")).toEqual([["Ultracode 켜기", "\t"]]);
+    expect(offers("claude /effort ultra")).toEqual([["Ultracode 끄기", "\t"]]);
+    expect(offers("claude /model")).toEqual([]);
+  });
+  test("the other CLIs", () => {
+    expect(offers("codex /resume")).toEqual([["폴더 범위 바꾸기 (Cwd / All)", "right"]]);
+    // As Codex 0.180.0 writes it from about 120 columns on.
+    const wide = ["enter resume   ⌃a archive   esc exit   ⌃c exit   tab focus sort/filter   ←/→ change option", "⌃o comfortable view   ⌃t transcript   ⌃e expand   ↑/↓ browse"];
+    expect(offersOf("codex", wide, []).actions.map((a) => a.id)).toEqual(["folders"]);
+    // Nothing that can't be taken back becomes a button.
+    expect(only("codex /resume")).toContain("보관");
+    expect(offers("copilot /model")).toEqual([["묶는 기준: recommended", "\x1b[Z"], ["모델 다시 찾기", "\x12"]]);
+    expect(offers("copilot /resume")).toEqual([["새로 고침", "r"], ["정렬: last used", "s"]]);
+    expect(offers("copilot /tasks")).toEqual([["단계: current", "a"], ["끝난 것: hidden", "f"]]);
+    expect(offers("copilot sandbox")).toEqual([["다음 탭", "\t"]]);
+    expect(offers("omp /resume")).toEqual([["모든 프로젝트 보기", "\t"]]);
+    expect(offers("omp /resume all")).toEqual([["이 폴더만 보기", "\t"]]);
+    // The folder below a conversation can't be chosen.
+    expect(labels(read("omp /resume all"))).toHaveLength(1);
+    expect(read("omp /resume all")?.items[0].note).toMatch(/\/work\//);
+    expect(only("omp /resume")).toEqual(["지우기", "이름 바꾸기", "고정", "검색"]);
+  });
+  test("a question before the start offers nothing else", () => {
+    for (const name of ["claude trust", "codex trust", "copilot trust"] as const) expect(read(name)).toMatchObject({ actions: [], terminalOnly: [] });
+  });
+});
+
+test("Codex asks in which folder a conversation of another one goes on", () => {
+  const screen = `
+  Working directory · resume
+
+  Session = latest cwd recorded in the resumed session
+  Current = your current working directory
+
+› 1. Use session directory (/private/tmp/a/
+     home)
+  2. Use current directory (/private/tmp/a/home/work/
+     shop)
+  3. Always use session directory
+  4. Always use current directory
+
+  enter continue · esc use session · ⌃c quit`;
+  expect(listIsOpen(screen)).toBe(true);
+  expect(readList(screen, "codex")).toMatchObject({ kind: "list", title: "Working directory · resume", current: 0, actions: [], terminalOnly: [] });
+  expect(labels(readList(screen, "codex"))).toHaveLength(4);
+});
+
+describe("a list longer than the terminal", () => {
+  const names = (page: string) => read(page as keyof typeof screens)!.items.map((i) => /copy\d\d/.exec(i.label)?.[0] ?? i.label);
+  it("has each conversation of Claude Code once, with its time below it", () => {
+    for (const page of ["claude long top", "claude long middle", "claude long bottom", "claude short top", "claude short middle", "claude short bottom"]) {
+      const list = read(page as keyof typeof screens)!;
+      expect(names(page), page).toSatisfy((all: string[]) => all.length > 3 && new Set(all).size === all.length && all.every((n) => /^copy\d\d$/.test(n)));
+      expect(list.items.every((i) => /^\d seconds ago · main · /.test(i.note)), page).toBe(true);
+      expect([list.title, list.about], page).toEqual(["Resume session", ""]);
+      expect([list.above, list.below], page).toEqual([!page.endsWith("top"), true]);
+    }
+  });
+  it("is the same list wherever the mark is", () => {
+    const top = screens["claude short top"];
+    const next = top.replace("(1 of 39)", "(2 of 39)").replace("❯ copy39", "  copy39").replace("    copy38", "  ❯ copy38");
+    expect(sameList(readList(top, "claude"), readList(next, "claude"))).toBe(true);
+    expect(readList(next, "claude")!.current).toBe(1);
+  });
+  it("of omp has no bar in its words", () => {
+    const list = read("omp long top" as keyof typeof screens)!;
+    expect(list.items).toHaveLength(27);
+    expect(list.items.every((i) => !/[│█]/.test(i.label + i.note))).toBe(true);
+    expect([list.above, list.below]).toEqual([true, false]);
+  });
+  it("of Copilot is read as the short one is", () => {
+    expect(names("copilot long top")).toHaveLength(26);
+    expect(read("copilot long bottom" as keyof typeof screens)).toMatchObject({ kind: "list", current: 25, below: true });
+  });
+});
+
+// From the real Copilot with a made-up account. Only the group of Fusion is put together from how it
+// draws that, since the account would need to have it.
+describe("the models of an account in Copilot", () => {
+  const usable = ["Claude Sonnet 5.5 (default)", "Claude Opus 5.5", "Claude Haiku 5", "GPT-5.4", "GPT-5.4 mini"];
+  it("are all there, without the names of the columns and groups", () => {
+    const list = read("copilot models")!;
+    expect(labels(list)).toEqual(usable);
+    expect(list).toMatchObject({ kind: "list", title: "Select model", current: 0, above: false });
+    expect(list.items[0]).toMatchObject({ used: true, note: "1x     Medium" });
+    expect(labels(read("copilot models wide"))).toEqual(usable);
+    expect(read("copilot models wide")!.below).toBe(false);
+  });
+  it("come below Fusion, which stands alone in the first group", () => {
+    const list = read("copilot models fusion")!;
+    expect(labels(list)).toEqual(["Copilot Fusion", ...usable]);
+    expect(list).toMatchObject({ title: "Select model", current: 0 });
+    expect(list.items[0]).toMatchObject({ used: true, note: "Standard" });
+  });
+  it("go on above and below in a small window, up to those that can't be used", () => {
+    expect(read("copilot models middle")).toMatchObject({ above: true, below: true });
+    expect(read("copilot models end")).toMatchObject({ above: true, below: false });
+    expect(labels(read("copilot models end"))!.at(-1)).toBe("GPT-5.4 mini");
+  });
+  // A small window: one screen for each step down. The list moves under the mark, which stays in the middle.
+  const window = () => {
+    let at = 0;
+    return {
+      read: () => readList(steps[at], "copilot"),
+      press: async (key: ListKey) => void (at = Math.max(0, Math.min(steps.length - 1, at + (key === "down" ? 1 : key === "up" ? -1 : 0)))),
+    };
+  };
+  it("are turned page by page to the last one, none left out", async () => {
+    const terminal = window();
+    let at = { list: terminal.read()!, start: 0 };
+    const seen = () => labels(at.list)!.slice(at.start, at.start + PAGE);
+    const all = seen();
+    for (let next; (next = await turnPage(at.list, at.start, "down", terminal, async () => {})); ) all.push(...((at = next), seen()));
+    expect(all).toHaveLength(22);
+    expect(new Set(all).size).toBe(22);
+    expect(all.at(-1)).toBe("GPT-5.4 mini");
+    const back = [...seen()];
+    for (let next; at.list.above && (next = await turnPage(at.list, at.start, "up", terminal, async () => {})) && !next.end; ) back.unshift(...((at = next), seen()));
+    expect(back).toEqual(all);
+  });
+  it("can be marked also where the list moves", async () => {
+    const terminal = window();
+    const list = terminal.read()!;
+    expect(await markItem(list, 6, terminal, async () => {})).toBe(true);
+    const now = terminal.read()!;
+    expect(now.items[now.current].label).toBe(list.items[6].label);
+  });
+});
+
+it("knows that omp still asks how much a model shall think", () => {
+  for (const [name, screen] of Object.entries(ompLevels)) expect(listIsOpen(screen), name).toBe(true);
 });

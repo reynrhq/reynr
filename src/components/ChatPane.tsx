@@ -20,7 +20,7 @@ import { placed, resultText, stoppedText, useCommandNotes, watchCommand, type Co
 import { isEmpty } from "../lib/renew";
 import { noteTakenBack, withoutTakenBack } from "../lib/takenBack";
 import { whyStopped } from "../lib/failure";
-import { answerOf, partsOf, wentOnWith } from "../lib/turns";
+import { answerOf, latestTurn, nextTurn, partsOf, wentOnWith } from "../lib/turns";
 import { isHeld } from "../lib/heldMessage";
 import { beginsWithin, keepSent, sentTo, stillPending, type SentMessage } from "../lib/sentMessages";
 import { usePinnedAnswer } from "../lib/pinnedAnswer";
@@ -98,6 +98,7 @@ export default function ChatPane({
   const replies = useConversation({ sessionId, cli, cwd, status }, true, REFRESH_MS);
   const recorded = replies?.turns ?? [];
   const turns = withoutTakenBack(sessionId, recorded);
+  const latest = latestTurn(turns);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const lastRef = useRef<HTMLElement | null>(null);
   // One that is taken back is no reason to move the page.
@@ -211,6 +212,8 @@ export default function ChatPane({
   const noted = useCommandNotes(sessionId);
   const notes = useMemo(() => placed(noted, turns), [noted, turns]);
   const openCommand = notes.find((n) => n.open)?.command ?? null;
+  const pageOpen = useRef(false);
+  pageOpen.current = isPage(list, openCommand);
   // A command that was dealt with is not waited for.
   useEffect(() => {
     const left = sentTo(sessionId).filter((m) => !notes.some((n) => n.command === m.text && n.after === m.after));
@@ -450,29 +453,35 @@ export default function ChatPane({
             {!replies?.more && <CommandNotes lang={lang} notes={notes.filter((n) => !n.open && n.after === null)} />}
             {turns.map((turn, i) => {
               const last = i === turns.length - 1;
+              const current = turn === latest;
+              const next = turn.aside ? undefined : nextTurn(turns, turn);
+              // Asked while the agent worked. The work above it stays in view, so it does not fill the page.
+              const beside = turn.aside && !!latest && ((working && !starting) || (latest.ended ?? "") > (turn.at ?? ""));
               return (
                 <article
                   key={turn.prompt ? turn.from : "start"}
                   ref={last ? lastRef : undefined}
                   data-from={turn.from}
-                  className={`group/turn pt-9 ${last ? "min-h-full pb-12" : "pb-3"}`}
+                  className={`group/turn pt-9 ${last ? `${beside ? "" : "min-h-full"} pb-12` : "pb-3"}`}
                 >
                   <Asked lang={lang} text={turn.prompt} />
                   {partsOf(turn).map((part, n, parts) => {
                     // Answers after which it worked on stay as they are, with what it does now below them.
                     const newest = n === parts.length - 1;
+                    // A line on the way needs no buttons. It can be selected like any other text.
+                    const remark = !!part.remark && !part.reply.includes("\n") && part.reply.length <= 240;
                     return (
                       <div key={n} data-part={n} className={n > 0 && (part.reply || part.steps.length > 0) ? "mt-5" : undefined}>
                         <WorkSummary
                           lang={lang}
                           turn={part}
-                          restedAt={newest && last ? restedAt : null}
-                          working={newest && last && !starting && (status === "working" || status === "blocked")}
+                          restedAt={newest && current ? restedAt : null}
+                          working={newest && current && !starting && (status === "working" || status === "blocked")}
                         />
                         {part.reply && (
                           <>
                             <Markdown text={part.reply} lang={lang} places={places} />
-                            <div className={`mt-1.5 -ml-2 flex transition-opacity ${(last && newest) || pin.isPinned(turn, n) ? "" : "opacity-0 group-hover/turn:opacity-100 focus-within:opacity-100"}`}>
+                            {(!remark || pin.isPinned(turn, n)) && <div className={`mt-1.5 -ml-2 flex transition-opacity ${((last || current) && newest) || pin.isPinned(turn, n) ? "" : "opacity-0 group-hover/turn:opacity-100 focus-within:opacity-100"}`}>
                               <CopyButton text={part.reply} lang={lang} label={tr(lang, "답변 복사", "Copy answer")} />
                               {turn.prompt && (
                                 <button
@@ -487,39 +496,46 @@ export default function ChatPane({
                                   <LineIcon name="pin" className={`w-3.5 h-3.5 ${pin.isPinned(turn, n) ? "fill-current" : ""}`} />
                                 </button>
                               )}
-                            </div>
+                            </div>}
                           </>
                         )}
                       </div>
                     );
                   })}
-                  {turn.reply
+                  {turn.waits && <StatusMark status="working" lang={lang} />}
+                  {turn.lost && !(current && working) ? (
+                    <p className="text-xs text-zinc-500">
+                      {current
+                        ? tr(lang, "다시 시작하면서 중단됐습니다. '계속해 줘'라고 보내면 이어서 합니다", "Interrupted by a restart. Send 'continue' to have it go on")
+                        : tr(lang, "다시 시작하면서 중단됐습니다", "Interrupted by a restart")}
+                    </p>
+                  ) : answerOf(turn)
                     ? turn.cut &&
-                      wentOnWith(turn, turns[i + 1]) && (
+                      wentOnWith(turn, next) && (
                         <p className="text-xs text-zinc-500">{tr(lang, "답변을 멈추고 아래 지시로 이어졌습니다", "Stopped here to go on with the message below")}</p>
                       )
-                    : !answerOf(turn) &&
-                      (last ? !!turn.stopped && !working : true) && (
+                    : !turn.waits &&
+                      (current ? !!turn.stopped && !working : true) && (
                         <p className="text-xs text-zinc-500">
-                          {wentOnWith(turn, turns[i + 1])
+                          {wentOnWith(turn, next)
                             ? tr(lang, "아래 지시로 이어졌습니다", "Went on with the message below")
                             : turn.stopped
                               ? tr(lang, "중단했습니다", "You stopped it")
                               : tr(lang, "답변 없이 끝났습니다", "Ended without an answer")}
                         </p>
                       )}
-                  <TurnChanges
+                  {!turn.aside && <TurnChanges
                     lang={lang}
                     sessionId={sessionId}
                     cli={cli}
                     cwd={cwd}
                     turn={turn}
-                    near={turns.slice(Math.max(0, i - 5), i + 6)}
-                    finished={!last || (status !== "working" && status !== "blocked")}
+                    near={turns.slice(Math.max(0, i - 5), i + 6).filter((t) => !t.aside)}
+                    finished={!current || (status !== "working" && status !== "blocked")}
                     agentBusy={agentBusy}
                     onOpen={onOpenChange}
                     onChanged={onChanged}
-                  />
+                  />}
                   <CommandNotes lang={lang} notes={notes.filter((n) => !n.open && n.after === turn.at)} />
                 </article>
               );
@@ -601,7 +617,8 @@ export default function ChatPane({
           read={read}
           command={openCommand}
           onShowTerminal={onShowTerminal}
-          onDone={() => setListDone((n) => n + 1)}
+          // A page that takes its place has the keyboard then.
+          onDone={() => !pageOpen.current && setListDone((n) => n + 1)}
         />
       )}
       {isPage(list, openCommand) && (
@@ -610,13 +627,13 @@ export default function ChatPane({
       {status === "blocked" && !isShown(list) && !isPage(list, openCommand) && (
         <QuestionCard lang={lang} sessionId={sessionId} cli={cli} message={statusMessage} onShowTerminal={onShowTerminal} onDone={() => setListDone((n) => n + 1)} />
       )}
-      {status === "failed" && <WhyStopped lang={lang} read={() => whyStopped(sessionId, cli, statusMessage)} reply={turns[turns.length - 1]?.reply ?? ""} />}
+      {status === "failed" && <WhyStopped lang={lang} read={() => whyStopped(sessionId, cli, statusMessage)} reply={latest ? answerOf(latest) : ""} />}
       <Composer
         lang={lang}
         sessionId={sessionId}
         cli={cli}
         status={status}
-        asked={[...pending.map((m) => m.text), ...turns.slice(-1).map((t) => t.prompt)]}
+        asked={[...pending.map((m) => m.text), ...(latest ? [latest.prompt] : [])]}
         onTakenBack={(text) => {
           noteTakenBack(sessionId, text);
           setSent([]);

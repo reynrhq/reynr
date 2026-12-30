@@ -57,6 +57,86 @@ fn login_shell_path() -> Option<OsString> {
     }
 }
 
+/// Where the CLIs keep their files, when the user has moved them.
+const CLI_DIRS: [&str; 4] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "PI_CODING_AGENT_DIR"];
+
+/// What follows `REYNR:NAME=` in what the shell wrote. Its settings may write lines of their own.
+#[cfg(not(target_os = "windows"))]
+fn dirs_in(output: &str) -> Vec<(String, PathBuf)> {
+    output
+        .lines()
+        .filter_map(|l| l.split_once("REYNR:")?.1.split_once('='))
+        .filter(|(name, dir)| CLI_DIRS.contains(name) && dir.starts_with('/'))
+        .map(|(name, dir)| (name.to_string(), PathBuf::from(dir)))
+        .collect()
+}
+
+/// A task runs in a shell that reads all settings of the user, while an app started from the Finder
+/// knows none of them. Only these names are asked for.
+#[cfg(not(target_os = "windows"))]
+fn shell_dirs() -> Vec<(String, PathBuf)> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+    // Written so that sh, zsh, bash and fish all understand it.
+    let ask: String = CLI_DIRS.iter().map(|n| format!("echo \"REYNR:{n}=${n}\";")).collect();
+    let mut cmd = Command::new(&shell);
+    cmd.args(["-l", "-i", "-c", &ask]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
+    let Ok(mut child) = cmd.spawn() else { return Vec::new() };
+    let Some(mut out) = child.stdout.take() else { return Vec::new() };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let mut part = [0u8; 4096];
+        while let Ok(n @ 1..) = out.read(&mut part) {
+            text.extend_from_slice(&part[..n]);
+            let last = format!("REYNR:{}=", CLI_DIRS[CLI_DIRS.len() - 1]);
+            let so_far = String::from_utf8_lossy(&text);
+            // Something the settings started may keep the output open.
+            if so_far.rfind(&last).is_some_and(|i| so_far[i..].contains('\n')) {
+                break;
+            }
+        }
+        let _ = tx.send(String::from_utf8_lossy(&text).into_owned());
+    });
+    let found = rx.recv_timeout(Duration::from_secs(6)).map(|t| dirs_in(&t)).unwrap_or_default();
+    let until = Instant::now() + Duration::from_millis(500);
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    found
+}
+
+/// The folder a CLI was told to use, by the settings of the user's shell or by those of the system.
+pub fn cli_dir(name: &str) -> Option<PathBuf> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        static DIRS: OnceLock<Vec<(String, PathBuf)>> = OnceLock::new();
+        // Commands that run inside a task, such as `reynr usage`, have the settings already.
+        if ASKS_SHELL.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Some((_, dir)) = DIRS.get_or_init(shell_dirs).iter().find(|(n, _)| n == name) {
+                return Some(dir.clone());
+            }
+        }
+    }
+    std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+static ASKS_SHELL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For the app and the daemon: asks the shell, before anything has to wait for it.
+pub fn look_up_dirs() {
+    ASKS_SHELL.store(true, std::sync::atomic::Ordering::Relaxed);
+    std::thread::spawn(|| cli_dir(CLI_DIRS[0]));
+}
+
 #[cfg(not(target_os = "windows"))]
 fn fallback_cli_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![
@@ -269,6 +349,13 @@ pub async fn npm_available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn finds_the_folders_in_what_the_shell_writes() {
+        let text = "Welcome!\nCODEX_HOME=/no\n\u{1b}[0mREYNR:CLAUDE_CONFIG_DIR=\nREYNR:CODEX_HOME=/a/my codex\nREYNR:PATH=/bin\nREYNR:COPILOT_HOME=relative\n";
+        assert_eq!(dirs_in(text), [("CODEX_HOME".to_string(), PathBuf::from("/a/my codex"))]);
+    }
 
     #[test]
     fn reads_the_models_the_clis_list() {

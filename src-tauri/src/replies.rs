@@ -5,9 +5,11 @@
 
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
 /// Only the end of a long conversation is read.
@@ -15,10 +17,14 @@ const MAX_TAIL_BYTES: u64 = 6 * 1024 * 1024;
 const MAX_TURNS: usize = 20;
 /// Looking for earlier turns stops here once there is something to show.
 const MAX_EARLIER_BYTES: u64 = 48 * 1024 * 1024;
+/// Newest conversations of a folder that are read each time. Older ones only when their end is on the screen.
 const MAX_CANDIDATES: usize = 12;
 /// Codex keeps every folder's conversations together, so more files have to be looked at.
 const MAX_CODEX_FILES: usize = 300;
 const MATCH_WORDS: usize = 40;
+/// A conversation with fewer words than this can be on a screen by chance.
+const FEW_WORDS: usize = 10;
+const SHORT_WORD: usize = 3;
 /// Of the steps of a turn only the latest are kept; `tools` still counts all of them.
 const MAX_STEPS: usize = 80;
 const MAX_HELPERS: usize = 12;
@@ -61,6 +67,8 @@ pub struct Helper {
 /// the background came to its end.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Answered {
+    /// Said on the way, before the next step, and not the end of an answer.
+    pub remark: bool,
     pub reply: String,
     pub at: Option<String>,
     pub ended: Option<String>,
@@ -86,10 +94,16 @@ pub struct ReplyTurn {
     pub cut: bool,
     /// The user stopped it, and nothing came after that.
     pub stopped: bool,
+    /// Not the user but a restart of the CLI stopped it.
+    pub lost: bool,
     /// Answers before `reply`. `tools` and `steps` are those after them.
     pub earlier: Vec<Answered>,
     /// When it went on after them.
     pub since: Option<String>,
+    /// Asked beside the conversation, which goes on without it (omp's `?` and `/btw`).
+    pub aside: bool,
+    /// An `aside` that is still being answered.
+    pub waits: bool,
 }
 
 impl ReplyTurn {
@@ -125,6 +139,8 @@ enum Entry {
     Done,
     /// Stopped by the user before the answer was complete.
     Stopped,
+    /// The CLI was started again. What it was doing before, if anything, has ended without an answer.
+    Restarted,
 }
 
 fn str_at<'a>(v: &'a Value, pointer: &str) -> &'a str {
@@ -144,6 +160,32 @@ fn typed_text(text: &str) -> Option<&str> {
         name.contains('_') || ADDED_TAGS.iter().any(|t| name.starts_with(t)) || ["skill", "INSTRUCTIONS", "inject", "btw"].contains(&name)
     });
     (!text.is_empty() && !added).then_some(text)
+}
+
+fn between<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let rest = text.split_once(&format!("<{tag}>"))?.1;
+    Some(rest.split_once(&format!("</{tag}>"))?.0)
+}
+
+/// The most of an output that is shown, in letters. Its end says how it went.
+const MAX_OUTPUT: usize = 8000;
+/// What a command wrote that the user ran with `!`, as a block of code.
+fn output_block(output: &str) -> Entry {
+    let output = output.trim_matches(['\n', '\r']).trim_end();
+    if output.is_empty() {
+        return Entry::Text("(no output)".to_string());
+    }
+    let cut = output.char_indices().rev().nth(MAX_OUTPUT - 1).map_or(0, |(at, _)| at);
+    let shown = &output[cut..];
+    let shown = if cut > 0 { format!("…\n{}", shown.split_once('\n').map_or(shown, |(_, rest)| rest)) } else { shown.to_string() };
+    let mut fence = "```".to_string();
+    while shown.contains(&fence) {
+        fence.push('`');
+    }
+    Entry::Text(format!("{fence}text\n{shown}\n{fence}"))
+}
+fn shell_command(command: &str) -> Entry {
+    Entry::Prompt(format!("!{}", command.trim()))
 }
 
 /// The first line of a text, short enough for one row.
@@ -226,10 +268,7 @@ fn step(id: &str, name: &str, input: &Value) -> Step {
 /// What the user wrote. Claude Code puts tags around pasted text and around its own commands.
 fn claude_prompt(text: &str) -> Option<String> {
     let text = text.trim();
-    let between = |tag: &str| {
-        let rest = text.split_once(&format!("<{tag}>"))?.1;
-        Some(rest.split_once(&format!("</{tag}>"))?.0.trim())
-    };
+    let between = |tag: &str| between(text, tag).map(str::trim);
     // A skill or a command of the user's own, which gets an answer. Built-in ones like /clear
     // begin with their name instead.
     if text.starts_with("<command-message>") {
@@ -277,6 +316,15 @@ fn claude_agent_entries(line: &Value) -> Vec<Entry> {
                 _ => Vec::new(),
             }
         }
+        // A command the user ran with `!`, and in the next line what it wrote.
+        "user" if content.as_str().is_some_and(|t| t.starts_with("<bash-input>")) => {
+            between(content.as_str().unwrap_or(""), "bash-input").map(shell_command).into_iter().collect()
+        }
+        "user" if content.as_str().is_some_and(|t| t.starts_with("<bash-stdout>")) => {
+            let text = content.as_str().unwrap_or("");
+            let part = |tag| between(text, tag).unwrap_or("").trim_end();
+            vec![output_block(&format!("{}\n{}", part("bash-stdout"), part("bash-stderr")))]
+        }
         "user" => {
             let blocks = content.as_array().map(Vec::as_slice).unwrap_or_default();
             let mut entries: Vec<Entry> = blocks
@@ -302,6 +350,10 @@ fn claude_agent_entries(line: &Value) -> Vec<Entry> {
             }
             entries
         }
+        // Not from the model: Claude Code fills the place of an answer that a restart cut off.
+        "assistant" if str_at(line, "/message/model") == "<synthetic>" && str_at(content, "/0/text") == "No response requested." => {
+            vec![Entry::Restarted]
+        }
         "assistant" => {
             let mut entries: Vec<Entry> = content
                 .as_array()
@@ -309,6 +361,10 @@ fn claude_agent_entries(line: &Value) -> Vec<Entry> {
                 .flatten()
                 .filter_map(|b| match str_at(b, "/type") {
                     "text" => Some(Entry::Text(str_at(b, "/text").to_string())),
+                    // Words for the user that Claude Code keeps as a summary. The terminal shows them as an answer.
+                    "thinking" if str_at(line, "/thinkingDisplay") == "updates" && !str_at(b, "/thinking").trim().is_empty() => {
+                        Some(Entry::Text(str_at(b, "/thinking").to_string()))
+                    }
                     "thinking" => Some(Entry::Think(str_at(b, "/thinking").to_string())),
                     "tool_use" => {
                         Some(Entry::Tool(step(str_at(b, "/id"), str_at(b, "/name"), &b["input"])))
@@ -348,6 +404,12 @@ fn codex_entries(line: &Value) -> Vec<Entry> {
     };
     let id = str_at(payload, "/call_id");
     match (str_at(payload, "/type"), str_at(payload, "/role")) {
+        ("message", "user") if texts("content", "input_text").iter().any(|t| t.starts_with("<user_shell_command>")) => {
+            let text = texts("content", "input_text").concat();
+            let result = between(&text, "result").unwrap_or("");
+            let output = result.split_once("Output:\n").map_or(result, |(_, output)| output);
+            vec![shell_command(between(&text, "command").unwrap_or("")), output_block(output), Entry::Done]
+        }
         ("message", "user") => {
             let typed: Vec<&str> = texts("content", "input_text")
                 .into_iter()
@@ -412,6 +474,13 @@ fn copilot_agent_entries(line: &Value) -> Vec<Entry> {
             entries.push(if asked { Entry::Asked } else { Entry::Done });
             entries
         }
+        "tool.user_requested" if str_at(data, "/toolName") == "local_shell" => {
+            vec![shell_command(str_at(data, "/arguments/command"))]
+        }
+        "tool.execution_complete" if data["isUserRequested"] == true => {
+            let output = data.pointer("/result/content").or(data.pointer("/error/message")).and_then(Value::as_str);
+            vec![output_block(output.unwrap_or("")), Entry::Done]
+        }
         "tool.execution_start" => {
             vec![Entry::Tool(step(id, str_at(data, "/toolName"), &data["arguments"]))]
         }
@@ -461,6 +530,9 @@ fn omp_entries(line: &Value) -> Vec<Entry> {
                 _ => entries.push(Entry::Done),
             }
             entries
+        }
+        "bashExecution" => {
+            vec![shell_command(str_at(message, "/command")), output_block(str_at(message, "/output")), Entry::Done]
         }
         "toolResult" => vec![Entry::ToolEnd {
             id: str_at(message, "/toolCallId").to_string(),
@@ -529,11 +601,12 @@ fn only_steps(steps: &mut Vec<Step>) {
     steps.drain(..steps.len().saturating_sub(MAX_STEPS));
 }
 
-/// It works on after a finished answer. That one stays as it was.
-fn keep_answer(turn: &mut ReplyTurn, (steps, letters, tools, ended): (usize, usize, usize, Option<String>), now: &Option<String>) {
+/// It works on after it said something. That stays as it was, whether it was a finished answer or not.
+fn keep_answer(turn: &mut ReplyTurn, (steps, letters, tools, ended): (usize, usize, usize, Option<String>), remark: bool, now: &Option<String>) {
     let later = turn.steps.split_off(steps.min(turn.steps.len()));
     let since = later.iter().find_map(|s| s.at.clone()).or(now.clone());
     turn.earlier.push(Answered {
+        remark,
         reply: turn.reply[..letters].to_string(),
         at: turn.since.take().or(turn.at.clone()),
         ended,
@@ -549,8 +622,12 @@ impl Reader {
     fn add(&mut self, line: &Value, parse: fn(&Value) -> Vec<Entry>) {
         let at = line["timestamp"].as_str().map(str::to_string);
         for entry in parse(line) {
-            let stopped = std::mem::replace(&mut self.stopped, matches!(entry, Entry::Stopped));
-            let finished = std::mem::replace(&mut self.done, matches!(entry, Entry::Done | Entry::Stopped)) && !stopped;
+            if matches!(entry, Entry::Restarted) && self.done {
+                continue;
+            }
+            let entry_stops = matches!(entry, Entry::Stopped | Entry::Restarted);
+            let stopped = std::mem::replace(&mut self.stopped, entry_stops);
+            let finished = std::mem::replace(&mut self.done, matches!(entry, Entry::Done) || entry_stops) && !stopped;
             if let Entry::Prompt(prompt) = entry {
                 self.tool_since_text = false;
                 self.answered = None;
@@ -568,13 +645,23 @@ impl Reader {
             let Some(turn) = self.turns.last_mut() else { continue };
             turn.ended = at.clone().or(turn.ended.take());
             if matches!(entry, Entry::Tool(_) | Entry::Asked) {
-                if let Some(answered) = self.answered.take() {
-                    keep_answer(turn, answered, &at);
+                let said = (!self.tool_since_text && !turn.reply.is_empty())
+                    .then(|| (turn.steps.len(), turn.reply.len(), turn.tools, turn.steps.last().and_then(|s| s.at.clone())));
+                let finished = self.answered.take();
+                let remark = finished.is_none();
+                if let Some(answered) = finished.or(said) {
+                    keep_answer(turn, answered, remark, &at);
                 }
             }
             match entry {
-                Entry::Stopped => turn.stopped = true,
-                Entry::Tool(_) | Entry::Text(_) | Entry::Asked => turn.stopped = false,
+                Entry::Stopped | Entry::Restarted => {
+                    turn.stopped = true;
+                    turn.lost = matches!(entry, Entry::Restarted);
+                }
+                Entry::Tool(_) | Entry::Text(_) | Entry::Asked => {
+                    turn.stopped = false;
+                    turn.lost = false;
+                }
                 _ => {}
             }
             match entry {
@@ -588,7 +675,9 @@ impl Reader {
                     turn.steps.push(Step { at: at.clone(), ..step });
                 }
                 Entry::ToolEnd { id, failed } => {
-                    if let Some(step) = turn.steps.iter_mut().rev().find(|s| s.id == id && !id.is_empty()) {
+                    // It may have been started before something that was said meanwhile.
+                    let before = turn.earlier.iter_mut().flat_map(|a| a.steps.iter_mut());
+                    if let Some(step) = before.chain(turn.steps.iter_mut()).rev().find(|s| s.id == id && !id.is_empty()) {
                         step.ended = at.clone();
                         step.failed = failed;
                     }
@@ -636,7 +725,11 @@ impl Reader {
         let turns = self.finish();
         let mut steps: Vec<Step> = Vec::new();
         for turn in &turns {
-            steps.extend(turn.earlier.iter().flat_map(|a| &a.steps).chain(&turn.steps).cloned());
+            for a in &turn.earlier {
+                steps.extend(a.steps.iter().cloned());
+                steps.push(Step { kind: "say", label: short(&a.reply), at: a.ended.clone(), ended: a.ended.clone(), ..Step::default() });
+            }
+            steps.extend(turn.steps.iter().cloned());
         }
         steps.drain(..steps.len().saturating_sub(MAX_STEPS));
         Helper {
@@ -687,6 +780,95 @@ fn read_earlier(id: String, path: &Path, parse: fn(&Value) -> Vec<Entry>, before
         }
         size *= 2;
     }
+}
+
+/// A file that long is not an answer.
+const MAX_ASIDE_BYTES: u64 = 1024 * 1024;
+/// One that was not finished by then never will be.
+const ASIDE_MS: i64 = 120_000;
+
+/// What the user asked omp with `?` or `/btw`: `<conversation>/btw-history/entry-*.json`.
+fn omp_asides(conversation: &Path) -> Vec<ReplyTurn> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    let mut asides: Vec<ReplyTurn> = fs::read_dir(conversation.with_extension("").join("btw-history"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json") && fs::metadata(p).is_ok_and(|m| m.len() <= MAX_ASIDE_BYTES))
+        .filter_map(|p| {
+            let entry: Value = serde_json::from_slice(&fs::read(p).ok()?).ok()?;
+            let asked = entry["createdAt"].as_i64()?;
+            let answer = str_at(&entry, "/answer").trim().to_string();
+            Some(ReplyTurn {
+                prompt: format!("? {}", text_at(&entry, "question")?),
+                waits: answer.is_empty() && entry["status"] != "complete" && now - asked < ASIDE_MS,
+                reply: answer,
+                at: Some(time_of(asked)),
+                ended: Some(time_of(entry["updatedAt"].as_i64().unwrap_or(asked))),
+                aside: true,
+                ..ReplyTurn::default()
+            })
+        })
+        .collect();
+    asides.sort_by(|a, b| a.at.cmp(&b.at));
+    asides
+}
+
+/// Puts them in the order in which they were asked. One that was asked while the agent worked comes after
+/// that turn, which goes on above it. `until`: the turns are an earlier page that ends there.
+fn put_asides(replies: &mut Replies, asides: Vec<ReplyTurn>, until: Option<&str>) {
+    if replies.more && replies.turns.is_empty() {
+        return;
+    }
+    let real = std::mem::take(&mut replies.turns);
+    // Of a turn that began before the part that was read, only the steps have a time.
+    let begins = real.first().and_then(|t| t.at.clone().or_else(|| t.steps.iter().find_map(|s| s.at.clone())));
+    let mut places: Vec<Vec<ReplyTurn>> = vec![Vec::new(); real.len() + 1];
+    for aside in asides {
+        if until.is_some_and(|until| aside.at.as_deref() >= Some(until)) || (replies.more && aside.at < begins) {
+            continue;
+        }
+        let place = real.iter().position(|t| t.at.is_some() && aside.at < t.at).unwrap_or(real.len());
+        // Earlier pages are read from the place of the first turn.
+        places[if replies.more { place.max(1) } else { place }].push(aside);
+    }
+    let mut from = 0;
+    let mut real = real.into_iter();
+    for asides in places {
+        // A line is longer than there are asides, so no two turns have the same place.
+        for mut aside in asides {
+            aside.from = from;
+            from += 1;
+            replies.turns.push(aside);
+        }
+        if let Some(turn) = real.next() {
+            from = turn.from + 1;
+            replies.turns.push(turn);
+        }
+    }
+}
+
+/// When the line at this place of the file was written.
+fn time_at(path: &Path, place: u64) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    file.seek(SeekFrom::Start(place)).ok()?;
+    let mut line = String::new();
+    BufReader::new(file.take(MAX_TAIL_BYTES)).read_line(&mut line).ok()?;
+    text_at(&serde_json::from_str(&line).ok()?, "timestamp")
+}
+
+fn with_asides(mut replies: Replies, command: &str, cwd: &str, before: Option<u64>) -> Replies {
+    if command != "omp" {
+        return replies;
+    }
+    let path = conversations(command, cwd, Some(&replies.id))
+        .and_then(|(_, files, _)| files.into_iter().find(|p| conversation_id(p).as_deref() == Some(&replies.id)));
+    if let Some(path) = path {
+        let until = before.and_then(|place| time_at(&path, place));
+        put_asides(&mut replies, omp_asides(&path), until.as_deref());
+    }
+    replies
 }
 
 fn text_at(v: &Value, key: &str) -> Option<String> {
@@ -806,7 +988,30 @@ fn letters(text: &str) -> String {
 
 /// How much of the end of a conversation is visible in the terminal, from 0 to 1. Only letters
 /// are compared: the CLI wraps lines and draws Markdown in its own way.
-fn on_screen(turns: &[ReplyTurn], screen: &str) -> f32 {
+fn on_screen(turns: &[ReplyTurn], screen: &Screen) -> f32 {
+    seen(&tail_words(turns), screen)
+}
+
+/// What the terminal shows, as `seen` compares it.
+struct Screen {
+    letters: String,
+    words: HashSet<String>,
+}
+
+impl Screen {
+    fn new(text: &str) -> Self {
+        Screen { letters: letters(text), words: text.split_whitespace().map(letters).collect() }
+    }
+
+    /// Whether these words are there. Each may be broken at the end of a line, so letters are enough where
+    /// there are many words. Of a few, the short ones must stand alone: "hi" is also in "anything".
+    fn has<'a>(&'a self, words: &'a [String]) -> impl Iterator<Item = bool> + 'a {
+        let few = words.len() < FEW_WORDS;
+        words.iter().map(move |w| if few && w.chars().count() <= SHORT_WORD { self.words.contains(w) } else { self.letters.contains(w.as_str()) })
+    }
+}
+
+fn tail_words(turns: &[ReplyTurn]) -> Vec<String> {
     // Short messages such as "yes" are the same in many conversations, so earlier turns count too.
     let mut tail: Vec<String> = Vec::new();
     for turn in turns.iter().rev() {
@@ -824,10 +1029,14 @@ fn on_screen(turns: &[ReplyTurn], screen: &str) -> f32 {
             break;
         }
     }
-    if tail.is_empty() {
+    tail
+}
+
+fn seen(words: &[String], screen: &Screen) -> f32 {
+    if words.is_empty() {
         return 0.0;
     }
-    tail.iter().filter(|w| screen.contains(w.as_str())).count() as f32 / tail.len() as f32
+    screen.has(words).filter(|there| *there).count() as f32 / words.len() as f32
 }
 
 fn newest_first(mut files: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -857,9 +1066,8 @@ fn claude_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
             _ => '-',
         })
         .collect();
-    let mut files = jsonl_in(&root.join("projects").join(&name));
-    files = newest_first(files);
-    files.truncate(MAX_CANDIDATES);
+    let mut files = newest_first(jsonl_in(&root.join("projects").join(&name)));
+    files.truncate(MAX_CODEX_FILES);
     files
 }
 
@@ -909,7 +1117,6 @@ fn codex_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
                     && !v["payload"]["parent_thread_id"].is_string()
             })
         })
-        .take(MAX_CANDIDATES)
         .collect()
 }
 
@@ -928,7 +1135,6 @@ fn copilot_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
         .filter(|path| {
             first_line(path).is_some_and(|v| same_folder(str_at(&v, "/data/context/cwd"), cwd))
         })
-        .take(MAX_CANDIDATES)
         .collect()
 }
 
@@ -959,13 +1165,12 @@ fn omp_files(root: &Path, cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
                         || fs::canonicalize(recorded).is_ok_and(|real| real == cwd)
                 })
         })
-        .take(MAX_CANDIDATES)
         .collect()
 }
 
 fn omp_home() -> Option<PathBuf> {
-    match std::env::var_os("PI_CODING_AGENT_DIR").filter(|v| !v.is_empty()) {
-        Some(dir) => Some(PathBuf::from(dir)),
+    match crate::cli::cli_dir("PI_CODING_AGENT_DIR") {
+        Some(dir) => Some(dir),
         None => Some(cli_home("", ".omp")?.join("agent")),
     }
 }
@@ -999,7 +1204,7 @@ fn pick(
     quick: bool,
     began: Began,
 ) -> Option<Replies> {
-    let screen = letters(screen);
+    let screen = Screen::new(screen);
     let older = |r: &Replies| {
         let last = r.turns.last().and_then(|t| millis_of(t.at.as_deref()?));
         began.at.is_some_and(|began| last.is_some_and(|last| last < began))
@@ -1016,8 +1221,8 @@ fn pick(
     let taken = |r: &Replies| began.taken.contains(&r.id);
     // All of the last message, which a similar one of another task has not.
     let asked = |r: &Replies| {
-        let words: Vec<_> = r.turns.last().map(|t| t.prompt.split_whitespace().map(letters).collect()).unwrap_or_default();
-        !words.is_empty() && words.iter().all(|w| screen.contains(w.as_str()))
+        let words: Vec<String> = r.turns.last().map(|t| t.prompt.split_whitespace().map(letters).filter(|w| !w.is_empty()).collect()).unwrap_or_default();
+        !words.is_empty() && screen.has(&words).all(|there| there)
     };
     let known_score = fallback.as_ref().map_or(0.0, |r| on_screen(&r.turns, &screen));
     let shown = fallback.is_some() && (quick || known_score >= ON_SCREEN);
@@ -1027,7 +1232,10 @@ fn pick(
         return fallback;
     }
     let mut best: Option<((bool, bool, bool, f32), Replies)> = None;
-    for path in files.into_iter().filter(|p| Some(p) != known.as_ref()) {
+    for (i, path) in files.into_iter().enumerate().filter(|(_, p)| Some(p) != known.as_ref()) {
+        if i >= MAX_CANDIDATES && seen(&last_words(&path, parse), &screen) < ON_SCREEN {
+            continue;
+        }
         let Some(replies) = load(&path) else { continue };
         let score = on_screen(&replies.turns, &screen);
         let (older, taken, asked) = (older(&replies), taken(&replies), asked(&replies));
@@ -1042,6 +1250,29 @@ fn pick(
         }
     }
     best.map(|(_, r)| r).or(fallback)
+}
+
+const MAX_GLANCE_BYTES: u64 = 256 * 1024;
+
+/// The words at the end of a conversation, as `on_screen` compares them. They are kept, because a
+/// folder can have hundreds of conversations that never change.
+fn last_words(path: &Path, parse: fn(&Value) -> Vec<Entry>) -> Vec<String> {
+    type Kept = HashMap<PathBuf, (Option<SystemTime>, u64, Vec<String>)>;
+    static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
+    let Ok(meta) = fs::metadata(path) else { return Vec::new() };
+    let (changed, len) = (meta.modified().ok(), meta.len());
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, words)) = kept.get(path).filter(|(c, l, _)| (*c, *l) == (changed, len)) {
+        return words.clone();
+    }
+    let part = read_part(path, None, MAX_GLANCE_BYTES);
+    let mut reader = Reader::default();
+    if part.start > 0 {
+        reader.turns.push(ReplyTurn::default());
+    }
+    let words = tail_words(&turns_in(&part, reader, parse).0);
+    kept.insert(path.to_path_buf(), (changed, len, words.clone()));
+    words
 }
 
 /// When a task was started, and whether its agent works now.
@@ -1072,9 +1303,24 @@ fn millis_of(time: &str) -> Option<i64> {
     Some((((days * 24 + hour) * 60 + minute) * 60 + second) * 1000 + millis)
 }
 
+/// The other way round.
+fn time_of(millis: i64) -> String {
+    let (days, rest) = (millis.div_euclid(86_400_000), millis.rem_euclid(86_400_000));
+    // Years that begin in March, in groups of 400.
+    let z = days + 719_468;
+    let (era, day) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let of_year = day - (365 * year + year / 4 - year / 100);
+    let m = (5 * of_year + 2) / 153;
+    let month = if m < 10 { m + 3 } else { m - 9 };
+    let year = year + era * 400 + i64::from(month <= 2);
+    let (hour, minute, second) = (rest / 3_600_000, rest / 60_000 % 60, rest / 1000 % 60);
+    format!("{year:04}-{month:02}-{:02}T{hour:02}:{minute:02}:{second:02}.{:03}Z", of_year - (153 * m + 2) / 5 + 1, rest % 1000)
+}
+
 fn cli_home(var: &str, default: &str) -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os(var).filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(dir));
+    if let Some(dir) = Some(var).filter(|v| !v.is_empty()).and_then(crate::cli::cli_dir) {
+        return Some(dir);
     }
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
     Some(PathBuf::from(home).join(default))
@@ -1187,7 +1433,7 @@ fn moved_here(command: &str, cwd: &str, screen: &str, id: &str) -> Option<Replie
         return None;
     }
     find_replies(command, cwd, screen, Some(id), true, Began::default())
-        .filter(|r| r.id == id && on_screen(&r.turns, &letters(screen)) >= ON_SCREEN)
+        .filter(|r| r.id == id && on_screen(&r.turns, &Screen::new(screen)) >= ON_SCREEN)
 }
 
 /// What the CLI says itself is surer than what can be recognised on the screen.
@@ -1222,6 +1468,7 @@ pub async fn read_replies(
 ) -> Result<Option<Replies>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         replies_of_task(&task, &command, &cwd, &screen, known.as_deref(), quick, works, &taken)
+            .map(|replies| with_asides(replies, &command, &cwd, None))
     })
     .await
     .map_err(|e| format!("Task join error: {e}"))
@@ -1238,7 +1485,7 @@ pub async fn read_earlier_replies(
     tauri::async_runtime::spawn_blocking(move || {
         let (_, files, parse) = conversations(&command, &cwd, Some(&id))?;
         let path = files.iter().find(|p| conversation_id(p).as_deref() == Some(&id))?;
-        Some(read_earlier(id, path, parse, before))
+        Some(with_asides(read_earlier(id, path, parse, before), &command, &cwd, Some(before)))
     })
     .await
     .map_err(|e| format!("Task join error: {e}"))
@@ -1261,6 +1508,78 @@ mod tests {
 
     fn claude_says(blocks: Value) -> Value {
         json!({"type":"assistant","message":{"role":"assistant","content":blocks}})
+    }
+
+    #[test]
+    fn puts_questions_beside_the_conversation_where_they_were_asked() {
+        for time in ["2026-12-27T17:07:31.278Z", "2024-02-29T00:00:00.000Z", "2027-01-01T23:59:59.999Z", "2000-03-01T12:00:00.001Z"] {
+            assert_eq!(time_of(millis_of(time).unwrap()), time);
+        }
+        let dir = std::env::temp_dir().join(format!("reynr-asides-{}", std::process::id()));
+        let entry = |name: &str, time: &str, answer: &str, status: &str| {
+            let at = millis_of(time).unwrap();
+            fs::create_dir_all(dir.join("c/btw-history")).unwrap();
+            let entry = json!({"question":name,"answer":answer,"status":status,"createdAt":at,"updatedAt":at + 5});
+            fs::write(dir.join(format!("c/btw-history/entry-{name}.json")), entry.to_string()).unwrap();
+        };
+        entry("early", "2026-12-27T10:00:30.000Z", "a", "complete");
+        entry("meanwhile", "2026-12-27T10:01:30.000Z", "b", "complete");
+        entry("late", "2026-12-27T10:03:00.000Z", "", "running");
+        let asides = omp_asides(&dir.join("c.jsonl"));
+        fs::remove_dir_all(&dir).unwrap();
+        // It never came to an end, long ago.
+        assert!(asides.iter().all(|a| a.aside && !a.waits));
+        let turn = |prompt: &str, from: u64, at: &str, ended: &str| ReplyTurn {
+            prompt: prompt.into(),
+            from,
+            at: Some(format!("2026-12-27T{at}.000Z")),
+            ended: Some(format!("2026-12-27T{ended}.000Z")),
+            ..ReplyTurn::default()
+        };
+        let put = |more: bool, until: Option<&str>| {
+            let turns = vec![turn("one", 100, "10:00:00", "10:00:10"), turn("two", 900, "10:01:00", "10:02:00")];
+            let mut replies = Replies { id: "c".into(), turns, more, end: 1 };
+            put_asides(&mut replies, asides.clone(), until);
+            let places: Vec<u64> = replies.turns.iter().map(|t| t.from).collect();
+            assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
+            replies.turns.into_iter().map(|t| t.prompt).collect::<Vec<_>>().join(", ")
+        };
+        assert_eq!(put(false, None), "one, ? early, two, ? meanwhile, ? late");
+        assert_eq!(put(true, Some("2026-12-27T10:02:30.000Z")), "one, ? early, two, ? meanwhile");
+        // Only the end of one long turn was read. What was asked before that part is on an earlier page.
+        let step = Step { at: Some("2026-12-27T10:01:00.000Z".into()), ..Step::default() };
+        let part = ReplyTurn { from: 500, steps: vec![step], ..ReplyTurn::default() };
+        let mut replies = Replies { id: "c".into(), turns: vec![part], more: true, end: 1 };
+        put_asides(&mut replies, asides.clone(), None);
+        assert_eq!(replies.turns.iter().map(|t| t.prompt.as_str()).collect::<Vec<_>>(), ["", "? meanwhile", "? late"]);
+        let mut none = Replies { id: "c".into(), turns: Vec::new(), more: true, end: 1 };
+        put_asides(&mut none, asides, None);
+        assert!(none.turns.is_empty());
+    }
+
+    #[test]
+    fn shows_commands_the_user_ran_with_an_exclamation_mark() {
+        let read = |parse: fn(&Value) -> Vec<Entry>, lines: Vec<Value>| {
+            let mut reader = Reader::default();
+            lines.iter().for_each(|l| reader.add(l, parse));
+            reader.turns.iter().map(|t| (t.prompt.clone(), t.reply.clone())).collect::<Vec<_>>()
+        };
+        let want = vec![("!ls a".to_string(), "```text\nb\nc\n```".to_string())];
+        let user = |text: &str| json!({"type":"user","message":{"content":text}});
+        assert_eq!(read(claude_entries, vec![user("<bash-input> ls a</bash-input>"), user("<bash-stdout>b\nc</bash-stdout><bash-stderr></bash-stderr>")]), want);
+        let codex = "<user_shell_command>\n<command>\nls a\n</command>\n<result>\nExit code: 0\nDuration: 0.03 seconds\nOutput:\nb\nc\n\n</result>\n</user_shell_command>";
+        assert_eq!(read(codex_entries, vec![json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":codex}]}})]), want);
+        assert_eq!(
+            read(copilot_entries, vec![
+                json!({"type":"tool.user_requested","data":{"toolCallId":"1","toolName":"local_shell","arguments":{"command":"ls a"}}}),
+                json!({"type":"tool.execution_complete","data":{"toolCallId":"1","isUserRequested":true,"success":true,"result":{"content":"b\nc"}}}),
+            ]),
+            want
+        );
+        assert_eq!(read(omp_entries, vec![json!({"type":"message","message":{"role":"bashExecution","command":"ls a","output":"b\nc\n"}})]), want);
+        let Entry::Text(long) = output_block(&"줄 `````\n".repeat(9000)) else { panic!() };
+        assert!(long.starts_with("``````text\n…\n줄") && long.chars().count() < MAX_OUTPUT + 40);
+        assert!(matches!(output_block("\n"), Entry::Text(t) if t == "(no output)"));
     }
 
     #[test]
@@ -1406,7 +1725,7 @@ mod tests {
         assert_eq!((turn.earlier[0].tools, turn.earlier[0].at.as_deref(), turn.earlier[0].ended.as_deref()), (1, Some("t0"), Some("t2")));
         assert_eq!(turn.earlier[0].steps.len(), 1);
         // The screen shows both.
-        assert_eq!(on_screen(&[turn], &letters("왜 달라? 읽은 시각이 다릅니다.")), 1.0);
+        assert_eq!(on_screen(&[turn], &Screen::new("왜 달라? 읽은 시각이 다릅니다.")), 1.0);
     }
 
     #[test]
@@ -1431,6 +1750,67 @@ mod tests {
         assert_eq!(found.turns.len(), 1);
         assert_eq!(found.turns[0].reply, "파일을 만들었습니다.");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn finds_an_old_conversation_that_was_opened_again() {
+        let root = std::env::temp_dir().join(format!("reynr-replies-{}", uuid::Uuid::new_v4()));
+        let turn = |n: usize| {
+            // Each differs in words, as conversations do.
+            let word = format!("{}{}", ["pear", "plum", "fig", "lime"][n % 4], n);
+            [
+                json!({"type":"session.start","data":{"context":{"cwd":"/work/app"}}}),
+                json!({"type":"user.message","timestamp":"2026-12-01T00:00:00.000Z","data":{"content":format!("explain {word}")}}),
+                json!({"type":"assistant.message","data":{"content":format!("{word}ish {word}ly {word}ness"),"toolRequests":[]}}),
+                json!({"type":"assistant.turn_end","data":{}}),
+            ]
+        };
+        for n in 0..40 {
+            let path = root.join(format!("session-state/c{n}/events.jsonl"));
+            write(&path, &turn(n));
+            let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + n as u64);
+            File::options().write(true).open(&path).unwrap().set_modified(at).unwrap();
+        }
+        let began = Began { at: millis_of("2026-12-20T00:00:00.000Z"), ..Began::default() };
+        for n in [39, 28, 27, 3] {
+            let files = copilot_files(&root, Path::new("/work/app"));
+            let word = format!("{}{}", ["pear", "plum", "fig", "lime"][n % 4], n);
+            let screen = format!("❯ explain {word}\n{word}ish {word}ly {word}ness");
+            assert_eq!(pick(files, copilot_entries, &screen, Some("c39"), false, began).unwrap().id, format!("c{n}"));
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn everything_that_was_said_stays_where_it_was_said() {
+        let said = |text: &str| json!({"type":"assistant","timestamp":"2026-12-30T00:00:01.000Z","message":{"content":[{"type":"text","text":text}]}});
+        // Words before a tool that Claude Code keeps as a summary, and a thought.
+        let update = |text: &str, display: &str| json!({"type":"assistant","timestamp":"2026-12-30T00:00:02.000Z","thinkingDisplay":display,"message":{"content":[{"type":"thinking","thinking":text}]}});
+        let tool = |id: &str| json!({"type":"assistant","timestamp":"2026-12-30T00:00:03.000Z","message":{"content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":"ls"}}]}});
+        let ended = |id: &str| json!({"type":"user","timestamp":"2026-12-30T00:00:04.000Z","message":{"content":[{"type":"tool_result","tool_use_id":id}]}});
+        let long = format!("First.\n\n{}", "All of a long answer. ".repeat(40));
+        let lines = [
+            json!({"type":"user","timestamp":"2026-12-30T00:00:00.000Z","message":{"content":"Is it done?"}}),
+            said(&long),
+            tool("a"),
+            update("Not yet: it is written, but not public.", "updates"),
+            tool("b"),
+            ended("a"),
+            ended("b"),
+            update("Only a thought", "summarized"),
+            said("Done now."),
+            json!({"type":"assistant","message":{"stop_reason":"end_turn","content":[]}}),
+        ];
+        let mut reader = Reader::default();
+        lines.iter().for_each(|l| reader.add(l, claude_entries));
+        let turn = reader.finish().remove(0);
+        let words: Vec<&str> = turn.earlier.iter().map(|a| a.reply.as_str()).collect();
+        assert_eq!(words, [long.trim(), "Not yet: it is written, but not public."]);
+        assert_eq!(turn.reply, "Done now.");
+        assert_eq!(turn.earlier.iter().map(|a| (a.tools, a.remark)).collect::<Vec<_>>(), [(0, true), (1, true)]);
+        assert_eq!(turn.tools, 1);
+        assert!(turn.earlier.iter().flat_map(|a| &a.steps).chain(&turn.steps).all(|s| s.ended.is_some()));
+        assert_eq!(turn.steps.iter().map(|s| s.kind).collect::<Vec<_>>(), ["search", "think"]);
     }
 
     #[test]
@@ -1479,10 +1859,11 @@ mod tests {
         };
         let turn = read();
         let kinds: Vec<_> = turn.steps.iter().map(|s| s.kind).collect();
-        assert_eq!(kinds, ["say", "agent", "run"]);
-        assert_eq!((turn.tools, turn.steps[2].failed), (2, true));
-        assert_eq!(turn.steps[2].ended.as_deref(), Some("2026-12-22T00:00:06.000Z"));
-        assert!(turn.steps[1].ended.is_none());
+        assert_eq!(kinds, ["agent", "run"]);
+        assert_eq!(turn.earlier[0].reply, "나눠 보겠습니다.");
+        assert_eq!((turn.tools, turn.steps[1].failed), (2, true));
+        assert_eq!(turn.steps[1].ended.as_deref(), Some("2026-12-22T00:00:06.000Z"));
+        assert!(turn.steps[0].ended.is_none());
         let h = &turn.helpers[0];
         assert_eq!((h.name.as_str(), h.role.as_deref(), h.done, h.tools), ("Look at the cart", Some("Explore"), false, 1));
         assert_eq!((h.steps[0].kind, h.steps[0].label.as_str()), ("read", "cart.ts"));
@@ -1633,7 +2014,7 @@ mod tests {
     fn short_messages_do_not_pick_another_conversation() {
         let turn = |p: &str, r: &str| ReplyTurn { prompt: p.into(), reply: r.into(), ..ReplyTurn::default() };
         let earlier = "장바구니 합계를 고쳤습니다. 테스트도 모두 통과했습니다.";
-        let screen = letters("로그인 화면을 바꿨습니다. 색도 맞췄습니다. 해줘");
+        let screen = Screen::new("로그인 화면을 바꿨습니다. 색도 맞췄습니다. 해줘");
         assert!(on_screen(&[turn("합계 확인", earlier), turn("해줘", "")], &screen) < ON_SCREEN);
         assert!(on_screen(&[turn("", "로그인 화면을 바꿨습니다. 색도 맞췄습니다."), turn("해줘", "")], &screen) >= ON_SCREEN);
     }
@@ -1680,6 +2061,26 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         assert_eq!((shown.id.as_str(), shown.turns.len()), (old, 1));
         assert_eq!((cleared.id, cleared.turns.len()), (new, 0));
+    }
+
+    #[test]
+    fn a_turn_cut_off_by_a_restart_has_no_made_up_answer() {
+        let asked = json!({ "type": "user", "message": { "content": "a" } });
+        let tool = json!({ "type": "assistant", "message": { "stop_reason": "tool_use", "content": [{ "type": "tool_use", "id": "1", "name": "Bash", "input": { "command": "ls" } }] } });
+        let said = |text: &str, stop: &str| json!({ "type": "assistant", "message": { "model": "claude-x", "stop_reason": stop, "content": [{ "type": "text", "text": text }] } });
+        let filler = json!({ "type": "assistant", "message": { "model": "<synthetic>", "stop_reason": "stop_sequence", "content": [{ "type": "text", "text": "No response requested." }] } });
+        let last = |lines: &[&Value]| {
+            let mut reader = Reader::default();
+            lines.iter().for_each(|l| reader.add(l, claude_entries));
+            let turn = reader.finish().pop().unwrap();
+            (turn.reply, turn.lost, turn.stopped)
+        };
+        assert_eq!(last(&[&asked, &tool, &filler]), (String::new(), true, true));
+        // After a finished answer nothing was lost.
+        assert_eq!(last(&[&asked, &said("done", "end_turn"), &filler]), ("done".into(), false, false));
+        // It went on, or the model itself said so.
+        assert_eq!(last(&[&asked, &tool, &filler, &said("more", "end_turn")]), ("more".into(), false, false));
+        assert_eq!(last(&[&asked, &said("No response requested.", "end_turn")]), ("No response requested.".into(), false, false));
     }
 
     #[test]
@@ -1757,6 +2158,24 @@ mod tests {
         assert_eq!(look(asked, None, false, idle).as_deref(), Some("old"));
         assert_eq!(look("compacting", Some("old"), true, began).as_deref(), Some("old"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_short_message_of_another_task_is_not_found_inside_other_words() {
+        let hi = |reply: &str| [ReplyTurn { prompt: "hi".into(), reply: reply.into(), ..ReplyTurn::default() }];
+        let starts = [
+            ">_ OpenAI Codex (v0.180.0)\n ~\n› Ask Codex to do anything\n m default · ~\n ← for agents · ? for shortcuts",
+            " π > ⬢ Fake > /tmp ▶─5%──\n╰─      ⇧⇥ to change thinking effort",
+            "Getting started\n Run on: This computer ctrl+e change environment",
+        ];
+        for start in starts {
+            for reply in ["", "Hi! What can I help you with?", "Hey! What can I do for you?"] {
+                assert!(on_screen(&hi(reply), &Screen::new(start)) < ON_SCREEN, "{start} {reply}");
+            }
+        }
+        // The same conversation opened again.
+        assert_eq!(on_screen(&hi(""), &Screen::new("› hi\n\n› Ask Codex to do anything")), 1.0);
+        assert_eq!(on_screen(&hi("Hi! What can I help you with?"), &Screen::new("› hi\n• Hi! What can I help you\n  with?\n")), 1.0);
     }
 
     #[test]

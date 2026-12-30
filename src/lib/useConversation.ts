@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { movedConversation, saveLastConversation, lastConversation } from "./knownConversations";
 import { readEarlierReplies, readReplies, type AgentStatus, type Replies } from "./tauri";
-import { terminalText, type ReplyCli } from "./terminalText";
+import { conversationText, type ReplyCli } from "./terminalText";
 import { withEarlierTurns, withKnownTurns } from "./turns";
 
 interface Entry {
@@ -9,7 +9,12 @@ interface Entry {
   known: string | null;
   busy: boolean;
   readAt: number;
+  /** When a list was last open. Another conversation may have been chosen in it. */
+  listAt: number;
 }
+
+/** How long to look for another conversation once a list has closed; the CLI draws it a moment later. */
+const AFTER_LIST_MS = 6000;
 
 /** What was read for each session, shared by the answers page and the activity line. */
 const entries = new Map<string, Entry>();
@@ -17,7 +22,7 @@ const listeners = new Set<() => void>();
 
 function entryOf(sessionId: string): Entry {
   let entry = entries.get(sessionId);
-  if (!entry) entries.set(sessionId, (entry = { data: undefined, known: lastConversation(sessionId) ?? movedConversation(sessionId), busy: false, readAt: 0 }));
+  if (!entry) entries.set(sessionId, (entry = { data: undefined, known: lastConversation(sessionId) ?? movedConversation(sessionId), busy: false, readAt: 0, listAt: 0 }));
   return entry;
 }
 
@@ -30,7 +35,10 @@ async function read(sessionId: string, cli: ReplyCli, cwd: string, quick: boolea
     // Nothing was said yet under the id the CLI gives now, so what it came with may still be the one.
     const known = entry.data?.turns.length === 0 ? (movedConversation(sessionId) ?? entry.known) : entry.known;
     const taken = [...entries].flatMap(([id, e]) => (id !== sessionId && e.data?.turns.length ? [e.data.id] : []));
-    const found = await readReplies(sessionId, cli, cwd, terminalText(sessionId), known, quick, status === "working" || status === "blocked", taken);
+    const screen = conversationText(sessionId);
+    if (!screen) entry.listAt = Date.now();
+    const same = quick && Date.now() - entry.listAt > AFTER_LIST_MS;
+    const found = await readReplies(sessionId, cli, cwd, screen, known, same || !screen, status === "working" || status === "blocked", taken);
     next = withKnownTurns(entry.data, found);
     if (next?.turns.length && next.id !== lastConversation(sessionId)) saveLastConversation(sessionId, next.id);
     entry.known = next?.id ?? entry.known;

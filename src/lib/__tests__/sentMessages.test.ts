@@ -48,3 +48,28 @@ it("does not wait again for a command when the chat is opened later", () => {
   expect(beginsWithin([m("Sort them")], 3000)).toBe(6000);
   expect(beginsWithin([m("and this", true)], 60_000)).toBe(8000);
 });
+
+it("does not wait for a question that omp answered beside the conversation", () => {
+  const at = "2026-12-27T17:00:00.000Z";
+  const working = turn(at, "long work");
+  const aside = (prompt: string, seconds: number) => ({ at: new Date(Date.parse(at) + seconds * 1000).toISOString(), prompt, aside: true });
+  const sent = [
+    { text: "then this", after: at, waiting: true, at: Date.parse(at) + 4000 },
+    { text: "/btw  why so?", after: at, waiting: true, at: Date.parse(at) + 5000 },
+  ];
+  // It stands before the turn that goes on.
+  expect(stillPending(sent, [aside("? why so?", 5), working])).toEqual([sent[0]]);
+  expect(stillPending(sent, [aside("? why so?", -60), working])).toEqual(sent);
+});
+
+it("knows a message that Copilot joined with the one before it", () => {
+  const sent = [
+    { text: "two", after: "1", waiting: true, at: 0 },
+    { text: "three", after: "1", waiting: false, at: 1 },
+  ];
+  expect(stillPending(sent, [first, turn("2", "two\n\nthree")])).toEqual([]);
+  expect(stillPending(sent, [first, turn("2", "two")])).toEqual([sent[1]]);
+  // The same words again are not in it yet.
+  const again = [sent[0], { ...sent[1], text: "two" }];
+  expect(stillPending(again, [first, turn("2", "two")])).toEqual([again[1]]);
+});

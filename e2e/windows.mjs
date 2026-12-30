@@ -494,6 +494,9 @@ async function main() {
     await sleep(1500);
     ok("files changed", read("a.txt").includes("first") && read("b.txt").includes("second") && read("c.txt").includes("third"));
     await tab("기록");
+    ok("the graph has them", await until(async () => (await panel().locator("[data-graph] [data-node^='refs/reynr/turns/']").count()) >= 3, 8), await panel().innerText());
+    ok("above the commit they were made on", await panel().locator("[data-graph] [data-node]").last().innerText().then((x) => !/a\.txt|b\.txt|c\.txt/.test(x)), await panel().innerText());
+    await panel().getByRole("button", { name: "목록", exact: true }).click();
     const rows = panel().locator('button[title*="바뀐 파일 보기"]');
     ok("three records", await until(async () => (await rows.count()) >= 3, 8), await panel().innerText());
     await panel().locator('button[title*="b.txt"]').first().click();
@@ -698,6 +701,34 @@ async function main() {
     await sleep(3500);
     await page.keyboard.press("Escape");
     ok("Esc stops the work", await until(async () => /idle|done/.test(await status(claude)), 8), [await status(claude), await screen(claude)]);
+  }, true);
+
+  await step("what a list offers besides its choices", async () => {
+    const offers = { claude: ["모든 프로젝트 보기", "이 프로젝트만 보기"], codex: [/^폴더 범위 바꾸기/, /^폴더 범위 바꾸기/], copilot: [/^정렬: relevance/, /^정렬: (?!relevance)/], omp: ["모든 프로젝트 보기", "이 폴더만 보기"] };
+    for (const [cli, [name, then]] of Object.entries(offers)) {
+      const id = ids[cli];
+      if (!id) continue;
+      await show(id);
+      await pane(id).getByRole("button", { name: "채팅", exact: true }).click();
+      const box = pane(id).getByRole("textbox", { name: "지시 입력" });
+      const card = pane(id).locator("[data-list-card]");
+      await box.fill("/resume");
+      await sleep(900);
+      await box.press("Enter");
+      const button = card.getByRole("button", { name });
+      ok(`${cli}: /resume offers it`, await until(() => button.isVisible(), 12), await screen(id));
+      if (await button.isVisible()) {
+        await sleep(900);
+        await button.click();
+        ok(`${cli}: the button does it`, await until(() => card.getByRole("button", { name: then }).isVisible(), 8), await screen(id));
+      }
+      for (let i = 0; i < 4 && (await card.count()); i++) {
+        await card.getByRole("button", { name: /^닫기/ }).click().catch(() => {});
+        await sleep(1200);
+      }
+      ok(`${cli}: the list is closed`, (await card.count()) === 0, await screen(id));
+      await pane(id).getByRole("button", { name: "터미널", exact: true }).click();
+    }
   }, true);
 
   await step("hand over", async () => {
@@ -1092,6 +1123,8 @@ async function main() {
     await page.getByRole("dialog", { name: "설정" }).getByRole("button", { name: /^일반/ }).click();
     await page.getByRole("button", { name: "모든 세션·데몬 종료" }).click();
     ok("asks first", await until(() => page.getByRole("alertdialog").isVisible(), 3));
+    // What still asks for the tasks meanwhile must not start another daemon.
+    await page.evaluate(() => { setInterval(() => void window.__TAURI_INTERNALS__.invoke("list_sessions").catch(() => {}), 100); });
     await page.getByRole("alertdialog").getByRole("button", { name: "모두 종료" }).click();
     // omp keeps one process for all of its windows, also those outside Reynr, for 15 minutes: not ours to end.
     const running = () => ps("(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'codex|copilot|claude|omp\\.exe|reynr.*--daemon' -and $_.CommandLine -notmatch 'e2e|powershell|__omp_worker_daemon' }).CommandLine");

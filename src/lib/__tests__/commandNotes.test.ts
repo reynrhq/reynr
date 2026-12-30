@@ -16,6 +16,15 @@ describe("the result of a command", () => {
     expect(claude(["❯ /clear", "  ⎿  Done"])).toBeNull();
     expect(claude(["❯ /model", "", "⏺ An answer"])).toBeNull();
   });
+  it("is what Claude Code says without the command above it, as /remote-control does", () => {
+    const foot = ["────", "❯", "────", "  ⏸ manual mode on"];
+    const said = ["∷ /remote-control needs a Claude subscription. This session uses", "  ANTHROPIC_API_KEY instead."];
+    const text = "/remote-control needs a Claude subscription. This session uses ANTHROPIC_API_KEY instead.";
+    expect(resultOf([...said, ...foot], foot, "claude", "/remote-control")).toBe(text);
+    // The same again is new too, and what was there before is not.
+    expect(resultOf([...said, ...said, ...foot], [...said, ...foot], "claude", "/remote-control")).toBe(text);
+    expect(resultOf([...said, ...foot], [...said, ...foot], "claude", "/clear")).toBeNull();
+  });
   it("is the new line of Codex, also when the same was there before", () => {
     const before = ["• An answer", "• Model changed to a"];
     expect(resultOf([...before, "• Model changed to b", "› Ask"], before, "codex", "/model")).toBe("Model changed to b");
@@ -88,5 +97,19 @@ describe("a command written in the terminal", () => {
     const turns = ["2026-01-01T00:00:01Z", "2026-01-01T00:00:09Z"].map((at) => ({ at }));
     expect(placed([note], turns)[0].after).toBe(turns[0].at);
     expect(placed([note], turns.slice(1))[0].after).toBeNull();
+  });
+});
+
+describe("a conversation of another folder", () => {
+  it("tells the command that opens it in Claude Code", () => {
+    const screen = ["❯ /resume", "  ⎿  This session is from a different directory.", "", "     To resume, run:", "       cd /tmp/a", "       && claude --resume 17b3046e", "", "     (Command copied to clipboard)", "", "────────", "❯ "];
+    const result = resultOf(screen, [], "claude", "/resume");
+    expect(result).toBe("This session is from a different directory. To resume, run: cd /tmp/a && claude --resume 17b3046e");
+    expect(resultText("ko", { command: "/resume", result })).toMatch(/: cd \/tmp\/a && claude --resume 17b3046e$/);
+  });
+  it("says that the chat does not show it in omp", () => {
+    const screen = [" faraway", " ANSWER", " Resumed session in /tmp", " π > ⬢ Fake > 🗑 /tmp ▶─0.0%─"];
+    const result = resultOf(screen, [], "omp", "/resume");
+    expect(resultText("ko", { command: "/resume", result })).toMatch(/^다른 폴더의 대화를 열었습니다/);
   });
 });

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { partsOf } from "./turns";
+import { answerOf, nextTurn, partsOf } from "./turns";
 import { saveJson } from "./storage";
 import { readEarlierReplies, type Replies, type ReplyTurn } from "./tauri";
 
@@ -10,8 +10,11 @@ export interface Pin {
   at: string | null;
   /** Where the turn after it begins, to find it again without reading everything after it. */
   next: number | null;
-  /** Which answer of the turn, where the agent worked on after one. */
-  part?: number;
+  /**
+   * Which answer of the turn, where the agent worked on after one. Up to 0.10.4 this was `part`, which did
+   * not count what was said on the way. Such a pin, and one without a place, means the last answer.
+   */
+  said?: number;
 }
 
 const KEY = "reynr.pinnedAnswers.v1";
@@ -28,7 +31,7 @@ function isPin(v: unknown): v is Pin {
     typeof p.from === "number" &&
     (p.at === null || typeof p.at === "string") &&
     (p.next === null || typeof p.next === "number") &&
-    (p.part === undefined || typeof p.part === "number")
+    (p.said === undefined || typeof p.said === "number")
   );
 }
 
@@ -52,15 +55,19 @@ export function savePin(sessionId: string, pin: Pin | null): void {
 export const isPinned = (pin: Pin | null, turn: ReplyTurn): boolean =>
   pin !== null && turn.prompt !== "" && (pin.at ? turn.at === pin.at : turn.from === pin.from);
 
+/** Which part of the turn is pinned. After the last answer there may have been more steps. */
+function placeOf(pin: Pin, turn: ReplyTurn): number {
+  return pin.said ?? partsOf(turn).reduce((last, p, i) => (p.reply ? i : last), 0);
+}
+
 /** The words of the pinned answer. */
 export function pinnedText(pin: Pin, turn: ReplyTurn): string {
-  const parts = partsOf(turn);
-  return parts[Math.min(pin.part ?? parts.length - 1, parts.length - 1)].reply;
+  return partsOf(turn)[placeOf(pin, turn)]?.reply || answerOf(turn);
 }
 
 export function pinOf(replies: Replies, turn: ReplyTurn, part?: number): Pin {
-  const next = replies.turns[replies.turns.indexOf(turn) + 1];
-  return { conversation: replies.id, from: turn.from, at: turn.at, next: next?.from ?? null, ...(part === undefined ? {} : { part }) };
+  const next = nextTurn(replies.turns, turn);
+  return { conversation: replies.id, from: turn.from, at: turn.at, next: next?.from ?? null, ...(part === undefined ? {} : { said: part }) };
 }
 
 /** Reads the pinned answer from the part of the conversation that is not shown. */
@@ -119,11 +126,11 @@ export function usePinnedAnswer(sessionId: string, cli: string, cwd: string, rep
   }, [missing, pin]);
 
   const turn = shown ?? (here && kept?.pin === pin ? kept.turn : null);
-  const isThis = (t: ReplyTurn, part: number) => here && isPinned(pin, t) && (pin.part ?? partsOf(t).length - 1) === part;
+  const isThis = (t: ReplyTurn, part: number) => here && isPinned(pin, t) && placeOf(pin, t) === part;
   return {
     turn,
     text: turn && pin ? pinnedText(pin, turn) : "",
-    part: pin?.part,
+    part: turn && pin ? placeOf(pin, turn) : undefined,
     isPinned: isThis,
     toggle: (t: ReplyTurn, part: number) => {
       if (replies) change(isThis(t, part) ? null : pinOf(replies, t, part));

@@ -3,7 +3,7 @@ import { pageStart } from "../lib/cliList";
 import { readQuestion } from "../lib/cliQuestion";
 import { tr } from "../lib/i18n";
 import type { UiLanguage } from "../lib/settings";
-import { keyFor, usesTab } from "../lib/screenKeys";
+import { ctrlKey, ctrlKeysOf, keyFor, usesTab } from "../lib/screenKeys";
 import { writeSession } from "../lib/tauri";
 import { arrowKey, listIsOpen, screenLines, styledLines, terminalText, type ReplyCli, type StyledPart } from "../lib/terminalText";
 
@@ -97,7 +97,10 @@ export function ScreenCard({ lang, sessionId, cli, command, onShowTerminal, onDo
     ["Enter", "Enter", "\r"],
     ["Esc", "Esc", "\x1b"],
   ];
-  const tab = usesTab(rows.map((parts) => parts.map((p) => p.text).join("")).join("\n"));
+  const page = rows.map((parts) => parts.map((p) => p.text).join("")).join("\n");
+  const tab = usesTab(page);
+  // Those the page names itself. What they do stands there too.
+  for (const letter of ctrlKeysOf(page)) buttons.splice(-1, 0, [`Ctrl+${letter.toUpperCase()}`, `Ctrl+${letter.toUpperCase()}`, ctrlKey(letter)]);
   const title = command ?? tr(lang, "터미널 화면", "Terminal page");
   return (
     <div className="min-h-0 shrink px-2 pt-2 flex flex-col">
@@ -113,7 +116,7 @@ export function ScreenCard({ lang, sessionId, cli, command, onShowTerminal, onDo
           tabIndex={0}
           aria-label={tr(lang, `${title} 화면. 키보드로 고릅니다`, `Page of ${title}. Use the keyboard`)}
           onKeyDown={(e) => {
-            const keys = keyFor(e.nativeEvent, arrow);
+            const keys = keyFor(e.nativeEvent, arrow, page);
             if (keys === null) return;
             e.preventDefault();
             e.stopPropagation();

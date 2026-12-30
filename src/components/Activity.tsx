@@ -5,6 +5,7 @@ import { tr } from "../lib/i18n";
 import type { UiLanguage } from "../lib/settings";
 import type { AgentStatus, Answered, Helper, ReplyTurn, Step, StepKind } from "../lib/tauri";
 import type { ReplyCli } from "../lib/terminalText";
+import { latestTurn, partsOf, stepsOf } from "../lib/turns";
 import { useConversation } from "../lib/useConversation";
 import { useTurnDiff } from "../lib/useTurnDiff";
 
@@ -222,7 +223,7 @@ export function ActivityStrip({ lang, sessionId, cli, cwd, status, visible, answ
 
   const [quietAt, setQuietAt] = useState(false);
   const replies = useConversation({ sessionId, cli, cwd, status }, visible, busy || quietAt ? 1500 : null);
-  const last = replies?.turns.at(-1) ?? null;
+  const last = latestTurn(replies?.turns ?? []) ?? null;
   const turn = last && (!busy || isCurrent(last, since)) ? last : null;
   const now = useNow(visible && (busy || quietAt));
   const helpers = turn?.helpers ?? [];
@@ -251,10 +252,11 @@ export function ActivityStrip({ lang, sessionId, cli, cwd, status, visible, answ
   // The record is complete only a moment after the work ends, so what was seen here also counts.
   const seen = since === null ? null : Math.max(0, (busy ? now : (until ?? now)) - since);
   const took = seen !== null && turn && isCurrent(turn, since) ? Math.max(seen, recorded ?? 0) : (recorded ?? (busy ? seen : null));
-  const step = turn && currentStep(turn.steps);
+  const steps = turn ? stepsOf(turn) : [];
+  const step = currentStep(steps);
   const waiting = busy && alive.length > 0 && (!step || step.kind === "agent" || step.ended !== null);
   const shownHelper = helpers.find((h) => h.id === open);
-  const canOpen = turn !== null && (turn.steps.length > 0 || helpers.length > 0);
+  const canOpen = turn !== null && (steps.length > 0 || helpers.length > 0);
 
   let text: ReactNode;
   if (status === "blocked") text = tr(lang, "확인을 기다리는 중", "Waiting for your answer");
@@ -291,7 +293,7 @@ export function ActivityStrip({ lang, sessionId, cli, cwd, status, visible, answ
             <span className="min-w-0 truncate text-xs text-zinc-500">
               {(shownHelper
                 ? [shownHelper.role, shownHelper.model, toolCount(shownHelper.tools, lang)]
-                : [toolCount(turn.tools, lang)]
+                : [toolCount(partsOf(turn).reduce((n, p) => n + p.tools, 0), lang)]
               )
                 .filter(Boolean)
                 .join(" · ")}
@@ -308,10 +310,10 @@ export function ActivityStrip({ lang, sessionId, cli, cwd, status, visible, answ
             </button>
           </header>
           <div ref={scrollToEnd} className="min-h-0 overflow-y-auto px-4 pb-3">
-            {(shownHelper ?? turn).steps.length > 0 ? (
+            {(shownHelper?.steps ?? steps).length > 0 ? (
               <StepList
                 key={open}
-                steps={(shownHelper ?? turn).steps}
+                steps={shownHelper?.steps ?? steps}
                 lang={lang}
                 live={shownHelper ? alive.includes(shownHelper) : busy}
                 now={now}

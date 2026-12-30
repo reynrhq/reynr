@@ -24,6 +24,9 @@ const MAX_PROJECT_TASKS: usize = 8;
 const FIRST_SCREEN: Duration = Duration::from_secs(4);
 /// The CLIs treat text and Enter that arrive together as one paste.
 const ENTER_DELAY: Duration = Duration::from_millis(300);
+const RELEASE_DELAY: Duration = Duration::from_millis(700);
+/// Stands for text in the box that the user sent and that is held back by a question.
+const HELD: &str = "?";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
@@ -226,6 +229,10 @@ pub struct Mailbox {
     delivering: Option<Instant>,
     /// Enter was pressed for what is being delivered.
     entered: bool,
+    /// A question came before Enter could be pressed, so the text of the user still waits in the box.
+    held: bool,
+    /// Since when nothing is asked any more.
+    unasked: Option<Instant>,
     waiting_for_start: Vec<Ask>,
     waiting_for_end: Vec<Ask>,
     started: Instant,
@@ -241,6 +248,8 @@ impl Mailbox {
             had_turn: false,
             delivering: None,
             entered: false,
+            held: false,
+            unasked: None,
             waiting_for_start: ask.into_iter().collect(),
             waiting_for_end: Vec::new(),
             started: Instant::now(),
@@ -293,6 +302,37 @@ impl Mailbox {
             }
         }
         sent
+    }
+
+    /// The text now waits in the input box, where the user finds it after answering.
+    fn hold(&mut self) {
+        self.delivering = None;
+        self.draft = HELD.into();
+        self.held = true;
+        self.unasked = None;
+    }
+
+    /// Whether to press the Enter that was left out: the question is answered, and the user has neither
+    /// written nor deleted anything in the box since.
+    fn release(&mut self, status: Option<(&AgentStatus, &StatusSource)>) -> bool {
+        if !self.held {
+            return false;
+        }
+        if self.draft != HELD {
+            self.held = false;
+            return false;
+        }
+        if !matches!(status, Some((AgentStatus::Working | AgentStatus::Done | AgentStatus::Idle, StatusSource::Osc))) {
+            self.unasked = None;
+            return false;
+        }
+        // The CLI draws its box again first, and another question may follow at once.
+        if self.unasked.get_or_insert_with(Instant::now).elapsed() < RELEASE_DELAY {
+            return false;
+        }
+        self.held = false;
+        self.draft.clear();
+        true
     }
 
     pub fn turn_began(&mut self) {
@@ -779,6 +819,12 @@ pub fn deliver(state: &Arc<Mutex<DaemonState>>) {
     let Ok(mut guard) = state.lock() else { return };
     for (id, sess) in guard.sessions.iter_mut() {
         let status = sess.meta.status.as_ref().map(|s| (&s.status, &s.source));
+        // The chat does this for Claude Code, whose question can't be answered before the text is sent.
+        if sess.meta.command.as_deref() != Some("claude") && sess.mail.release(status) && !sess.at_shell() {
+            let _ = sess.writer.write_all(b"\r");
+            let _ = sess.writer.flush();
+            continue;
+        }
         if !sess.mail.ready(status, || sess.replay.snapshot()) || sess.at_shell() {
             continue;
         }
@@ -807,9 +853,7 @@ pub fn deliver(state: &Arc<Mutex<DaemonState>>) {
                             sess.mail.delivering = None;
                         }
                     } else if working {
-                        // The text waits in the input box, where the user finds it after answering.
-                        sess.mail.delivering = None;
-                        sess.mail.draft = "?".into();
+                        sess.mail.hold();
                     }
                 }
             }
@@ -941,6 +985,42 @@ pub fn install_command(bin: PathBuf) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presses_the_enter_that_a_question_held_back_only_once_it_is_answered() {
+        let osc = StatusSource::Osc;
+        let held = || {
+            let mut m = Mailbox::new(None);
+            m.hold();
+            m
+        };
+        let later = |m: &mut Mailbox| m.unasked = Some(Instant::now() - RELEASE_DELAY);
+        let mut m = held();
+        assert!(!m.release(Some((&AgentStatus::Blocked, &osc))));
+        assert!(!m.release(Some((&AgentStatus::Working, &osc))), "not at once");
+        later(&mut m);
+        // The next question follows.
+        assert!(!m.release(Some((&AgentStatus::Blocked, &osc))));
+        assert!(!m.release(Some((&AgentStatus::Working, &osc))));
+        later(&mut m);
+        assert!(!m.release(Some((&AgentStatus::Working, &StatusSource::Heuristic))), "only what the CLI says itself");
+        assert!(!m.release(Some((&AgentStatus::Done, &osc))));
+        later(&mut m);
+        assert!(m.release(Some((&AgentStatus::Done, &osc))));
+        assert!(!m.release(Some((&AgentStatus::Done, &osc))), "once");
+        assert!(m.draft.is_empty());
+        for keys in ["x", "\x7f", "\x03"] {
+            let mut m = held();
+            m.typed(keys, false);
+            later(&mut m);
+            assert!(!m.release(Some((&AgentStatus::Done, &osc))), "the user changed the text");
+        }
+        // Keys that answer the question do not touch it.
+        let mut m = held();
+        m.typed("1", true);
+        later(&mut m);
+        assert!(m.release(Some((&AgentStatus::Working, &osc))));
+    }
 
     #[test]
     fn repairs_the_command_only_when_its_app_is_gone() {

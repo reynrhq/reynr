@@ -1,9 +1,16 @@
 type Arrow = "A" | "B" | "C" | "D";
 
+/** The letters a page says do something together with Ctrl. Ctrl+C would end the CLI, and Ctrl+K is the app's on Windows. */
+export const ctrlKeysOf = (page: string): string[] =>
+  [...new Set([...page.trimEnd().split("\n").slice(-6).join("\n").matchAll(/(?:\bctrl[+-]|⌃)([a-z])\b(?! →| \[)/gi)].map((m) => m[1].toLowerCase()))].filter((l) => l !== "c" && l !== "k");
+export const ctrlKey = (letter: string): string => String.fromCharCode(letter.charCodeAt(0) - 96);
+
 /** What a key sends to a page of a CLI. Null leaves it to the app: shortcuts, and what the page has no use for. */
-export function keyFor(e: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">, arrow: (to: Arrow) => string): string | null {
+export function keyFor(e: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">, arrow: (to: Arrow) => string, named?: string): string | null {
+  const own = /^Key([A-Z])$/.exec(e.code)?.[1].toLowerCase();
+  if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && own && ctrlKeysOf(named ?? "").includes(own)) return ctrlKey(own);
   if (e.metaKey || e.ctrlKey || e.altKey) return null;
-  const named: Record<string, string> = {
+  const byName: Record<string, string> = {
     ArrowUp: arrow("A"),
     ArrowDown: arrow("B"),
     ArrowRight: arrow("C"),
@@ -15,7 +22,7 @@ export function keyFor(e: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrl
     PageUp: "\x1b[5~",
     PageDown: "\x1b[6~",
   };
-  if (named[e.key]) return named[e.key];
+  if (byName[e.key]) return byName[e.key];
   // Its keys are Latin letters, whatever the keyboard is set to.
   const letter = /^Key([A-Z])$/.exec(e.code)?.[1];
   if (letter && !/^[a-z]$/i.test(e.key)) return e.shiftKey ? letter : letter.toLowerCase();

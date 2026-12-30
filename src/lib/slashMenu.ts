@@ -37,12 +37,17 @@ export function readSlashMenu(lines: string[], cli: ReplyCli, typed: string): Sl
   // Past the frame of the box.
   const below = () => readRows(lines.slice(box.row + (cli === "claude" ? 2 : 1)), cli, true);
   const above = () => {
-    const end = box.row - 1;
+    let end = box.row - 1;
+    // Once its list was longer, Copilot keeps that room free between the list and the box.
+    if (cli === "copilot") while (end > 0 && !lines[end - 1].trim()) end -= 1;
     let y = end;
     while (y > 0 && (ROW[cli].test(lines[y - 1]) || GOES_ON.test(lines[y - 1]) || MORE_ROW.test(lines[y - 1]))) y -= 1;
     return readRows(lines.slice(y, end), cli, false);
   };
   if (cli === "claude") return below() ?? above();
+  // A command in full: Copilot shows only what can follow it, such as "/model plan". Enter runs it alone too.
+  if (cli === "copilot" && typed.length > 1 && lines.slice(0, box.row).some((l) => l.replace(/^\s{0,4}┃?\s*(?:❯\s*)?/, "").startsWith(`${typed} `)))
+    return above() ?? { items: [{ name: typed.slice(1), about: "" }], more: null };
   return cli === "omp" ? below() : above();
 }
 

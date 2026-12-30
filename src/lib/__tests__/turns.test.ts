@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Replies, ReplyTurn } from "../tauri";
-import { wentOnWith, withEarlierTurns, withKnownTurns } from "../turns";
+import { stepsOf, wentOnWith, withEarlierTurns, withKnownTurns } from "../turns";
 
 const turn = (from: number, prompt = `q${from}`, rest: Partial<ReplyTurn> = {}): ReplyTurn => ({
   prompt, reply: "", at: `t${from}`, ended: null, tools: 0, steps: [], helpers: [], from, ...rest,
@@ -32,9 +32,28 @@ describe("turns read in parts", () => {
     const page = replies([turn(1), turn(5, "q5", { tools: 2, reply: "first" })], 10, false);
     expect(prompts(withEarlierTurns(replies([turn(10)], 20), page))).toBe("q1 q5 q10");
     const joined = withEarlierTurns(replies([turn(8, "", { tools: 3, reply: "answer" }), turn(10)], 20), page);
-    expect(joined.turns.map((t) => [t.prompt, t.reply, t.tools])).toEqual([["q1", "", 0], ["q5", "answer", 5], ["q10", "", 0]]);
+    expect(joined.turns.map((t) => [t.prompt, t.reply, t.tools])).toEqual([["q1", "", 0], ["q5", "answer", 3], ["q10", "", 0]]);
+    // Said just before the page ended.
+    expect(joined.turns[1].earlier?.map((a) => [a.reply, a.tools])).toEqual([["first", 2]]);
+    expect(stepsOf(joined.turns[1]).map((s) => s.label)).toEqual(["first"]);
     expect(joined.more).toBe(false);
     expect(withEarlierTurns(replies([turn(10)], 20), replies([], 0, false)).more).toBe(false);
+  });
+});
+
+describe("questions beside the conversation", () => {
+  const aside = (from: number, at: string) => turn(from, `? ${at}`, { at, aside: true });
+  it("stay below a turn that is longer than what is read, each once", () => {
+    const known = replies([turn(10), aside(11, "a"), aside(12, "b")], 90);
+    const next = withKnownTurns(known, replies([turn(80, "", { reply: "done" }), aside(81, "b"), aside(82, "c")], 120));
+    expect(prompts(next)).toBe("q10 ? a ? b ? c");
+    expect(next?.turns[0].reply).toBe("done");
+  });
+  it("do not take the place of the turn that goes on after an earlier page", () => {
+    const page = replies([turn(1), turn(5, "q5", { reply: "first" }), aside(6, "a"), aside(7, "b")], 8, false);
+    const joined = withEarlierTurns(replies([turn(8, "", { reply: "answer" }), aside(9, "b"), turn(20)], 30), page);
+    expect(prompts(joined)).toBe("q1 q5 ? a ? b q20");
+    expect(joined.turns[1].reply).toBe("answer");
   });
 });
 

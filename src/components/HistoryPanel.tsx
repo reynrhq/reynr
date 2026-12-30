@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { UndoneNote } from "./UndoneNote";
-import { CheckpointList, turnTitle } from "./CheckpointList";
+import { CheckpointList, turnTitle, type RecordProps } from "./CheckpointList";
+import { HistoryGraph } from "./HistoryGraph";
 import type { CheckpointCompare } from "../lib/fileTabs";
 import type { Project } from "../lib/projects";
 import { displayCheckpointLabel } from "../lib/i18n";
@@ -8,14 +9,25 @@ import type { UiLanguage } from "../lib/settings";
 import {
   createGitCheckpoint,
   getCheckpointChanges,
+  getGitGraph,
   listGitCheckpoints,
   restoreGitCheckpoint,
   revertGitFile,
   undoGitTurn,
   type GitCheckpoint,
+  type GitGraph,
 } from "../lib/tauri";
 import { noteBroughtBack, noteUndone, useUndone } from "../lib/undone";
 import type { GitStatusApi } from "../lib/useGitStatus";
+
+type View = "graph" | "list" | "checkpoints";
+const VIEW_KEY = "reynr.historyView.v1";
+const MORE_COMMITS = 200;
+
+function loadView(): View {
+  const saved = localStorage.getItem(VIEW_KEY);
+  return saved === "list" || saved === "checkpoints" ? saved : "graph";
+}
 
 export interface HistoryPanelProps {
   lang: UiLanguage;
@@ -28,6 +40,8 @@ export interface HistoryPanelProps {
   focus: { refName: string } | null;
   active: (CheckpointCompare & { path: string }) | null;
   onOpen: (path: string, checkpoint: CheckpointCompare) => void;
+  /** Opens a file that changed since the last commit. */
+  onOpenNow: (path: string) => void;
   onSaved: (cp: GitCheckpoint) => void;
   onNotice: (title: string, body: string) => void;
   /** Agents that can still be told about an undo. */
@@ -45,6 +59,7 @@ export function HistoryPanel({
   focus,
   active,
   onOpen,
+  onOpenNow,
   onSaved,
   onNotice,
   agents,
@@ -54,7 +69,9 @@ export function HistoryPanel({
   const root = project.path;
   const { refresh } = git;
   const [entries, setEntries] = useState<GitCheckpoint[] | null>(null);
-  const [only, setOnly] = useState(false);
+  const [view, setView] = useState<View>(loadView);
+  const [graph, setGraph] = useState<GitGraph | null>(null);
+  const [limit, setLimit] = useState(MORE_COMMITS);
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -68,12 +85,43 @@ export function HistoryPanel({
     if (list && rootRef.current === root) setEntries(list);
   }, [root]);
 
+  const keyRef = useRef<string | null>(null);
+  const loadGraph = useCallback(async () => {
+    if (view !== "graph") return;
+    try {
+      const next = await getGitGraph(root, limit, keyRef.current);
+      if (!next || rootRef.current !== root) return;
+      keyRef.current = next.key;
+      setGraph(next);
+    } catch (err) {
+      if (rootRef.current === root) setError(String(err));
+    }
+  }, [root, limit, view]);
+  useEffect(() => {
+    keyRef.current = null;
+    setGraph(null);
+    setLimit(MORE_COMMITS);
+  }, [root]);
+  const show = (next: View) => {
+    setView(next);
+    try {
+      localStorage.setItem(VIEW_KEY, next);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
   useEffect(() => {
     void load();
     // Another window or the background daemon adds entries too.
     const timer = setInterval(() => document.hasFocus() && void load(), 5000);
     return () => clearInterval(timer);
   }, [load, refreshTrigger]);
+  useEffect(() => {
+    void loadGraph();
+    const timer = setInterval(() => document.hasFocus() && void loadGraph(), 5000);
+    return () => clearInterval(timer);
+  }, [loadGraph, refreshTrigger]);
 
   const act = async (run: () => Promise<void>) => {
     setBusy(true);
@@ -83,7 +131,7 @@ export function HistoryPanel({
     } catch (err) {
       setError(String(err));
     }
-    await Promise.all([refresh(), load()]);
+    await Promise.all([refresh(), load(), loadGraph()]);
     setBusy(false);
   };
 
@@ -129,7 +177,32 @@ export function HistoryPanel({
     return conflicts;
   };
 
-  const shown = entries?.filter((cp) => !only || !cp.turn) ?? null;
+  const shown = entries?.filter((cp) => view !== "checkpoints" || !cp.turn) ?? null;
+  const record: RecordProps = {
+    lang,
+    root,
+    files: git.files,
+    busy,
+    agentBusy,
+    active,
+    onOpen,
+    onUndo: undo,
+    onRestore: (cp) =>
+      act(async () => {
+        await restoreGitCheckpoint(root, cp.ref_name);
+        onNotice(isKo ? `"${nameOf(cp)}" 시점으로 되돌림` : `Restored "${nameOf(cp)}"`, backedUp);
+      }),
+    onRestoreFile: (path, cp) =>
+      act(async () => {
+        await revertGitFile(root, path, cp.ref_name);
+        onNotice(isKo ? `"${nameOf(cp)}" 시점으로 되돌림` : `Restored from "${nameOf(cp)}"`, `${path} · ${backedUp}`);
+      }),
+  };
+  const views: [View, string][] = [
+    ["graph", isKo ? "그래프" : "Graph"],
+    ["list", isKo ? "목록" : "List"],
+    ["checkpoints", isKo ? "체크포인트" : "Checkpoints"],
+  ];
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
@@ -163,12 +236,11 @@ export function HistoryPanel({
 
       <div className="px-2.5 pt-2 flex items-center justify-between gap-2">
         <div className="reynr-segment" role="group" aria-label={isKo ? "보기" : "Show"}>
-          <button type="button" aria-pressed={!only} onClick={() => setOnly(false)}>
-            {isKo ? "전체" : "All"}
-          </button>
-          <button type="button" aria-pressed={only} onClick={() => setOnly(true)}>
-            {isKo ? "체크포인트" : "Checkpoints"}
-          </button>
+          {views.map(([id, name]) => (
+            <button key={id} type="button" aria-pressed={view === id} onClick={() => show(id)}>
+              {name}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -182,33 +254,21 @@ export function HistoryPanel({
         </div>
       ))}
 
-      <CheckpointList
-        key={root}
-        lang={lang}
-        root={root}
-        checkpoints={shown}
-        files={git.files}
-        busy={busy}
-        agentBusy={agentBusy}
-        focus={focus}
-        active={active}
-        onOpen={onOpen}
-        onUndo={undo}
-        onRestore={(cp) =>
-          act(async () => {
-            await restoreGitCheckpoint(root, cp.ref_name);
-            onNotice(isKo ? `"${nameOf(cp)}" 시점으로 되돌림` : `Restored "${nameOf(cp)}"`, backedUp);
-          })
-        }
-        onRestoreFile={(path, cp) =>
-          act(async () => {
-            await revertGitFile(root, path, cp.ref_name);
-            onNotice(isKo ? `"${nameOf(cp)}" 시점으로 되돌림` : `Restored from "${nameOf(cp)}"`, `${path} · ${backedUp}`);
-          })
-        }
-        onChanged={load}
-        onError={setError}
-      />
+      {view === "graph" ? (
+        graph && (
+          <HistoryGraph
+            key={root}
+            {...record}
+            graph={graph}
+            focus={focus}
+            onMissing={() => entries?.some((e) => e.ref_name === focus?.refName) && setView("list")}
+            onMore={() => setLimit((n) => n + MORE_COMMITS)}
+            onOpenNow={onOpenNow}
+          />
+        )
+      ) : (
+        <CheckpointList key={root} {...record} checkpoints={shown} focus={focus} onChanged={load} onError={setError} />
+      )}
     </div>
   );
 }

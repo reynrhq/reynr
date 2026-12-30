@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { firstLine } from "../../components/PinnedAnswer";
-import { findPinned, isPinned, pinOf, type Pin } from "../pinnedAnswer";
+import { findPinned, isPinned, pinnedText, pinOf, type Pin } from "../pinnedAnswer";
 import type { Replies, ReplyTurn } from "../tauri";
 
 const turn = (from: number): ReplyTurn => ({ prompt: `q${from}`, reply: `a${from}`, at: `t${from}`, ended: null, tools: 0, steps: [], helpers: [], from });
@@ -33,6 +33,16 @@ describe("pinned answer", () => {
     expect(isPinned(pin, file[1])).toBe(true);
     expect(isPinned({ ...pin, at: null, from: 10 }, { ...file[1], at: null })).toBe(true);
     expect(isPinned(pin, { ...file[1], prompt: "" })).toBe(false);
+  });
+
+  it("stays on its answer when what was said on the way is counted too", () => {
+    const part = (reply: string) => ({ reply, at: null, ended: null, tools: 0, steps: [] });
+    const talked = { ...file[1], earlier: [part("I will look."), part("Found it.")] };
+    const pin = pinOf({ id: "c", turns: file, more: false, end: 60 }, talked, 1);
+    expect(pinnedText(pin, talked)).toBe("Found it.");
+    // Saved by 0.10.4, which counted only finished answers.
+    expect(pinnedText({ ...pin, said: undefined, part: 0 } as Pin, talked)).toBe("a10");
+    expect(pinnedText({ ...pin, said: undefined }, { ...talked, reply: "" })).toBe("Found it.");
   });
 
   it("shows the first words without their marks", () => {

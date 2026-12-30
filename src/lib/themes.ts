@@ -83,6 +83,11 @@ const ACCENT_STEPS: Record<string, [number, number]> = {
   "blue-950": [0.27, 0.93],
 };
 
+/** Hues of the graph's branches. index.css has their values, at these steps of lightness and strength. */
+const GRAPH_HUES: Record<string, number> = { "graph-1": 300, "graph-2": 55, "graph-3": 240, "graph-4": 350, "graph-5": 125, "graph-mark": 90 };
+const GRAPH_STEPS = { dark: [0.79, 0.12], light: [0.51, 0.19] } as const;
+const MINT_HUE = 185;
+
 /** CSS variables of a theme. Empty for mint, whose values are in index.css. */
 export function paletteTokens(id: PaletteId, tone: ThemeTone): Record<string, string> {
   if (id === "mint") return {};
@@ -98,10 +103,15 @@ export function paletteTokens(id: PaletteId, tone: ThemeTone): Record<string, st
   };
   add(BASE_STEPS, base);
   add(ACCENT_STEPS, accent);
+  // One that looks like the accent would pass for the branch that is looked at.
+  for (const [name, hue] of Object.entries(GRAPH_HUES)) {
+    const apart = Math.abs(((hue - accent[0] + 540) % 360) - 180);
+    if (accent[1] > 0.05 && apart < 30) tokens[`--color-${name}`] = oklch(GRAPH_STEPS[tone][0], GRAPH_STEPS[tone][1], MINT_HUE);
+  }
   return tokens;
 }
 
-const TOKEN_NAMES = [...Object.keys(BASE_STEPS), ...Object.keys(ACCENT_STEPS)].map((n) => `--color-${n}`);
+const TOKEN_NAMES = [...Object.keys(BASE_STEPS), ...Object.keys(ACCENT_STEPS), ...Object.keys(GRAPH_HUES)].map((n) => `--color-${n}`);
 
 export function applyTheme(id: PaletteId, tone: ThemeTone): void {
   const root = document.documentElement;
