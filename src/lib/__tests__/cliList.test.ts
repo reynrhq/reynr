@@ -5,6 +5,7 @@ import { readQuestion } from "../cliQuestion";
 import { usesTab } from "../screenKeys";
 import { listIsOpen, type ReplyCli } from "../terminalText";
 import questions from "./screens/questions.json";
+import steps from "./screens/copilot-models-steps.json";
 import screens from "./screens/lists.json";
 
 const read = (name: keyof typeof screens) => readList(screens[name], name.split(" ")[0] as ReplyCli);
@@ -352,5 +353,58 @@ describe("a list longer than the terminal", () => {
   it("of Copilot is read as the short one is", () => {
     expect(names("copilot long top")).toHaveLength(26);
     expect(read("copilot long bottom" as keyof typeof screens)).toMatchObject({ kind: "list", current: 25, below: true });
+  });
+});
+
+// From the real Copilot with a made-up account. Only the group of Fusion is put together from how it
+// draws that, since the account would need to have it.
+describe("the models of an account in Copilot", () => {
+  const usable = ["Claude Sonnet 5.5 (default)", "Claude Opus 5.5", "Claude Haiku 5", "GPT-5.4", "GPT-5.4 mini"];
+  it("are all there, without the names of the columns and groups", () => {
+    const list = read("copilot models")!;
+    expect(labels(list)).toEqual(usable);
+    expect(list).toMatchObject({ kind: "list", title: "Select model", current: 0, above: false });
+    expect(list.items[0]).toMatchObject({ used: true, note: "1x     Medium" });
+    expect(labels(read("copilot models wide"))).toEqual(usable);
+    expect(read("copilot models wide")!.below).toBe(false);
+  });
+  it("come below Fusion, which stands alone in the first group", () => {
+    const list = read("copilot models fusion")!;
+    expect(labels(list)).toEqual(["Copilot Fusion", ...usable]);
+    expect(list).toMatchObject({ title: "Select model", current: 0 });
+    expect(list.items[0]).toMatchObject({ used: true, note: "Standard" });
+  });
+  it("go on above and below in a small window, up to those that can't be used", () => {
+    expect(read("copilot models middle")).toMatchObject({ above: true, below: true });
+    expect(read("copilot models end")).toMatchObject({ above: true, below: false });
+    expect(labels(read("copilot models end"))!.at(-1)).toBe("GPT-5.4 mini");
+  });
+  // A small window: one screen for each step down. The list moves under the mark, which stays in the middle.
+  const window = () => {
+    let at = 0;
+    return {
+      read: () => readList(steps[at], "copilot"),
+      press: async (key: ListKey) => void (at = Math.max(0, Math.min(steps.length - 1, at + (key === "down" ? 1 : key === "up" ? -1 : 0)))),
+    };
+  };
+  it("are turned page by page to the last one, none left out", async () => {
+    const terminal = window();
+    let at = { list: terminal.read()!, start: 0 };
+    const seen = () => labels(at.list)!.slice(at.start, at.start + PAGE);
+    const all = seen();
+    for (let next; (next = await turnPage(at.list, at.start, "down", terminal, async () => {})); ) all.push(...((at = next), seen()));
+    expect(all).toHaveLength(22);
+    expect(new Set(all).size).toBe(22);
+    expect(all.at(-1)).toBe("GPT-5.4 mini");
+    const back = [...seen()];
+    for (let next; at.list.above && (next = await turnPage(at.list, at.start, "up", terminal, async () => {})) && !next.end; ) back.unshift(...((at = next), seen()));
+    expect(back).toEqual(all);
+  });
+  it("can be marked also where the list moves", async () => {
+    const terminal = window();
+    const list = terminal.read()!;
+    expect(await markItem(list, 6, terminal, async () => {})).toBe(true);
+    const now = terminal.read()!;
+    expect(now.items[now.current].label).toBe(list.items[6].label);
   });
 });

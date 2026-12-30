@@ -239,6 +239,21 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
   // Copilot does not say where in it the terminal is.
   if (cli === "copilot" && /^ ┃ ❯ /m.test(screen)) beyond.above = beyond.below = true;
 
+  // The models of Copilot are a table. The names of its columns and of its groups stand between the
+  // choices, and those that can't be used come last. The part that scrolls has a bar at its right.
+  const models = cli === "copilot" && body.some((l) => /^\s*❯\s+Search models/.test(l));
+  if (models) {
+    from.title = "Select model";
+    const end = body.findIndex((l) => /^\s*(?:Unavailable models$|❯\s+Search models)/.test(l));
+    const rows = body.splice(0).slice(0, end);
+    const place = rows.find((l) => MARK.test(l))?.search(/❯/) ?? 0;
+    body.push(...rows.filter((l) => /^[❯ ] \S/.test(l.slice(place)) && !/^\s*(?:Recent|Local and self-hosted|Recommended|New|Other) models$/.test(l)));
+    const usable = lines.some((l) => /^\s*Unavailable models\b/.test(l));
+    beyond.below ||= !usable && lines.some((l) => /^\s*❯ .*┃$/.test(l));
+    // It starts to move only when the mark is further down than this.
+    beyond.above ||= body.findIndex((l) => MARK.test(l)) > 2 && lines.some((l) => /^\s*❯ .*┃$/.test(l));
+  }
+
   const list: Page = {
     kind: "list",
     title: from.title,
@@ -298,7 +313,7 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
     return list;
   }
   // Copilot has a box to search in below its models. Those that can't be used come last.
-  const search = cli === "copilot" ? body.findIndex((l) => /^\s*❯\s+Search /.test(l)) : -1;
+  const search = cli === "copilot" && !models ? body.findIndex((l) => /^\s*❯\s+Search /.test(l)) : -1;
   if (search > 0) {
     const none = body.findIndex((l) => /^\s*Unavailable /.test(l));
     body.splice(none > 0 ? none : search);
@@ -395,6 +410,8 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
     });
   }
   if (list.current < 0) return { ...list, kind: "other", items: [] };
+  // The marked model has arrows around how much it thinks, and one that does not think has a dash.
+  if (models) for (const item of list.items) item.note = item.note.replace(/← (.+?) →/, "$1").replace(/\s*—\s*$/, "").trim();
   // Codex writes the time first.
   for (const item of list.items) {
     const time = /^(?:\d+\w+ ago|just now|now)$/.exec(item.label);
@@ -446,15 +463,26 @@ async function step(terminal: ListTerminal, key: ListKey, done: (now: CliList) =
   return false;
 }
 
-/** Marks a choice, one step at a time. False if the terminal shows anything else on the way. */
+const shown = (l: CliList) => `${l.current}\n${l.items.map((x) => x.label).join("\n")}`;
+
+/**
+ * Marks a choice, one step at a time. False if the terminal shows anything else on the way. A long list
+ * can move under the mark, so what is marked has to be the next choice of the list as it was.
+ */
 export async function markItem(list: CliList, index: number, terminal: ListTerminal, wait = pause): Promise<boolean> {
   let now = terminal.read();
-  while (now && sameList(list, now) && now.current !== index) {
-    const next: number = now.current + (index > now.current ? 1 : -1);
-    if (!(await step(terminal, index > now.current ? "down" : "up", (l) => sameList(list, l) && l.current === next, wait))) return false;
+  if (!now || !sameList(list, now)) return false;
+  for (let at = now.current; at !== index; ) {
+    const next: number = at + (index > at ? 1 : -1);
+    const before: CliList = now;
+    const there = (l: CliList) =>
+      l.kind === list.kind && l.title === list.title && (sameList(before, l) ? l.current === before.current + next - at : shown(l) !== shown(before)) && l.items[l.current]?.label === list.items[next].label;
+    if (!(await step(terminal, index > at ? "down" : "up", there, wait))) return false;
     now = terminal.read();
+    if (!now || !there(now)) return false;
+    at = next;
   }
-  return sameList(list, now);
+  return true;
 }
 
 /** What a press on a choice does: switch it, or take it. */
@@ -501,7 +529,6 @@ export async function turnPage(list: CliList, start: number, direction: "up" | "
   if (!(await markItem(list, edge, terminal, wait))) return null;
   let now = terminal.read();
   if (!now) return null;
-  const shown = (l: CliList) => `${l.current}\n${l.items.map((x) => x.label).join("\n")}`;
   let end = false;
   // Every step moves the mark by one, so the choice is as far from it as it was, and one more each time.
   const place = (l: CliList, steps: number) => l.current + (next - edge) + (down ? -steps : steps);
@@ -521,7 +548,7 @@ export async function turnPage(list: CliList, start: number, direction: "up" | "
   }
   const at = place(now, steps);
   // Nothing new came: this was the last page already.
-  if (down ? at >= now.items.length : at < 0) return end ? { list: now, start: pageOf(now), end } : null;
+  if (down ? at >= now.items.length : at < 0) return end || !beyond(now) ? { list: now, start: pageOf(now), end: true } : null;
   return { list: now, start: Math.max(0, down ? at : at - PAGE + 1), end };
 }
 
