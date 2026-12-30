@@ -62,7 +62,20 @@ describe("usage", () => {
     expect(copilotPlan(screen("Plan: 25% used                                claude-sonnet-4.5"))).toBe(25);
     expect(copilotPlan(screen("← open sidebar · Plan: 228/300 (76% used) · x"))).toBe(76);
     expect(copilotPlan(screen("Plan: 100% used, resets on Jan 6 at 12 AM"))).toBe(100);
-    expect(copilotPlan(screen("Plan: no limit"))).toBeNull();
+    // What Copilot 1.0.129 writes for a company without a limit, and once the plan is used up.
+    expect(copilotPlan(screen("Plan: no limit"))).toBe("no limit");
+    expect(copilotPlan(screen("Plan: additional usage (250 of 500 AIC)"))).toBe(100);
+    expect(copilotPlan(screen("Plan: additional usage"))).toBe(100);
+    expect(copilotPlan(screen("Plan: 5,600/8,000 (70% used)"))).toBe(70);
+    expect(copilotPlan(screen("Plan: 4 reqs."))).toBeNull();
+    expect(currentUsage([{ cli: "copilot", at: 1000, limits: [], unlimited: true }], 3000)).toHaveLength(1);
+    // As on the screen of a company account (Copilot 1.0.129): in the line above the box, whose edges take a line each.
+    const above = (plan: string, ...typed: string[]) => ["● MCP Servers reloaded", "", ` ~/Downloads      ${plan} · Run on: This computer ctrl+e change environment`, `╻${"▄".repeat(60)}`, ...["┃", ...typed.map((l) => `┃ ${l}`)].slice(typed.length ? 1 : 0), `╹${"▀".repeat(60)}`, " ← open sidebar · Interactive · Manual Approval · / commands · ? help       Claude Sonnet 5.5", ""];
+    expect(copilotPlan(above("Plan: 25/25,000 (0% used)"))).toBe(0);
+    expect(copilotPlan(above("Plan: 5,600/8,000 (70% used)", "one", "two", "three"))).toBe(70);
+    expect(copilotPlan(above("Plan: no limit"))).toBe("no limit");
+    // Said by the agent.
+    expect(copilotPlan([" Plan: 10% used", ...above("").slice(1)])).toBeNull();
     // Said further up by the agent.
     expect(copilotPlan([" Plan: 10% used", "a", "b", "c", "d"])).toBeNull();
   });

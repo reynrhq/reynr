@@ -57,8 +57,9 @@ export function UsageMeter({ lang, refresh, copilots }: { lang: UiLanguage; refr
   }, [refresh]);
 
   const shown = currentUsage(usage, now);
-  const offers = copilots.length > 0 && !asked && !shown.some((u) => u.cli === "copilot");
-  if (shown.length === 0 && !offers) return null;
+  const missing = copilots.length > 0 && !shown.some((u) => u.cli === "copilot");
+  const offers = missing && !asked;
+  if (shown.length === 0 && !missing) return null;
   const several = shown.filter((u) => u.cli === "omp").length > 1;
   return (
     <div className="px-3 py-2 space-y-1.5 shrink-0" aria-label={isKo ? "구독 사용량" : "Subscription usage"}>
@@ -77,6 +78,7 @@ export function UsageMeter({ lang, refresh, copilots }: { lang: UiLanguage; refr
           <div key={`${u.cli}:${u.provider ?? ""}`} className="flex items-center gap-2 text-[11px]" title={[name, ...details, seen].join("\n")}>
             <SessionKindIcon command={u.cli} />
             {several && provider && <span className="w-11 shrink-0 truncate text-zinc-400">{provider}</span>}
+            {u.unlimited && <span className="text-zinc-400">{tr(lang, "한도 없음", "No limit")}</span>}
             {u.limits.map((l) => {
               const high = l.used_percent >= HIGH;
               return (
@@ -109,6 +111,15 @@ export function UsageMeter({ lang, refresh, copilots }: { lang: UiLanguage; refr
           <SessionKindIcon command="copilot" />
           {tr(lang, "Copilot 사용량 켜기", "Show Copilot usage")}
         </button>
+      )}
+      {missing && asked && (
+        <p
+          className="flex items-center gap-2 text-[11px] text-zinc-400"
+          title={tr(lang, "켠 뒤에 새로 시작한 Copilot이 화면에 사용량을 쓰면 보입니다. 직접 등록한 모델을 쓰면 Copilot이 쓰지 않습니다.", "It appears once a Copilot task started after this was turned on writes it on its screen. With a model of your own, Copilot writes none.")}
+        >
+          <SessionKindIcon command="copilot" />
+          {tr(lang, "새 Copilot 작업부터 보입니다", "Shown from the next Copilot task")}
+        </p>
       )}
       {error && <p role="alert" className="text-xs text-rose-300 break-words">{error}</p>}
       {asks && (

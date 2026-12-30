@@ -2,7 +2,7 @@ import { invoke } from "./backend";
 import type { UiLanguage } from "./settings";
 import { loadRecord, saveJson } from "./storage";
 import { isTauriRuntime } from "./tauri";
-import { screenLines, type ReplyCli } from "./terminalText";
+import { boxText, screenLines, type ReplyCli } from "./terminalText";
 
 export interface UsageLimit {
   minutes: number;
@@ -15,6 +15,8 @@ export interface CliUsage {
   /** Whose subscription it is, for a CLI that uses several. */
   provider?: string;
   limits: UsageLimit[];
+  /** The plan has no limit, so there is no figure to show. */
+  unlimited?: boolean;
   /** When the CLI reported it, in seconds since 1970. */
   at: number;
 }
@@ -27,25 +29,31 @@ export async function readUsage(): Promise<CliUsage[]> {
 const PLAN_KEY = "reynr.copilotPlan.v1";
 const MONTH = 43_200;
 
-/** How much of the plan is used, as Copilot writes it below its box once its `quota` item is on. */
-export function copilotPlan(lines: string[]): number | null {
-  const found = lines
-    .filter((l) => l.trim())
-    .slice(-4)
-    .map((l) => /(?:^|\s)Plan: (?:[\d,.]+\/[\d,.]+ \()?(\d+(?:\.\d+)?)% used\b/.exec(l)?.[1])
+/**
+ * How much of the plan is used, as Copilot writes it at its box once its `quota` item is on. A plan
+ * of a company often has no limit. Additional usage begins when all of the plan is used.
+ */
+export function copilotPlan(lines: string[]): number | "no limit" | null {
+  // It stands in the line above the box, or below it in older versions. The edge of the box is a line too.
+  const box = boxText(lines, "copilot");
+  const above = box ? lines.slice(Math.max(0, box.row - 2), box.row) : [];
+  const found = [...above, ...lines.filter((l) => l.trim()).slice(-4)]
+    .map((l) => /(?:^|\s)Plan: (?:(?:[\d,.]+\/[\d,.]+ \()?(\d+(?:\.\d+)?)% used\b|(no limit|additional usage)\b)/.exec(l))
     .find(Boolean);
-  return found === undefined ? null : Number(found);
+  if (!found) return null;
+  return found[2] === "no limit" ? found[2] : found[2] ? 100 : Number(found[1]);
 }
 
 /** Copilot leaves its figure nowhere but on its screen. The last one is kept for when none is open. */
 export function readCopilotUsage(sessionIds: string[], nowSeconds: number): CliUsage | null {
   const seen = sessionIds.map((id) => copilotPlan(screenLines(id))).find((p) => p !== null);
   if (seen !== undefined) saveJson(PLAN_KEY, { used: seen, at: nowSeconds });
-  const { used, at } = loadRecord<number>(PLAN_KEY);
-  if (typeof used !== "number" || typeof at !== "number") return null;
+  const { used, at } = loadRecord<number | string>(PLAN_KEY);
+  if ((typeof used !== "number" && used !== "no limit") || typeof at !== "number") return null;
   // The plan starts over on the first of a month.
   const month = (s: number) => new Date(s * 1000).toISOString().slice(0, 7);
-  return month(at) === month(nowSeconds) ? { cli: "copilot", limits: [{ minutes: MONTH, used_percent: used, resets_at: null }], at } : null;
+  if (month(at) !== month(nowSeconds)) return null;
+  return used === "no limit" ? { cli: "copilot", limits: [], unlimited: true, at } : { cli: "copilot", limits: [{ minutes: MONTH, used_percent: used, resets_at: null }], at };
 }
 
 const ASKED_KEY = "reynr.copilotUsageShown.v1";
@@ -101,7 +109,7 @@ export function currentUsage(list: CliUsage[], nowSeconds: number): CliUsage[] {
         l.resets_at !== null ? l.resets_at > nowSeconds : u.at + l.minutes * 60 > nowSeconds
       ),
     }))
-    .filter((u) => u.limits.length > 0);
+    .filter((u) => u.limits.length > 0 || u.unlimited);
 }
 
 export function windowName(lang: UiLanguage, minutes: number): string {

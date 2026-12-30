@@ -1119,7 +1119,15 @@ await Promise.all([
     
     await t.button("Turn on").click();
     ok("then turns it on", await until(async () => (await t.calls("show_copilot_usage")).length === 1 && (await page.getByText("Show Copilot usage").count()) === 0));
+    ok("and says from when it is shown", await until(() => page.getByText("Shown from the next Copilot task").isVisible()));
     await t.look?.("usage");
+  }),
+  // A company often has a plan without a limit. Copilot then writes no figure.
+  test("usage-no-limit", { settings: { showUsage: true }, setup: `localStorage.setItem("reynr.copilotPlan.v1", JSON.stringify({ used: "no limit", at: Date.now() / 1000 })); localStorage.setItem("reynr.copilotUsageShown.v1", JSON.stringify({ asked: true })); window.__demo.usage = []; window.__demo.metas[2].command = "copilot";` }, async (t) => {
+    const { page, ok } = t;
+    ok("it says that there is no limit", await until(() => page.getByText("No limit", { exact: true }).isVisible()));
+    ok("and nothing else", (await page.getByRole("meter").count()) === 0 && (await page.getByText(/Show Copilot usage|next Copilot task/).count()) === 0);
+    await t.look?.("usage-no-limit");
   }),
 
   // omp writes its figures down once an hour, so they fall behind for the same subscription.
