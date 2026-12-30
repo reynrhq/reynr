@@ -1,3 +1,4 @@
+import { offersOf } from "../listHints";
 import { describe, expect, test, it } from "vitest";
 import { markItem, PAGE, readList, sameList, setScale, takeItem, trustedFolder, turnPage, writeField, type CliList, type ListKey } from "../cliList";
 import { readQuestion } from "../cliQuestion";
@@ -284,6 +285,9 @@ describe("what a list can do besides choosing", () => {
   });
   test("the other CLIs", () => {
     expect(offers("codex /resume")).toEqual([["폴더 범위 바꾸기 (Cwd / All)", "right"]]);
+    // As Codex 0.180.0 writes it from about 120 columns on.
+    const wide = ["enter resume   ⌃a archive   esc exit   ⌃c exit   tab focus sort/filter   ←/→ change option", "⌃o comfortable view   ⌃t transcript   ⌃e expand   ↑/↓ browse"];
+    expect(offersOf("codex", wide, []).actions.map((a) => a.id)).toEqual(["folders"]);
     // Nothing that can't be taken back becomes a button.
     expect(only("codex /resume")).toContain("보관");
     expect(offers("copilot /model")).toEqual([["묶는 기준: recommended", "\x1b[Z"], ["모델 다시 찾기", "\x12"]]);

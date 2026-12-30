@@ -53,7 +53,8 @@ function actionOf(cli: ReplyCli, key: string, words: string): Made[] | null {
     if (says === "←/→ switch") return tabs();
     if (says === "r reset to auto") return [{ id: "auto", press: "r", ko: "자동으로 되돌리기", en: "Reset to auto" }];
   }
-  if (cli === "codex" && says === "←/→ option") return [{ id: "folders", press: "right", ko: "폴더 범위 바꾸기 (Cwd / All)", en: "Switch folders (Cwd / All)" }];
+  // A wide terminal gets the longer words.
+  if (cli === "codex" && /^←\/→ (?:change )?option$/.test(says)) return [{ id: "folders", press: "right", ko: "폴더 범위 바꾸기 (Cwd / All)", en: "Switch folders (Cwd / All)" }];
   if (cli === "copilot") {
     if (/^shift\+tab group: \S/.test(says)) return [{ id: "group", press: "\x1b[Z", ko: `묶는 기준: ${value}`, en: `Group: ${value}` }];
     if (says === "ctrl+r rescan providers") return [{ id: "rescan", ...ctrl("r"), ko: "모델 다시 찾기", en: "Look for models again" }];
