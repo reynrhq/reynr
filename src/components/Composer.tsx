@@ -158,14 +158,15 @@ export function Composer({
   }, [text, scale]);
 
   const query = /^\/[\w:.-]*$/.test(text) ? text : null;
-  const [closed, setClosed] = useState(false);
+  /** What was written when its list was closed. Written on, there is a list again, as in the terminal. */
+  const [closedAt, setClosedAt] = useState<string | null>(null);
   const [picked, setPicked] = useState(0);
   useEffect(() => {
     setPicked(0);
-    if (query === null) setClosed(false);
+    setClosedAt(null);
   }, [query]);
   // While the message waits to be sent nothing else may go into the box of the CLI, or it would be in its way.
-  const asks = query !== null && !closed && !sending && focusRequest !== null && status !== "blocked";
+  const asks = query !== null && query !== closedAt && !sending && focusRequest !== null && status !== "blocked";
   const { menu, why, loadMore, takeBack } = useSlashMenu(sessionId, cli, asks ? query : null, status === "working");
   const count = menu?.items.length ?? 0;
   useEffect(() => {
@@ -438,7 +439,7 @@ export function Composer({
                 if (step || e.key === "Escape" || fills) {
                   e.preventDefault();
                   if (step) setPicked((n) => Math.max(0, Math.min(n + step, count - 1)));
-                  else if (e.key === "Escape") setClosed(true);
+                  else if (e.key === "Escape") setClosedAt(query);
                   else pick(chosen);
                   return;
                 }

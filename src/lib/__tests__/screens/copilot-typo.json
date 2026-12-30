@@ -1,0 +1,86 @@
+[
+ {
+  "typed": "/usag",
+  "lines": [
+   "",
+   "",
+   "",
+   "",
+   "",
+   "",
+   "  ❯ /usage                              Display session usage metrics and statistics",
+   "    /compact                            Summarize conversation history to reduce co…",
+   "    /context                            Show context window token usage for the cur…",
+   "    /model                              Select the AI model for this session (use '…",
+   "",
+   "",
+   "╻▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄",
+   "┃ /usage",
+   "╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀",
+   " Interactive · Manual Approval · /help show help                  claude-sonnet-4.5"
+  ]
+ },
+ {
+  "typed": "/resu",
+  "lines": [
+   "",
+   "",
+   "",
+   "",
+   "",
+   "",
+   "  ❯ /resume                             Switch sessions by local or cloud history I…",
+   "    /fork                               Fork the current session into a new session…",
+   "",
+   "",
+   "",
+   "",
+   "╻▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄",
+   "┃ /resume",
+   "╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀",
+   " Interactive · Manual Approval · /help show help                  claude-sonnet-4.5"
+  ]
+ },
+ {
+  "typed": "/cl",
+  "lines": [
+   "",
+   "",
+   "",
+   "",
+   "",
+   "",
+   "  ❯ /clear                              Abandon this session and start fresh",
+   "    /chronicle                          Session history tools and insights",
+   "    /collect-debug-logs                 Collect debug logs to a local .tgz file, sh…",
+   "    /changelog                          Display changelog for CLI versions. Add 'su…",
+   "",
+   "",
+   "╻▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄",
+   "┃ /clear",
+   "╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀",
+   " Interactive · Manual Approval · /help show help                  claude-sonnet-4.5"
+  ]
+ },
+ {
+  "typed": "/help",
+  "lines": [
+   "",
+   "",
+   "",
+   "",
+   "",
+   "",
+   "  ❯ /help                               Show help for interactive commands",
+   "",
+   "",
+   "",
+   "",
+   "",
+   "╻▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄",
+   "┃ /help",
+   "╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀",
+   " Interactive · Manual Approval · /help show help                  claude-sonnet-4.5"
+  ]
+ }
+]

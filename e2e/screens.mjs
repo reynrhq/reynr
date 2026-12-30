@@ -764,6 +764,37 @@ await Promise.all([
     ok("goes on to the last one though the page stands still now and then", await until(async () => { await box.press("ArrowDown"); return (await options()).length === 32; }, 8), await options());
   }),
 
+  // Going for more must not begin before the list for the new letters was read, or it is never read.
+  test("slash-typo", { setup: `const line = "─".repeat(60), all = ["mobile", "model", "compact"]; let text = "";
+    const draw = () => { const list = text.startsWith("/") ? all.filter((c) => c.startsWith(text.slice(1))) : [];
+      return "\\x1b[2J\\x1b[H\\r\\n" + line + "\\r\\n❯ " + (text || "\\x1b[2mTry it\\x1b[0m") + "\\r\\n" + line + "\\r\\n" + (text && !list.length ? "  No commands match" : list.map((c, i) => (i ? "    /" : "  ❯ /") + c.padEnd(20) + "About " + c).join("\\r\\n")); };
+    window.__demo.screens.s3 = draw();
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { for (const k of a.data.replace(/\\x1b(?:[[O][?\\d;]*[A-Za-z])?/g, "")) text = k === "\\x7f" ? text.slice(0, -1) : text + k; const now = draw(); setTimeout(() => window.__demo.out("s3", now), 250); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    const options = async () => (await page.getByRole("option").allInnerTexts()).map((o) => o.trim().split("\n")[0]).join();
+    await box.click();
+    await box.pressSequentially("/mo", { delay: 60 });
+    ok("lists what the CLI lists", await until(async () => (await options()) === "/mobile,/model"), await options());
+    for (const pause of [0, 120, 300, 900]) {
+      await box.pressSequentially("d", { delay: 60 });
+      await page.waitForTimeout(pause);
+      await box.pressSequentially("q", { delay: 60 });
+      await page.waitForTimeout(pause);
+      await box.press("Backspace");
+      await page.waitForTimeout(1800);
+      ok(`and again once a typo was taken out (${pause})`, (await options()) === "/model", await options());
+      await box.press("Backspace");
+      await page.waitForTimeout(1200);
+      ok(`and one letter less (${pause})`, (await options()) === "/mobile,/model", await options());
+    }
+    await box.press("Escape");
+    ok("Esc closes it", await until(async () => (await options()) === ""), await options());
+    await box.pressSequentially("d");
+    ok("written on, it is there again", await until(async () => (await options()) === "/model"), await options());
+  }),
+
   // After a slash the chat shows the list the CLI itself draws, here by a stand-in for Claude Code.
   test("slash", { setup: `const line = "─".repeat(60), all = Array.from({ length: 30 }, (_, i) => "cmd-" + (i + 1)).concat("model", "compact"); let text = "", at = 0;
     const draw = () => { const q = text.slice(1), list = text.startsWith("/") ? all.filter((c) => c.startsWith(q)) : []; at = Math.min(at, Math.max(0, list.length - 1)); const from = Math.max(0, Math.min(at - 4, list.length - 8)); const left = list.length - from - 8;
