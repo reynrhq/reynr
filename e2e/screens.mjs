@@ -784,10 +784,10 @@ await Promise.all([
       await page.waitForTimeout(pause);
       await box.press("Backspace");
       await page.waitForTimeout(1800);
-      ok(`and again once a typo was taken out (${pause})`, (await options()) === "/model", await options());
+      ok(`and again once a typo was taken out (${pause})`, await until(async () => (await options()) === "/model"), await options());
       await box.press("Backspace");
       await page.waitForTimeout(1200);
-      ok(`and one letter less (${pause})`, (await options()) === "/mobile,/model", await options());
+      ok(`and one letter less (${pause})`, await until(async () => (await options()) === "/mobile,/model"), await options());
     }
     await box.press("Escape");
     ok("Esc closes it", await until(async () => (await options()) === ""), await options());
