@@ -226,7 +226,7 @@ const FRAME = /^[─╌━╭╮╰╯├┤│┃╹╻▄▀\s]*$/;
 const GOES_ON_LATER = /^\s*Continuing automatically at .* esc to cancel\s*$/i;
 const WAY_OUT = /(\besc|⎋)\s+(to\s+)?(save & close|close|clear|cancel|back|go back|exit|deny|decline|use session)\b/i;
 /** The pages of omp, whose keys are cut off before the one that closes them in a narrow terminal. */
-const CUT_OFF = /^│ (?:\[?(?:[⏎⌫⌦↑↓←→␣⇥⎋⌃⌥]|F\d|PgUp)\S* .*…|\S+ → .*\[ .+ \].*)\s*│$/;
+const CUT_OFF = /^│ (?:\[?(?:[⏎⌫⌦↑↓←→␣⇥⎋⌃⌥]|F\d|PgUp)\S* .*…|(?:\S+ · )?\S+ → .*\[ .+ \].*)\s*│$/;
 /** A page of Claude Code that is longer than the terminal has its keys further down. */
 const GOES_ON = /^\s*▔{20,}\s*$[^▔]*\s{3}↓\s*$/m;
 

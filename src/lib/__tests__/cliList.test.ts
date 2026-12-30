@@ -6,6 +6,7 @@ import { usesTab } from "../screenKeys";
 import { listIsOpen, type ReplyCli } from "../terminalText";
 import questions from "./screens/questions.json";
 import steps from "./screens/copilot-models-steps.json";
+import ompLevels from "./screens/omp-levels.json";
 import screens from "./screens/lists.json";
 
 const read = (name: keyof typeof screens) => readList(screens[name], name.split(" ")[0] as ReplyCli);
@@ -407,4 +408,8 @@ describe("the models of an account in Copilot", () => {
     const now = terminal.read()!;
     expect(now.items[now.current].label).toBe(list.items[6].label);
   });
+});
+
+it("knows that omp still asks how much a model shall think", () => {
+  for (const [name, screen] of Object.entries(ompLevels)) expect(listIsOpen(screen), name).toBe(true);
 });

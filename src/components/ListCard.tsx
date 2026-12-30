@@ -6,7 +6,7 @@ import { tr } from "../lib/i18n";
 import type { ListAction } from "../lib/listHints";
 import type { UiLanguage } from "../lib/settings";
 import { writeSession } from "../lib/tauri";
-import { arrowKey, type ReplyCli } from "../lib/terminalText";
+import { arrowKey, listIsOpen, terminalText, type ReplyCli } from "../lib/terminalText";
 import { useChoiceKeys } from "../lib/useChoiceKeys";
 import { isStartQuestion } from "../lib/useCliList";
 
@@ -260,9 +260,14 @@ export function ListCard({
     const now = read()?.scale;
     if (!now?.set) return false;
     await (now.set[now.current] ? writeSession(sessionId, "\x1b") : terminal.press("enter"));
-    await new Promise((r) => setTimeout(r, 700));
-    closeList(sessionId);
-    return true;
+    // A model that thinks is asked about that next, with what is usual for it already set. One Esc is not
+    // always enough to leave from there.
+    for (let i = 0; i < 5; i++) {
+      await new Promise((r) => setTimeout(r, i === 0 ? 700 : 400));
+      if (!listIsOpen(terminalText(sessionId))) return true;
+      closeList(sessionId);
+    }
+    return !listIsOpen(terminalText(sessionId));
   }
   const more = (direction: "up" | "down"): ReactNode =>
     goesOn(direction) && (
