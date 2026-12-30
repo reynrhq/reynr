@@ -258,6 +258,15 @@ export function listIsOpen(screen: string): boolean {
   return popupText(screen) !== null || isCutOff(screen) || WAY_OUT.test(last.join(" ")) || GOES_ON.test(screen.trimEnd().split("\n").slice(-200).join("\n")) || CUT_OFF.test(last[last.length - 1]?.trim() ?? "");
 }
 
+/**
+ * What to recognise the conversation by. A list such as that of /resume names other conversations, so
+ * nothing of it says which one this is.
+ */
+export function conversationText(sessionId: string): string {
+  const screen = terminalText(sessionId);
+  return listIsOpen(screen) ? "" : screen;
+}
+
 /** What an arrow key sends in the mode the program chose. */
 export function arrowKey(sessionId: string, key: "up" | "down" | "left" | "right"): string {
   const application = terminals.get(sessionId)?.modes.applicationCursorKeysMode;

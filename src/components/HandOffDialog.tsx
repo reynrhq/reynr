@@ -9,7 +9,7 @@ import type { TerminalSession } from "../lib/sessions";
 import { roleSummary, type Role } from "../lib/roles";
 import type { UiLanguage } from "../lib/settings";
 import { oldDaemonMessage, readReplies, withOldDaemon, type DetectedCli } from "../lib/tauri";
-import { replyCli, terminalText } from "../lib/terminalText";
+import { replyCli, conversationText } from "../lib/terminalText";
 import { renewLabel } from "./RenewDialog";
 import { useDialog } from "../lib/useDialog";
 
@@ -31,7 +31,7 @@ export interface HandOffDialogProps {
 async function lastAnswer(s: TerminalSession): Promise<string | null> {
   const cli = replyCli(s.command);
   if (!cli) return null;
-  const found = await readReplies(s.id, cli, s.cwd, terminalText(s.id), movedConversation(s.id), false).catch(() => null);
+  const found = await readReplies(s.id, cli, s.cwd, conversationText(s.id), movedConversation(s.id), false).catch(() => null);
   return found?.turns.map(answerOf).filter(Boolean).pop() ?? null;
 }
 

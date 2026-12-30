@@ -1,7 +1,7 @@
 import { resumeArgs, type TerminalSession } from "./sessions";
 import { movedConversation } from "./knownConversations";
 import { readReplies, type Replies } from "./tauri";
-import { replyCli, terminalText } from "./terminalText";
+import { replyCli, conversationText } from "./terminalText";
 
 const UUID_AT_END = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -50,7 +50,7 @@ export const isEmpty = (r: Replies): boolean => r.turns.length === 0 && !r.more;
 /** The conversation an agent shows now, `"none"` when nothing was asked yet, or null when it can't be told. */
 export async function shownConversation(s: TerminalSession): Promise<string | null> {
   const cli = replyCli(s.command);
-  const replies = cli && (await readReplies(s.id, cli, s.cwd, terminalText(s.id), movedConversation(s.id), false).catch(() => null));
+  const replies = cli && (await readReplies(s.id, cli, s.cwd, conversationText(s.id), movedConversation(s.id), false).catch(() => null));
   return replies ? (isEmpty(replies) ? "none" : replies.id) : null;
 }
 
