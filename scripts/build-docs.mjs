@@ -277,6 +277,7 @@ pages.forEach((page, i) => {
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${page.slug ? `${page.en} · Reynr` : "Reynr Docs"}</title>
 <meta name="description" content="${page.den}">
+<link rel="canonical" href="https://reynr.dev/docs/${page.slug ? page.slug + "/" : ""}">
 <link rel="icon" href="@/../img/icon.png">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Reynr">
@@ -316,4 +317,8 @@ const index = pages.flatMap((x) => {
   });
 });
 writeFileSync("site/docs/search.js", `window.DOCS=${JSON.stringify(index)};\n`);
+// For search engines.
+const addresses = ["", "download/", ...pages.map((x) => `docs/${x.slug ? x.slug + "/" : ""}`)];
+writeFileSync("site/sitemap.xml", `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${addresses.map((a) => `<url><loc>https://reynr.dev/${a}</loc></url>`).join("\n")}\n</urlset>\n`);
+writeFileSync("site/robots.txt", "User-agent: *\nAllow: /\n\nSitemap: https://reynr.dev/sitemap.xml\n");
 console.log(`${pages.length} pages, ${index.length} search entries`);
