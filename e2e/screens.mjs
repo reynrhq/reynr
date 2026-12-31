@@ -483,7 +483,7 @@ await Promise.all([
     const pane = page.locator('[data-session-pane="s3"]');
     const box = pane.getByLabel(EN.box);
     const rows = pane.getByRole("listbox", { name: "Files" }).getByRole("option");
-    const names = async () => (await rows.allInnerTexts()).map((r) => r.replace(/\s+/g, " "));
+    const names = async () => (await rows.allInnerTexts()).map((r) => r.replace(/\s+/g, " ").trim());
     await box.pressSequentially("mail a@car");
     await page.waitForTimeout(300);
     t.ok("an address is no file", (await rows.count()) === 0);
@@ -750,6 +750,27 @@ await Promise.all([
     ok("what was asked stays in view", asks.top >= -3, asks);
   }),
 
+  // In a small window the question took all of the room, and nothing of the chat was left.
+  test("chat-question-small", { setup: `window.__demo.metas[2].status.status = "working"; const at = new Date().toISOString(); window.__demo.talk = [{ prompt: "Earlier", reply: "words\\n\\n".repeat(30), at: new Date(1767000000000).toISOString(), ended: at, from: 0, tools: 0, steps: [], helpers: [] }]; window.__ask = (n) => { window.__demo.talk = [window.__demo.talk[0], { prompt: "Sort them", reply: "", at, ended: null, from: 1, tools: n, steps: Array.from({ length: n }, (_, i) => ({ kind: "other", label: "Tool", detail: "step " + (i + 1), failed: false, at, ended: null })), helpers: [] }]; };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    for (const [width, height] of [[1280, 720], [1024, 680], [900, 560]]) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(() => { window.__demo.status("s3", "working"); window.__ask(1); window.__demo.out("s3", "\x1b[2J\x1b[H"); });
+      await page.waitForTimeout(900);
+      await page.evaluate(() => { window.__demo.status("s3", "blocked"); window.__demo.out("s3", "\x1b[2J\x1b[H" + "─".repeat(60) + "\r\n Bash command\r\n\r\n   curl --version > a.txt\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n   2. Yes, and always allow access to demo from this project\r\n   3. Yes, and switch to auto mode\r\n   4. No\r\n\r\n Esc to cancel · Tab to amend"); });
+      const card = page.getByRole("alert").filter({ visible: true }).first();
+      await card.waitFor();
+      await page.waitForTimeout(700);
+      const small = await page.evaluate(() => { const b = document.querySelector(".reynr-chat"), p = [...b.querySelectorAll("article")].pop().querySelector("p").getBoundingClientRect(), r = b.getBoundingClientRect(); return { height: b.clientHeight, top: Math.round(p.top - r.top), end: Math.round(r.bottom - p.bottom) }; });
+      ok(`what was asked is in view at ${width} x ${height}`, small.height >= 90 && small.top >= 0 && small.end >= 0, small);
+      const last = card.getByRole("button", { name: /No$/ });
+      await last.scrollIntoViewIfNeeded();
+      ok("and every choice can be reached", await last.evaluate((e) => { const b = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)); }));
+      await t.look(`${width}`);
+    }
+  }),
+
   // Faults that came back to people because no test looked at them.
   test("fork-name", { setup: `window.__demo.metas[2].title = "Claude Code"; window.__demo.talk = ${LONG}; const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, ...r) => { const got = await quick(c, ...r); if (c === "read_replies" && got) got.id = "3f1c2b7a-0d4e-4a57-9c11-5b8e2f6a7d90"; return got; };` }, async (t) => {
     const { page, ok } = t;
@@ -788,7 +809,7 @@ await Promise.all([
     ok("their paths are not read out", !/my shot|picture-/.test(await asked.nth(0).innerText()), await asked.nth(0).innerText());
     const tall = (l) => l.evaluate((e) => Math.round(e.getBoundingClientRect().height));
     const gone = asked.nth(1).locator('[title="/tmp/gone.png"]');
-    ok("one whose file is gone keeps its place", (await gone.innerText()) === "Picture" && (await tall(gone)) === (await tall(asked.nth(0).locator("[title]:has(> img)").first())));
+    ok("one whose file is gone keeps its place", (await gone.innerText()).trim() === "Picture" && (await tall(gone)) === (await tall(asked.nth(0).locator("[title]:has(> img)").first())), [await gone.innerText(), await tall(gone), await tall(asked.nth(0).locator("[title]:has(> img)").first())]);
     ok("one inside a sentence stays there", /make\s+Picture\s+like this/.test(await asked.nth(2).locator("p").first().innerText()), await asked.nth(2).locator("p").first().innerText());
   }),
 
@@ -2693,7 +2714,8 @@ await Promise.all([
     const acts = async () => (await t.calls("git_act")).map((c) => c.action);
     const last = async () => (await acts()).at(-1) ?? null;
     const row = (x) => graph.locator("[data-node]").filter({ has: page.locator(`button[title*="${x}"]`) }).first();
-    const items = () => menu.getByRole("menuitem").allInnerTexts();
+    // The WebKit of the Mac on GitHub ends each with a line break.
+    const items = async () => (await menu.getByRole("menuitem").allInnerTexts()).map((x) => x.trim());
     const openRow = async (x) => { await row(x).click({ button: "right" }); await until(() => menu.isVisible(), 3); };
     ok("says where it is and what waits on both sides", /main/.test(await bar.innerText()) && /Pull 1/.test(await bar.innerText()) && /Push 2/.test(await bar.innerText()), await bar.innerText());
     await openRow("Show the price with tax");

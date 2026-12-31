@@ -523,7 +523,8 @@ export default function ChatPane({
       )}
       {large && <PictureView lang={lang} path={large} onClose={() => setLarge(null)} />}
       {turns.length > 0 || pending.length > 0 ? (
-        <div className="relative flex-1 min-h-0 flex flex-col">
+        // In a small window a question must not take all the room: what was asked stays in view above it.
+        <div className={`relative flex-1 flex flex-col ${status === "blocked" ? "min-h-24" : "min-h-0"}`}>
         {finding !== null && (
           <ChatFind
             lang={lang}
