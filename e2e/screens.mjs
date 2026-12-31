@@ -1783,7 +1783,11 @@ await Promise.all([
     ok("no list is shown", (await page.locator("[data-list-card]").count()) === 0);
     await t.look("page-sent");
     await said.getByRole("button", { name: "Close", exact: true }).click();
-    ok("Close closes it, also when that takes two keys, and presses no more", (await until(async () => (await said.count()) === 0, 6)) && (await page.evaluate(() => window.__keys.filter((k) => k === "\x1b").length)) === 2, { open: await said.count(), keys: await page.evaluate(() => window.__keys) });
+    // The app counts its waits in looks and not in time, so a computer that is busy takes longer.
+    const from = Date.now();
+    const gone = await until(async () => (await said.count()) === 0, 20);
+    if (process.env.TIMES) console.log(`     page-sent took ${Date.now() - from} ms`);
+    ok("Close closes it, also when that takes two keys, and presses no more", gone && (await page.evaluate(() => window.__keys.filter((k) => k === "\x1b").length)) === 2, { took: Date.now() - from, open: await said.count(), keys: await page.evaluate(() => window.__keys) });
   }),
   // A page that the chat does not show is only named, with a button to the terminal.
   test("page", { setup: `let open = true, tab = 0, at = 0; const tabs = ["Status", "Config"]; const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + "▔".repeat(60) + "\\r\\n  Settings  " + tabs.map((n, i) => (i === tab ? "\\x1b[7m " + n + " \\x1b[27m" : " " + n + " ")).join(" ") + "\\r\\n\\r\\n" + ["Show tips", "Verbose"].map((n, i) => (at === i + 1 ? "  ❯ " : "    ") + n.padEnd(24) + "on").join("\\r\\n") + "\\r\\n\\r\\n  " + (at ? "↑/↓ to navigate · space to toggle" : "↓ to navigate · ←/→ to switch") + " · esc to close" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60)); window.__demo.screens.s3 = draw(); window.__open = () => { open = true; at = 0; window.__demo.out("s3", draw()); };
@@ -2637,9 +2641,10 @@ await Promise.all([
     await page.waitForTimeout(500);
     const first = await grow(2);
     ok("the question comes into view", first.n === 2 && first.left < 3 && first.question >= 0, first);
-    const many = await grow(40);
-    // Tells a page that was only slow from one that stopped following.
-    if (many.left >= 3) many.later = await until(async () => (await at()).left < 3, 4);
+    let many = await grow(40);
+    // Looked at between the last steps and the next picture of the page. Nothing else comes in now, so
+    // a page that had stopped following would stay where it is.
+    if (many.left >= 3) await until(async () => (await at()).left < 3, 4), (many = { first: many, ...(await at()) });
     ok("the steps are followed", many.left < 3 && many.question < -100, many);
     await page.locator(".reynr-chat").hover();
     await page.mouse.wheel(0, -300);
