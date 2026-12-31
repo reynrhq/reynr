@@ -1783,7 +1783,7 @@ await Promise.all([
     ok("no list is shown", (await page.locator("[data-list-card]").count()) === 0);
     await t.look("page-sent");
     await said.getByRole("button", { name: "Close", exact: true }).click();
-    ok("Close closes it, also when that takes two keys, and presses no more", (await until(async () => (await said.count()) === 0, 6)) && (await page.evaluate(() => window.__keys.filter((k) => k === "\x1b").length)) === 2);
+    ok("Close closes it, also when that takes two keys, and presses no more", (await until(async () => (await said.count()) === 0, 6)) && (await page.evaluate(() => window.__keys.filter((k) => k === "\x1b").length)) === 2, { open: await said.count(), keys: await page.evaluate(() => window.__keys) });
   }),
   // A page that the chat does not show is only named, with a button to the terminal.
   test("page", { setup: `let open = true, tab = 0, at = 0; const tabs = ["Status", "Config"]; const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + "▔".repeat(60) + "\\r\\n  Settings  " + tabs.map((n, i) => (i === tab ? "\\x1b[7m " + n + " \\x1b[27m" : " " + n + " ")).join(" ") + "\\r\\n\\r\\n" + ["Show tips", "Verbose"].map((n, i) => (at === i + 1 ? "  ❯ " : "    ") + n.padEnd(24) + "on").join("\\r\\n") + "\\r\\n\\r\\n  " + (at ? "↑/↓ to navigate · space to toggle" : "↓ to navigate · ←/→ to switch") + " · esc to close" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60)); window.__demo.screens.s3 = draw(); window.__open = () => { open = true; at = 0; window.__demo.out("s3", draw()); };
@@ -2037,7 +2037,7 @@ await Promise.all([
     await until(async () => (await page.evaluate(() => window.__sent)) === "/model");
     await show(" Select a model\r\n ❯ 1. One\r\n   2. Two\r\n\r\n Enter to confirm · Esc to cancel");
     const open = page.getByRole("status").filter({ hasText: "is open in the terminal" });
-    ok("tells about the list", await until(() => open.isVisible(), 4));
+    ok("tells about the list", await until(() => open.isVisible(), 4), { later: await until(() => open.isVisible(), 3), sent: await page.evaluate(() => window.__sent), text: await page.locator("[data-chat]").filter({ visible: true }).innerText().catch(() => "") });
     await page.waitForTimeout(1500);
     ok("and still stays in the chat", (await box.isVisible()) && (await open.isVisible()));
     await show(`❯ /model\r\n  ⎿  Set model to One\r\n\r\n${line}\r\n❯ \r\n${line}`);
@@ -2684,6 +2684,8 @@ await Promise.all([
     await page.waitForTimeout(700);
     const y = () => steps.evaluate((b) => Math.round(b.getBoundingClientRect().top));
     const before = await y();
+    // Also on a computer that is so busy that they open late.
+    await page.evaluate(() => window.addEventListener("click", () => { for (const from = Date.now(); Date.now() - from < 700; ); }, { capture: true, once: true }));
     await steps.click();
     await page.waitForTimeout(500);
     ok("opening the steps keeps the place", Math.abs((await y()) - before) < 3, [before, await y()]);
@@ -2735,6 +2737,33 @@ await Promise.all([
     ok("a page that was shorter for a moment is not the reader going up", down[0] < 3 && down[1] < 3, down);
     const up = await swap(-200);
     ok("but the reader can still go up at that moment", up[0] < 3 && up[1] > 200, up);
+    await page.evaluate(() => { const b = document.querySelector(".reynr-chat"); b.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 9000 })); b.scrollTop = b.scrollHeight; });
+    await page.waitForTimeout(700);
+    // The same when the page stood still after the wheel, and while a button of the mouse is down.
+    const later = (does) => page.evaluate((does) => new Promise((done) => {
+      const b = document.querySelector(".reynr-chat"), long = document.createElement("div"), more = document.createElement("div");
+      long.style.height = "120px", more.style.height = "260px";
+      b.firstElementChild.append(long);
+      setTimeout(() => {
+        const start = Math.round(b.scrollHeight - b.scrollTop - b.clientHeight);
+        if (does === "wheel") b.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 200 }));
+        else b.querySelector("article").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        for (const from = Date.now(); Date.now() - from < 600; );
+        requestAnimationFrame(() => {
+          long.remove();
+          void b.scrollTop;
+          b.firstElementChild.append(more);
+          setTimeout(() => {
+            window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+            done([start, Math.round(b.scrollHeight - b.scrollTop - b.clientHeight)]);
+          }, 700);
+        });
+      }, 700);
+    }), does);
+    const slow = await later("wheel");
+    ok("nor when the page stood still for a moment", slow[0] < 3 && slow[1] < 3, slow);
+    const pressed = await later("press");
+    ok("nor while the mouse is only pressed", pressed[0] < 3 && pressed[1] < 3, pressed);
   }),
 
   // An agent's helpers are listed under the box to write in, as wide as it, also with open panes.

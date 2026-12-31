@@ -111,6 +111,12 @@ function newLine(lines: string[], before: string[], cli: "copilot" | "omp", isRe
   // More than that is a page of its own, and so is what stands below a heading.
   return text.length > LONGEST || text[text.length - 1].endsWith(":") ? null : text.join(" ");
 }
+/** Whether a line of the terminal is one of the answer, or a part of one that was too long for it. */
+function isOfAnswer(text: string, answer: string): boolean {
+  const plain = (s: string) => s.replace(/[*_`#>|\s]/g, "");
+  const line = plain(text);
+  return line !== "" && answer.split("\n").some((l) => plain(l) === line || (line.length >= 12 && plain(l).includes(line)));
+}
 /** What Claude Code says with a mark of its own, without the command above it, as /remote-control does. */
 function noticeOf(lines: string[], before: string[]): string | null {
   const count = (all: string[], line: string) => all.filter((l) => l === line).length;
@@ -126,10 +132,11 @@ function noticeOf(lines: string[], before: string[]): string | null {
 /**
  * The result of a command on the screen. Claude Code writes it below the command, the others as a
  * line of its own that was not there before. omp says nothing about a model that was chosen.
- * `busy`: the agent works meanwhile, and what it writes is new too.
+ * `busy`: the agent works meanwhile, and what it writes is new too. `answer` is its last one: closing a
+ * page can bring lines of it back that were not on the screen before.
  */
-export function resultOf(lines: string[], before: string[], cli: ReplyCli, command: string, busy = false): string | null {
-  const isResult = (text: string) => !busy || !/^\/model\b/.test(command) || MODEL_IS.test(text);
+export function resultOf(lines: string[], before: string[], cli: ReplyCli, command: string, busy = false, answer = ""): string | null {
+  const isResult = (text: string) => !isOfAnswer(text, answer) && (!busy || !/^\/model\b/.test(command) || MODEL_IS.test(text));
   if (cli === "copilot") {
     // Its scroll bar comes with longer output, and would make every line a new one.
     const plain = (all: string[]) => all.map((l) => l.replace(/\s*┃\s*$/, ""));
@@ -226,7 +233,8 @@ export async function watchCommand(
   /** The command made the agent work, as a skill does. What it writes then is its answer. */
   works: () => boolean,
   quiet = false,
-  busy = false
+  busy = false,
+  answer = ""
 ) {
   const isOpen = () => listIsOpen(terminalText(sessionId));
   late.delete(sessionId);
@@ -242,7 +250,7 @@ export async function watchCommand(
   }
   const note: CommandNote = { command, after, open: opened, result: null, ...(quiet && { quiet }) };
   const folder = opened ? await untilClosed(sessionId, note) : null;
-  const result = cli !== "claude" && works() ? null : resultOf(screenLines(sessionId), before, cli, command, busy);
+  const result = cli !== "claude" && works() ? null : resultOf(screenLines(sessionId), before, cli, command, busy, answer);
   const resumed = opened && (await afterResume(sessionId, cli, command, folder, result));
   giveRoom(sessionId, false);
   if (resumed) return put(sessionId, note, { ...note, open: false, ...resumed });
@@ -260,7 +268,7 @@ export async function watchCommand(
     if (late.get(sessionId) !== turn) return;
     // It was a skill after all, which has its own place in the chat.
     if (works()) return put(sessionId, shown, null);
-    const said = resultOf(screenLines(sessionId), before, cli, command, busy);
+    const said = resultOf(screenLines(sessionId), before, cli, command, busy, answer);
     if (said) return put(sessionId, shown, { ...note, result: said });
   }
 }

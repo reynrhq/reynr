@@ -156,3 +156,16 @@ it("does not take the news of omp about an update for a result", () => {
   expect(resultOf([...news, ...box], box, "omp", "/model")).toBeNull();
   expect(resultOf([...news, " Default model: anthropic/claude-sonnet-5-6", "", ...box], box, "omp", "/model")).toBe("Default model: anthropic/claude-sonnet-5-6");
 });
+
+// Behind the page of a command the terminal shows lines again that it did not show before it.
+it("does not take the last answer for the result of a command", () => {
+  const box = [" π > ⬢ Fake > ~/work", "╰─"];
+  const answer = "Done with **all** of it.\n\nThe second line is so long that the terminal has to break it";
+  const again = [" Done with all of it.", "", " The second line is so long", " that the terminal has to break it", "", ...box];
+  expect(resultOf(again, box, "omp", "/model", false, answer)).toBeNull();
+  expect(resultOf([...again.slice(0, 5), " Default model: a/b", "", ...box], box, "omp", "/model", false, answer)).toBe("Default model: a/b");
+  expect(resultOf(["• Done with all of it.", "• Model changed to b", "› Ask"], [], "codex", "/model", false, answer)).toBe("Model changed to b");
+  expect(resultOf([" ● Done with all of it.", "", "╻▄▄▄"], [], "copilot", "/theme", false, answer)).toBeNull();
+  // Short words of a result can be in an answer as well.
+  expect(resultOf([" Done", "", ...box], box, "omp", "/x", false, answer)).toBe("Done");
+});
