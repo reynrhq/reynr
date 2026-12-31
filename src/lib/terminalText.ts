@@ -33,9 +33,13 @@ export function insertText(sessionId: string, text: string): void {
   term?.focus();
 }
 
-/** Several lines as one paste, for programs that can tell; typed line by line they could be sent too early. */
-export function asPaste(sessionId: string, text: string): string {
-  if (!text.includes("\n") || !terminals.get(sessionId)?.modes.bracketedPasteMode) return text;
+/**
+ * Several lines as one paste, for programs that can tell; typed line by line they could be sent too early.
+ * To an agent a single line goes as one too: Codex takes many keys at once for a paste that is not over
+ * yet, and does not send it at the Enter that follows.
+ */
+export function asPaste(sessionId: string, text: string, toAgent = false): string {
+  if (!(toAgent || text.includes("\n")) || !terminals.get(sessionId)?.modes.bracketedPasteMode) return text;
   // eslint-disable-next-line no-control-regex
   return `\x1b[200~${text.replace(/\x1b/g, "")}\x1b[201~`;
 }

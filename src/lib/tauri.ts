@@ -570,7 +570,7 @@ export async function submitPrompt(sessionId: string, prompt: string): Promise<v
   if (!isTauriRuntime()) return;
   await lastWrite.get(sessionId)?.catch(() => {});
   try {
-    await invoke("submit_session", { sessionId, data: asPaste(sessionId, prompt) });
+    await invoke("submit_session", { sessionId, data: asPaste(sessionId, prompt, true) });
   } catch (err) {
     throw withOldDaemon(loadSettings().language, err);
   }
@@ -633,7 +633,7 @@ export async function promptSession(
       noteInput(sessionId, "\r");
       return noteCommand(sessionId, text);
     }
-    await writeSession(sessionId, asPaste(sessionId, text));
+    await writeSession(sessionId, asPaste(sessionId, text, true));
     await new Promise((resolve) => setTimeout(resolve, 200));
     await writeSession(sessionId, "\r");
     return noteCommand(sessionId, text);
