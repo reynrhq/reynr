@@ -154,7 +154,7 @@ export function useGitActions({
           <p className="flex items-start gap-1.5 text-zinc-100">
             <LineIcon name="warning" className="mt-0.5 w-3.5 h-3.5 text-amber-300" />
             {doing.unsolved.length > 0
-              ? tr(lang, `${doingName(lang, doing)}이(가) 멈췄습니다. 양쪽에서 고친 파일 ${doing.unsolved.length}개를 정리해 주세요.`, `${doingName(lang, doing)} stopped. ${doing.unsolved.length} file(s) changed on both sides need solving.`)
+              ? tr(lang, `${doingName(lang, doing)} 중에 멈췄습니다. 양쪽에서 고친 파일 ${doing.unsolved.length}개를 정리해 주세요.`, `${doingName(lang, doing)} stopped. ${doing.unsolved.length} file(s) changed on both sides need solving.`)
               : tr(lang, "충돌 표시가 모두 없어졌습니다. 파일을 확인하고 마무리해 주세요.", "No conflict marks are left. Check the files, then finish.")}
           </p>
           <ul className="max-h-40 overflow-y-auto">

@@ -16,7 +16,7 @@ export function BackButton({
 }) {
   if (!place) return null;
   const where = `${place.path}:${place.line}`;
-  const title = withShortcut(tr(lang, `${where}(으)로 돌아가기`, `Back to ${where}`), "back");
+  const title = withShortcut(tr(lang, `${where} 위치로 돌아가기`, `Back to ${where}`), "back");
   return (
     <button type="button" className="reynr-icon-btn shrink-0 -ml-1.5" onClick={onBack} title={title} aria-label={title}>
       <LineIcon name="arrowLeft" />

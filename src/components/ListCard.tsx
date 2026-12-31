@@ -535,7 +535,7 @@ export function ListCard({
         ? (/^Select Reasoning Level\b/.test(list.title) ? "생각 깊이" : (TITLES[list.title] ?? list.title))
         : list.title;
   const about = roleOf !== null
-    ? tr(lang, `${roleOf}을(를) 어디에 쓸지 고르세요.`, `Choose what ${roleOf} is used for.`)
+    ? tr(lang, `${roleOf} 모델을 어디에 쓸지 고르세요.`, `Choose what ${roleOf} is used for.`)
     : trust && cli === "copilot"
     ? tr(
         lang,
