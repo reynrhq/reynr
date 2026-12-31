@@ -33,3 +33,15 @@ it("empties the box of one that the CLI had written down and put back", async ()
   expect(await clearPutBack("s1", "claude", ["run the tests"])).toBe("run the tests");
   expect(now.typed).toEqual(["\x03"]);
 }, 10_000);
+
+// omp writes it to its record first and takes it out of its box a moment later.
+it("leaves one alone that is in the record already but not yet out of the box", async () => {
+  now.sent = [{ text: "run the tests", at: Date.now() }];
+  setTimeout(() => (now.sent = []), 150);
+  setTimeout(() => (now.screen = box("")), 450);
+  expect(await clearPutBack("s1", "claude", ["run the tests"])).toBeNull();
+  now.screen = box("run the tests");
+  setTimeout(() => (now.screen = box("")), 150);
+  expect(await clearPutBack("s1", "claude", ["run the tests"])).toBeNull();
+  expect(now.typed).toEqual([]);
+});

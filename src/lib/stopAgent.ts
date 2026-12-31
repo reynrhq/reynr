@@ -42,6 +42,8 @@ export function handedBack(box: string, asked: string[]): string | undefined {
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const ON_ITS_WAY_MS = 3000;
+/** How long a CLI may still show a message in its box that it has taken and written down. */
+const DRAWN_MS = 400;
 /** The message of these that the CLI put back into its box, if any. */
 function putBack(sessionId: string, cli: ReplyCli, asked: string[]): string | undefined {
   const screen = terminalText(sessionId);
@@ -59,7 +61,10 @@ export async function clearPutBack(sessionId: string, cli: ReplyCli, asked: stri
   // One that the CLI has not written down yet may still be on its way into it, not back from it. It can
   // have waited long behind a question, so it counts how long the text stays in the box from now on.
   const began = Date.now();
-  while (back !== undefined && sentTo(sessionId).some((m) => plain(m.text) === plain(back ?? "")) && Date.now() - began < ON_ITS_WAY_MS) {
+  // Once it is written down it is no longer among those sent, but can be in the box a moment longer.
+  let most = DRAWN_MS;
+  while (back !== undefined && Date.now() - began < most) {
+    if (sentTo(sessionId).some((m) => plain(m.text) === plain(back ?? ""))) most = ON_ITS_WAY_MS;
     await wait(100);
     back = putBack(sessionId, cli, asked);
   }
