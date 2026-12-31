@@ -284,6 +284,60 @@ fn read(project_dir: &str, limit: usize, known: Option<&str>) -> Result<Option<G
     Ok(Some(Graph { key, root, commits, more, folders, records, running, doing, sync: sync(dir) }))
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct Branch {
+    pub name: String,
+    /// "branch" or "remote".
+    pub kind: &'static str,
+    pub id: String,
+    /// Everything in it is in the branch in use too.
+    pub mine: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Branches {
+    pub root: String,
+    /// Empty before the first commit.
+    pub head: String,
+    pub folders: Vec<GraphFolder>,
+    /// Latest commit first.
+    pub branches: Vec<Branch>,
+    pub doing: Option<Doing>,
+    pub sync: Sync,
+}
+
+/// Every branch, also those whose commits are too old for the graph.
+fn branches(project_dir: &str) -> Result<Branches, String> {
+    let dir = Path::new(project_dir);
+    if !dir.is_dir() || !is_git_repo(dir) {
+        return Err("reynr:not-a-git-repo".to_string());
+    }
+    let head = text(dir, &["rev-parse", "--verify", "-q", "HEAD"]).map(|h| h.trim().to_string()).unwrap_or_default();
+    let merged = if head.is_empty() { String::new() } else { text(dir, &["for-each-ref", "--merged", "HEAD", "--format=%(refname)", "refs/heads/", "refs/remotes/"])? };
+    let merged: HashSet<&str> = merged.lines().collect();
+    let list = text(dir, &["for-each-ref", "--sort=-committerdate", "--format=%(refname)%1f%(objectname)%1f%(symref)", "refs/heads/", "refs/remotes/"])?;
+    let branches = list
+        .lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split('\u{1f}').collect();
+            // A name that only stands for another, such as origin/HEAD, is left out.
+            let [name, id, ""] = parts[..] else { return None };
+            let (kind, short) = match name.strip_prefix("refs/heads/") {
+                Some(short) => ("branch", short),
+                None => ("remote", name.strip_prefix("refs/remotes/")?),
+            };
+            Some(Branch { name: short.to_string(), kind, id: id.to_string(), mine: merged.contains(name) })
+        })
+        .collect();
+    let root = repo_root(dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(Branches { root, head, folders: folders(&text(dir, &["worktree", "list", "--porcelain"])?), branches, doing: doing(dir), sync: sync(dir) })
+}
+
+#[tauri::command]
+pub async fn git_branches(project_dir: String) -> Result<Branches, String> {
+    tauri::async_runtime::spawn_blocking(move || branches(&project_dir)).await.map_err(|e| format!("Task join error: {e}"))?
+}
+
 #[tauri::command]
 pub async fn git_graph(project_dir: String, limit: usize, known: Option<String>) -> Result<Option<Graph>, String> {
     tauri::async_runtime::spawn_blocking(move || read(&project_dir, limit, known.as_deref()))
@@ -406,6 +460,31 @@ mod tests {
     }
 
     #[test]
+    fn every_branch_is_listed_with_where_it_stands() {
+        let dir = repo();
+        git(&dir, &["branch", "old"]);
+        git(&dir, &["switch", "-q", "-c", "side"]);
+        write(&dir, "a.txt", "side\n");
+        commit(&dir, "on the side");
+        git(&dir, &["switch", "-q", "main"]);
+        let far = dir.with_extension("git");
+        git(&dir, &["init", "-q", "--bare", "-b", "main", &far.to_string_lossy()]);
+        git(&dir, &["remote", "add", "origin", &far.to_string_lossy()]);
+        git(&dir, &["push", "-q", "-u", "origin", "main", "side"]);
+        git(&dir, &["remote", "set-head", "origin", "main"]);
+        git(&dir, &["branch", "-D", "side"]);
+        commit_empty(&dir);
+        let b = branches(&dir.to_string_lossy()).unwrap();
+        let mut names: Vec<_> = b.branches.iter().map(|x| (x.kind, x.name.as_str(), x.mine)).collect();
+        names.sort();
+        assert_eq!(names, [("branch", "main", true), ("branch", "old", true), ("remote", "origin/main", true), ("remote", "origin/side", false)]);
+        assert_eq!((b.sync.upstream.as_deref(), b.sync.ahead, b.sync.behind), (Some("origin/main"), 1, 0));
+        assert_eq!(b.head, git(&dir, &["rev-parse", "HEAD"]));
+        fs::remove_dir_all(&far).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_folder_without_commits_has_only_its_records() {
         let dir = std::env::temp_dir().join(format!("reynr-graph-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
@@ -414,6 +493,8 @@ mod tests {
         turn(&root, "one", || write(&root, "a.txt", "1\n"));
         let g = graph(&root);
         assert!(g.commits.is_empty() && g.records.len() == 1 && !g.more);
+        let b = branches(&root.to_string_lossy()).unwrap();
+        assert!(b.head.is_empty() && b.branches.is_empty());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

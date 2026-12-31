@@ -22,7 +22,7 @@ Run Claude Code, Codex, Copilot and omp side by side, in their real terminals or
 - **Checkpoints.** Save the whole folder before a big job. Restoring one backs up the current state first.
 
 **Review**
-- **A graph of commits and tasks.** See your branches with what each agent did between the commits. Right-click to merge, rebase, cherry-pick or revert: you see what clashes first, and one button takes it back.
+- **A graph of commits and tasks.** See your branches with what each agent did between the commits. Press the branch name to update, commit, push, merge or rebase: you see what clashes first, and one button takes it back.
 - **Before and after, side by side.** Comment on lines and send your notes to the agent together, or revert a single block.
 - **A second opinion.** Have another CLI review the changes, or hand work from one agent to another and get the answer back.
 - **Commit and open a PR.** Commit only the files you reviewed. PRs use the `gh` CLI you are already signed in to.

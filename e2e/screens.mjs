@@ -2697,6 +2697,129 @@ await Promise.all([
   }),
 
   // Branches and commits from the graph: the line above it, the menu of a commit, what is asked first, and a conflict.
+  // Everything with branches, from the name of the branch at the top.
+  ...[["en", 1280], ["ko", 1280], ["en", 760]].map(([lang, width]) => test(`branch-menu-${lang}-${width}`, { lang, width,
+    setup: `const s = Math.floor(Date.now()/1000), c = (id, ago, parents, title, refs = []) => ({ id: id.repeat(40), parents: parents.map((p) => p.repeat(40)), time: s - ago*60, title, author: "Minsu", mine: true, refs, turns: [] });
+      window.__git = { doing: null, sync: { remote: true, upstream: "origin/main", ahead: 2, behind: 1 } };
+      __demo.graph = () => ({ more: false, ...window.__git,
+        commits: [c("a", 8, ["d"], "Show the price with tax", [{ name: "feature/pay", kind: "branch" }]), c("b", 10, ["d"], "Add the sign-in screen", [{ name: "main", kind: "branch" }]), c("e", 20, ["d"], "Their fix", [{ name: "origin/fix", kind: "remote" }]), c("d", 50, [], "Set up the project")],
+        folders: [{ root: __demo.P, head: "b".repeat(40), branch: "main" }], running: [] });
+      __demo.gitPreview = (a) => window.__seen ?? { commits: ["Show the price with tax"], count: 1, files: 2, conflicts: [], pushed: false, dirty: false };
+      __demo.gitAct = (a) => { if (a.kind === "merge" && window.__clash) window.__git.doing = window.__clash; else if (a.kind === "abort" || a.kind === "continue") window.__git.doing = null; return { doing: window.__git.doing, undo: window.__git.doing || a.kind === "abort" ? null : { of: a.kind } }; };
+      const id = (x) => x.repeat(40);
+      __demo.branches = () => ({ root: __demo.P, head: id("b"), folders: [{ root: __demo.P, head: id("b"), branch: "main" }], ...window.__git, branches: [
+        { name: "feature/pay", kind: "branch", id: id("a"), mine: false }, { name: "main", kind: "branch", id: id("b"), mine: true }, { name: "done", kind: "branch", id: id("d"), mine: true },
+        { name: "origin/main", kind: "remote", id: id("e"), mine: false }, { name: "origin/fix", kind: "remote", id: id("f"), mine: false }] });`,
+  }, async (t) => {
+    const { page, ok } = t, ko = lang === "ko", w = (k, e) => (ko ? k : e);
+    await t.row("s1").click();
+    const top = page.locator("[data-branch-button]"), side = page.locator("[data-branch-side]"), ask = page.getByRole("dialog"), result = page.locator("[data-branch-result]");
+    const menu = page.getByRole("menu", { name: w("브랜치와 Git 작업", "Branches and Git actions") });
+    const row = (n) => menu.locator(`[data-branch="${n}"]`), item = (box, n) => box.getByRole("menuitem", { name: n });
+    const acts = async () => (await t.calls("git_act")).map((c) => c.action), last = async () => (await acts()).at(-1) ?? null;
+    const words = async (box) => (await box.getByRole("menuitem").allInnerTexts()).map((x) => x.replace(/\s+/g, " ").trim());
+    const inside = (box) => box.evaluate((e) => { const b = e.getBoundingClientRect(); return b.left >= 0 && b.top >= 0 && b.right <= innerWidth && b.bottom <= innerHeight; });
+    ok("the branch is a button", /main/.test(await top.innerText()));
+    await top.click();
+    await row("main").waitFor();
+    await t.look("menu");
+    ok("the everyday things come first", (await words(menu)).slice(0, 4).join("|") === w("업데이트 새 커밋 1개|커밋… 파일 6개|푸시 커밋 2개|새 브랜치…", "Update 1 new|Commit… 6 file(s)|Push 2 commit(s)|New branch…"), await words(menu));
+    ok("then the branches, the one in use first", (await menu.locator("[data-branch]").evaluateAll((all) => all.map((e) => e.dataset.branch))).join() === "main,feature/pay,done,origin/main,origin/fix");
+    await row("feature/pay").click();
+    await side.waitFor();
+    ok("one of them shows what can be done with it", (await words(side)).join("|") === w("이 브랜치로 이동|여기서 새 브랜치 만들기…|main에 병합…|main 브랜치를 이 위로 rebase…|이름 바꾸기…|삭제…", "Switch to it|New branch from here…|Merge into main…|Rebase main onto it…|Rename…|Delete…"), await words(side));
+    ok("both are inside the window", (await inside(menu)) && (await inside(side)));
+    await t.look("side");
+    await row("done").click();
+    ok("nothing is offered that could not be done", !(await words(side)).some((x) => /병합|rebase|Merge|Rebase/.test(x)), await words(side));
+    await row("feature/pay").click();
+    await item(side, w("main에 병합…", "Merge into main…")).click();
+    ok("merging asks first", await until(async () => /Show the price with tax/.test(await ask.innerText()), 3));
+    ok("the question has the cursor", await ask.evaluate((e) => e.contains(document.activeElement)));
+    await ask.getByRole("button", { name: w("병합", "Merge"), exact: true }).click();
+    ok("then merges", await until(async () => (await last())?.kind === "merge" && (await last()).target === "refs/heads/feature/pay", 3), await last());
+    ok("and says so under the branch", await until(async () => new RegExp(w("병합했습니다", "Merged feature/pay")).test(await result.innerText()), 3));
+    await t.look("done");
+    await result.getByRole("button", { name: w("취소", "Undo") }).click();
+    ok("it can be taken back there", await until(async () => (await t.calls("git_act_undo"))[0]?.undo?.of === "merge", 3));
+
+    // Only with the keyboard.
+    await top.click();
+    await row("main").waitFor();
+    await page.keyboard.type("pay");
+    ok("typing finds a branch", await until(async () => (await menu.locator("[data-branch]").count()) === 1, 2));
+    await page.keyboard.press("Enter");
+    ok("Enter opens it", await until(() => side.evaluate((e) => e.contains(document.activeElement)).catch(() => false), 2));
+    await page.keyboard.press("ArrowLeft");
+    ok("left goes back to it", await until(async () => !(await side.isVisible()) && (await row("feature/pay").evaluate((e) => e === document.activeElement)), 2));
+    await page.keyboard.press("ArrowRight");
+    await until(() => side.evaluate((e) => e.contains(document.activeElement)).catch(() => false), 2);
+    await page.keyboard.press("Enter");
+    ok("and the first thing is done", await until(async () => (await last())?.kind === "switch" && (await last()).name === "feature/pay", 3), await last());
+    await top.click();
+    await row("main").waitFor();
+    await page.keyboard.press("Escape");
+    ok("Esc closes it", await until(async () => !(await menu.isVisible()), 2));
+    ok("nothing of this was typed into the terminal", (await t.calls("write_session")).every((c) => !/pay/.test(JSON.stringify(c))));
+
+    // Both sides have new commits.
+    await top.click();
+    await item(menu, new RegExp(`^${w("업데이트", "Update")}`)).click();
+    ok("updating looks at the remote first", await until(async () => (await last())?.kind === "fetch", 3), await last());
+    ok("and asks how to join them", await until(async () => /origin\/main/.test(await ask.innerText()) && (await ask.getByRole("button", { name: /^Rebase/ }).isEnabled()), 3), await ask.innerText().catch(() => ""));
+    await t.look("apart");
+    await ask.getByRole("button", { name: new RegExp(`^${w("병합", "Merge")}`) }).click();
+    ok("then joins them", await until(async () => (await last())?.kind === "merge" && (await last()).target === "refs/remotes/origin/main", 3), await last());
+    await page.evaluate(() => (window.__git.sync = { remote: true, upstream: "origin/main", ahead: 0, behind: 3 }));
+    await top.click();
+    await item(menu, new RegExp(`^${w("업데이트", "Update")}`)).click();
+    ok("with new commits only there it just pulls", await until(async () => (await last())?.kind === "pull", 3), await last());
+    await page.evaluate(() => (window.__git.sync = { remote: true, upstream: "origin/main", ahead: 0, behind: 0 }));
+    await until(async () => result.isVisible(), 3);
+    await top.click();
+    await item(menu, new RegExp(`^${w("업데이트", "Update")}`)).click();
+    ok("and says when there is nothing new", await until(async () => new RegExp(w("새 커밋이 없습니다", "no new commits")).test(await result.innerText()), 3));
+    await top.click();
+    ok("nothing to push can't be pushed", await until(() => item(menu, new RegExp(`^${w("푸시", "Push")}`)).isDisabled(), 3));
+    await item(menu, new RegExp(`^${w("커밋", "Commit")}`)).click();
+    ok("committing puts the cursor into the message", await until(() => page.evaluate(() => document.activeElement?.hasAttribute("data-commit-message")), 3));
+
+    // Conflicts are solved in the graph.
+    await page.evaluate(() => (window.__clash = { kind: "merge", conflicts: ["src/pay.ts"], unsolved: ["src/pay.ts"] }));
+    await top.click();
+    await row("feature/pay").click();
+    await item(side, w("main에 병합…", "Merge into main…")).click();
+    await ask.getByRole("button", { name: w("병합", "Merge"), exact: true }).click();
+    ok("a conflict opens where it is solved", await until(() => page.getByRole("region", { name: w("충돌", "Conflicts") }).isVisible(), 4));
+    await t.look("conflict");
+    await top.click();
+    ok("until then the others wait and say why", (await until(() => item(menu, new RegExp(`^${w("업데이트", "Update")}`)).isDisabled(), 3)) && new RegExp(w("먼저 마무리", "Finish it")).test(await menu.innerText()), await menu.innerText());
+  })),
+
+  // Pressing the lit Preview again was the only way to the editor, and nothing said so.
+  ...["en", "ko"].map((lang) => test(`preview-edit-${lang}`, { lang }, async (t) => {
+    const { page, ok } = t, w = (k, e) => (lang === "ko" ? k : e);
+    await t.row("s1").click();
+    await t.button(w("탐색", "Files")).click();
+    await page.getByText("README.md").first().click();
+    const edit = t.button(w("편집", "Edit")), show = page.getByRole("group", { name: w("보기", "Show") }).getByRole("button", { name: w("미리보기", "Preview") });
+    await show.waitFor();
+    ok("a document opens as what it is", (await show.getAttribute("aria-pressed")) === "true" && (await edit.getAttribute("aria-pressed")) === "false");
+    await edit.click();
+    ok("Edit has the cursor in the text", await until(() => page.evaluate(() => document.activeElement?.classList.contains("cm-content")), 3));
+    await page.keyboard.type("HELLO");
+    ok("what is typed is saved", await until(async () => (await t.calls("write_project_file")).some((c) => /HELLO/.test(c.content)), 4));
+    await t.look("edit");
+    await show.click();
+    ok("and is in the preview", await until(async () => /HELLO/.test(await page.locator(".reynr-prose").filter({ visible: true }).last().innerText()), 3));
+    const compare = page.getByRole("button", { name: w("비교", "Compare") }).filter({ visible: true });
+    if (await compare.count()) {
+      await compare.click();
+      await edit.click();
+      ok("Edit leaves the comparison too", (await edit.getAttribute("aria-pressed")) === "true");
+    }
+  })),
+
   test("git-actions", {
     setup: `const s = Math.floor(Date.now()/1000), c = (id, ago, parents, title, refs = []) => ({ id: id.repeat(40), parents: parents.map((p) => p.repeat(40)), time: s - ago*60, title, author: "Minsu", mine: true, refs, turns: [] });
       window.__git = { doing: null, sync: { remote: true, upstream: "origin/main", ahead: 2, behind: 1 } };

@@ -463,6 +463,7 @@ export function GitSafetyPanel({
                   onChange={(e) => setCommitMsg(e.target.value)}
                   placeholder={isKo ? "커밋 메시지" : "Commit message"}
                   aria-label={isKo ? "커밋 메시지" : "Commit message"}
+                  data-commit-message
                   className="reynr-input w-full"
                 />
                 <div className="flex items-center gap-1.5">

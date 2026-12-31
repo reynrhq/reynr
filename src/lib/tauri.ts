@@ -134,6 +134,20 @@ export interface GitGraph {
   sync: { remote: boolean; upstream: string | null; ahead: number; behind: number };
 }
 
+export interface GitBranch {
+  name: string;
+  kind: "branch" | "remote";
+  id: string;
+  /** Everything in it is in the branch in use too. */
+  mine: boolean;
+}
+/** Every branch, latest commit first. `head` is empty before the first commit. */
+export interface GitBranches extends Pick<GitGraph, "root" | "folders" | "doing" | "sync"> {
+  head: string;
+  branches: GitBranch[];
+}
+export const getGitBranches = (projectDir: string) => invoke<GitBranches>("git_branches", { projectDir });
+
 /** Commits, branches and records. Null when it is still the one with the key `known`. */
 export async function getGitGraph(projectDir: string, limit: number, known: string | null): Promise<GitGraph | null> {
   return invoke<GitGraph | null>("git_graph", { projectDir, limit, known });

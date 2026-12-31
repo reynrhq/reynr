@@ -11,6 +11,8 @@ import {
   runGitAction,
   solveMessage,
   undoGitAction,
+  updateBranch,
+  type Apart,
   type Choice,
   type GitAction,
   type GitPreview,
@@ -21,11 +23,53 @@ import type { UiLanguage } from "../lib/settings";
 import type { GitGraph, GraphCommit } from "../lib/tauri";
 import { useDialog } from "../lib/useDialog";
 
-type Asked = Extract<Choice, { does: "name" | "ask" }>;
+type Asked = Extract<Choice, { does: "name" | "ask" }> | Apart;
 
 export interface CommitMenu {
   onContextMenu: (e: React.MouseEvent<HTMLElement>, commit: GraphCommit) => void;
   onButton: (button: HTMLElement, commit: GraphCommit) => void;
+}
+
+/** Running what was chosen, and what is known of it: what has to be asked first, and what was done last. */
+export function useGitRun({ lang, root, act, onStopped }: { lang: UiLanguage; root: string; act: (run: () => Promise<void>) => Promise<void>; onStopped?: () => void }) {
+  const [asked, setAsked] = useState<Asked | null>(null);
+  const [last, setLast] = useState<{ text: string; undo: GitUndo | null } | null>(null);
+  useEffect(() => {
+    setAsked(null);
+    setLast(null);
+  }, [root]);
+
+  const run = (action: GitAction, of = "") => {
+    setLast(null);
+    return act(async () => {
+      const result = await runGitAction(root, action);
+      // Git stopped: the line about that says what to do.
+      if (!result.doing) setLast({ text: doneText(lang, action, of), undo: result.undo });
+      else onStopped?.();
+    });
+  };
+  const update = () => {
+    setLast(null);
+    return act(async () => {
+      const got = await updateBranch(root);
+      if (got.how === "apart") setAsked({ does: "apart", label: tr(lang, "양쪽에 새 커밋이 있습니다", "Both sides have new commits"), upstream: got.upstream });
+      else setLast({ text: got.how === "none" ? tr(lang, "새 커밋이 없습니다", "There are no new commits") : doneText(lang, { kind: "pull" }, ""), undo: got.undo });
+    });
+  };
+  const takeBack = () => {
+    const undo = last?.undo;
+    if (!undo) return Promise.resolve();
+    return act(async () => {
+      await undoGitAction(root, undo);
+      setLast({ text: tr(lang, "취소했습니다", "Undone"), undo: null });
+    });
+  };
+  const answer = (action: GitAction) => {
+    const of = asked?.does === "ask" ? asked.of : asked?.does === "apart" ? asked.upstream : "";
+    setAsked(null);
+    void run(action, of);
+  };
+  return { asked, setAsked, last, setLast, run, update, takeBack, answer };
 }
 
 /** Branches, merging and the like, from the graph: the line above it, its menu, and what they ask. */
@@ -53,21 +97,7 @@ export function useGitActions({
   onWritten: (sessionId: string) => void;
   onOpenNow: (path: string) => void;
 }): { menu: CommitMenu; bar: ReactNode; dialog: ReactNode } {
-  const [asked, setAsked] = useState<Asked | null>(null);
-  const [last, setLast] = useState<{ text: string; undo: GitUndo | null } | null>(null);
-  useEffect(() => {
-    setAsked(null);
-    setLast(null);
-  }, [root]);
-
-  const run = (action: GitAction, of = "") => {
-    setLast(null);
-    return act(async () => {
-      const result = await runGitAction(root, action);
-      // Git stopped: the line about that says what to do.
-      if (!result.doing) setLast({ text: doneText(lang, action, of), undo: result.undo });
-    });
-  };
+  const { asked, setAsked, last, setLast, run, update, takeBack, answer } = useGitRun({ lang, root, act });
   const doing = graph?.doing ?? null;
   const still = agentBusy || busy;
   const wait = tr(lang, "에이전트가 이 폴더에서 일하고 있습니다. 끝난 뒤에 할 수 있습니다.", "An agent is working in this folder. You can do this when it is done.");
@@ -104,7 +134,7 @@ export function useGitActions({
               {tr(lang, "새로 확인", "Fetch")}
             </button>
             {sync.upstream && (
-              <button type="button" disabled={still || !!doing || sync.behind === 0} onClick={() => void run({ kind: "pull" })} title={agentBusy ? wait : undefined} className="reynr-btn-soft reynr-btn-small">
+              <button type="button" disabled={still || !!doing || sync.behind === 0} onClick={() => void update()} title={agentBusy ? wait : undefined} className="reynr-btn-soft reynr-btn-small">
                 {tr(lang, "받기", "Pull")}
                 {sync.behind > 0 && ` ${sync.behind}`}
               </button>
@@ -169,13 +199,7 @@ export function useGitActions({
               type="button"
               disabled={still}
               title={agentBusy ? wait : undefined}
-              onClick={() => {
-                const { undo } = last;
-                void act(async () => {
-                  await undoGitAction(root, undo!);
-                  setLast({ text: tr(lang, "취소했습니다", "Undone"), undo: null });
-                });
-              }}
+              onClick={() => void takeBack()}
               className="reynr-btn-soft reynr-btn-small"
             >
               {tr(lang, "취소", "Undo")}
@@ -190,23 +214,88 @@ export function useGitActions({
   );
 
   const dialog = asked && (
-    <Ask
-      key={asked.label}
-      lang={lang}
-      root={root}
-      asked={asked}
-      why={why}
-      onClose={() => setAsked(null)}
-      onRun={(action) => {
-        setAsked(null);
-        void run(action, asked.does === "ask" ? asked.of : "");
-      }}
-    />
+    <GitAsk key={asked.label} lang={lang} root={root} asked={asked} why={why} onClose={() => setAsked(null)} onRun={answer} />
   );
   return { menu, bar, dialog };
 }
 
-function Ask({ lang, root, asked, why, onClose, onRun }: { lang: UiLanguage; root: string; asked: Asked; why: string | null; onClose: () => void; onRun: (action: GitAction) => void }) {
+interface AskProps<T> {
+  lang: UiLanguage;
+  root: string;
+  asked: T;
+  why: string | null;
+  onClose: () => void;
+  onRun: (action: GitAction) => void;
+}
+
+export function GitAsk({ asked, ...rest }: AskProps<Asked>) {
+  return asked.does === "apart" ? <AskApart {...rest} asked={asked} /> : <Ask {...rest} asked={asked} />;
+}
+
+/** What to do when neither side has everything. */
+function AskApart({ lang, root, asked, why, onClose, onRun }: AskProps<Apart>) {
+  const overlay = useDialog(true, onClose);
+  const target = `refs/remotes/${asked.upstream}`;
+  const [seen, setSeen] = useState<{ merge: GitPreview; rebase: GitPreview } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let left = false;
+    Promise.all([previewGitAction(root, { kind: "merge", target }), previewGitAction(root, { kind: "rebase", target })]).then(
+      ([merge, rebase]) => !left && setSeen({ merge, rebase }),
+      (e) => !left && setError(String(e))
+    );
+    return () => void (left = true);
+  }, [root, target]);
+  const no = (kind: "merge" | "rebase") => why ?? (seen ? blockedBy({ kind, target }, seen[kind], lang) : null);
+  const conflicts = seen?.merge.conflicts ?? [];
+  return (
+    <div ref={overlay} className="reynr-overlay fixed inset-0 z-50 flex items-center justify-center p-4" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-labelledby="git-apart-title" className="reynr-dialog w-full max-w-md p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
+        <h2 id="git-apart-title">{asked.label}</h2>
+        <p className="text-xs text-zinc-400 leading-relaxed">
+          {tr(lang, `${asked.upstream} 브랜치에도, 이 컴퓨터에도 서로 없는 커밋이 있습니다. 어떻게 합칠지 골라 주세요. 먼저 체크포인트를 저장하고, 끝난 뒤 바로 취소할 수 있습니다.`, `Both ${asked.upstream} and this computer have commits that the other does not. Choose how to join them. A checkpoint is saved first, and you can undo it right after.`)}
+        </p>
+        {error ? (
+          <p className="text-xs text-rose-300 leading-relaxed">{error}</p>
+        ) : !seen ? (
+          <p className="text-xs text-zinc-500">{tr(lang, "무엇이 바뀌는지 확인하는 중…", "Looking at what will change…")}</p>
+        ) : (
+          <>
+            {conflicts.length > 0 && (
+              <p className="text-xs text-amber-300 leading-relaxed">
+                {tr(lang, `양쪽에서 같은 곳을 고친 파일이 ${conflicts.length}개 있습니다: `, `${conflicts.length} file(s) were changed in the same place on both sides: `)}
+                <span className="font-mono break-all">{conflicts.slice(0, 5).join(", ")}{conflicts.length > 5 ? "…" : ""}</span>
+              </p>
+            )}
+            <div className="space-y-1.5">
+              {([
+                ["merge", tr(lang, "병합", "Merge"), tr(lang, "양쪽 커밋을 그대로 두고, 합치는 커밋을 하나 더합니다. 잘 모르겠으면 이쪽을 고르세요.", "Keeps the commits of both sides and adds one that joins them. Choose this if you are not sure.")],
+                ["rebase", "Rebase", tr(lang, "내 커밋을 원격의 새 커밋 뒤로 옮깁니다. 기록이 한 줄로 남습니다.", "Moves your commits after the new ones of the remote. The history stays in one line.")],
+              ] as const).map(([kind, name, what]) => (
+                <button
+                  key={kind}
+                  type="button"
+                  autoFocus={kind === "merge"}
+                  disabled={!!no(kind)}
+                  onClick={() => onRun({ kind, target })}
+                  className="w-full px-3 py-2.5 rounded-lg bg-zinc-800/60 hover:bg-zinc-800 disabled:opacity-60 text-left outline-none focus-visible:ring-1 focus-visible:ring-blue-500 transition"
+                >
+                  <span className="block text-[13px] font-medium text-zinc-100">{name}</span>
+                  <span className={`block mt-0.5 text-xs leading-relaxed ${no(kind) ? "text-amber-300" : "text-zinc-400"}`}>{no(kind) ?? what}</span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        <div className="flex justify-end">
+          <button type="button" onClick={onClose} className="reynr-btn">{tr(lang, "닫기", "Close")}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Ask({ lang, root, asked, why, onClose, onRun }: AskProps<Exclude<Asked, Apart>>) {
   const overlay = useDialog(true, onClose);
   const old = asked.does === "name" && "rename" in asked.from ? asked.from.rename : "";
   const [name, setName] = useState(old);

@@ -55,6 +55,7 @@ const H={
  git_status:a=>a.projectDir===P?{is_repo:true,branch:'main',files:changed(),large:D.large}:{is_repo:true,branch:'main',files:[]},
  git_list_checkpoints:()=>D.turns.map(({files,...t})=>t),
  git_act:a=>D.gitAct?.(a.action)??{doing:null,undo:{of:a.action.kind}},git_act_preview:a=>D.gitPreview?.(a.action)??{commits:['Show the price with tax'],count:1,files:2,conflicts:[],pushed:false,dirty:false},git_act_undo:()=>null,
+ git_branches:()=>D.branches?.()??{root:P,head:'b'.repeat(40),folders:[{root:P,head:'b'.repeat(40),branch:'main'}],branches:[{name:'main',kind:'branch',id:'b'.repeat(40),mine:true}],doing:null,sync:{remote:false,upstream:null,ahead:0,behind:0}},
  git_graph:a=>{const g=D.graph?.()??{commits:[],folders:[{root:P,head:'',branch:'main'}],more:false,running:[]};const whole={root:P,doing:null,sync:{remote:false,upstream:null,ahead:0,behind:0},records:D.turns.map(({files,...t})=>({...t,turn:t.turn&&{root:P,...t.turn},head:t.head??g.folders[0].head,committed:g.commits.some(c=>c.turns.some(x=>x.ref_name===t.ref_name))})),...g};const key=JSON.stringify(whole);return a.known===key?null:{...whole,key}},
  git_checkpoint_changes:a=>(D.turns.find(t=>t.ref_name===a.refName)??D.commitFiles?.[a.refName])?.files??[],
  git_undo_turn:a=>{const t=D.turns.find(t=>t.ref_name===a.refName);D.undone=true;const u=turn('u'+D.turns.length,'s2','codex',t.turn.title,0,t.files);u.turn.kind='undo';D.turns=[u,...D.turns];return{conflicts:[],undone:t.files.length,ref_name:u.ref_name}},

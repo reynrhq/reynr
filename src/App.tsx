@@ -1,5 +1,6 @@
 import logoUrl from "./assets/reynr-logo.png";
 import { BackToChat } from "./lib/backToChat";
+import { BranchMenu } from "./components/BranchMenu";
 import { TopBar } from "./components/TopBar";
 import { paletteItems, type RightTab } from "./lib/paletteItems";
 import { MIN_CENTER_WIDTH, usePanelWidths } from "./lib/usePanelWidths";
@@ -132,6 +133,7 @@ import { TeamPanel } from "./components/TeamPanel";
 import type { FileTab, Place } from "./lib/fileTabs";
 import { definitionFor, type NameAt, type SymbolResults } from "./lib/symbols";
 import { useFileTabs } from "./lib/useFileTabs";
+import { focusWhenShown } from "./lib/focusWhenShown";
 import { useGitStatus } from "./lib/useGitStatus";
 import { watchErrors } from "./lib/problemReport";
 import { DOWNLOAD_PAGE, watchForUpdates, type UpdateInfo } from "./lib/update";
@@ -1112,6 +1114,8 @@ export default function App() {
     );
   });
   const changedCount = git.files.length;
+  /** Counts the times that the graph was asked for, whichever view of the history was used last. */
+  const [graphRequest, setGraphRequest] = useState(0);
 
   const updateFirstRun = useCallback((next: FirstRun) => {
     saveFirstRun(next);
@@ -1624,6 +1628,28 @@ export default function App() {
         lang={settings.language}
         mac={mac}
         project={activeProject}
+        branchMenu={
+          inspectedProject && (git.path === inspectedProject.path ? git.isRepo : inspectedProject.isGitRepo) ? (
+            <BranchMenu
+              lang={settings.language}
+              root={inspectedProject.path}
+              branch={git.path === inspectedProject.path ? git.branch : inspectedProject.branch}
+              changedCount={changedCount}
+              agentBusy={isFolderBusy(inspectedProject.path)}
+              onChanged={() => setGitRefreshTick((n) => n + 1)}
+              onCommit={() => {
+                setRightTab("git");
+                setRightOpen(true);
+                focusWhenShown("[data-commit-message]");
+              }}
+              onConflict={() => {
+                setGraphRequest((n) => n + 1);
+                setRightTab("history");
+                setRightOpen(true);
+              }}
+            />
+          ) : null
+        }
         updateInfo={updateInfo}
         previewUrl={activeProjectUrl}
         rightOpen={rightOpen}
@@ -2564,6 +2590,7 @@ export default function App() {
                   refreshTrigger={gitRefreshTick}
                   agentBusy={isFolderBusy(inspectedProject.path)}
                   focus={historyFocus}
+                  graphRequest={graphRequest}
                   active={
                     fileTabs.active?.checkpoint
                       ? { ...fileTabs.active.checkpoint, path: fileTabs.active.path }

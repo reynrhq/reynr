@@ -25,6 +25,9 @@ type View = "graph" | "list" | "checkpoints";
 const VIEW_KEY = "reynr.historyView.v1";
 const MORE_COMMITS = 200;
 
+/** The last one that was answered. The panel is made anew each time its tab opens. */
+let answered = 0;
+
 function loadView(): View {
   const saved = localStorage.getItem(VIEW_KEY);
   return saved === "list" || saved === "checkpoints" ? saved : "graph";
@@ -37,6 +40,7 @@ export interface HistoryPanelProps {
   refreshTrigger: number;
   /** An agent is changing this folder, so nothing is put back under it. */
   agentBusy: boolean;
+  graphRequest: number;
   /** Entry to open and scroll to. */
   focus: { refName: string } | null;
   active: (CheckpointCompare & { path: string }) | null;
@@ -58,6 +62,7 @@ export function HistoryPanel({
   refreshTrigger,
   agentBusy,
   focus,
+  graphRequest,
   active,
   onOpen,
   onOpenNow,
@@ -111,6 +116,12 @@ export function HistoryPanel({
       // Ignore storage errors
     }
   };
+
+  useEffect(() => {
+    if (graphRequest === answered) return;
+    answered = graphRequest;
+    setView("graph");
+  }, [graphRequest]);
 
   useEffect(() => {
     void load();

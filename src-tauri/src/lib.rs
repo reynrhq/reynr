@@ -266,6 +266,7 @@ pub fn run() {
             git::git_list_checkpoints,
             git::git_restore_checkpoint,
             graph::git_graph,
+            graph::git_branches,
             gitops::git_act,
             gitops::git_act_preview,
             gitops::git_act_undo,

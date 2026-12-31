@@ -1,7 +1,7 @@
 import { tr } from "./i18n";
 import type { UiLanguage } from "./settings";
 import { invoke } from "./backend";
-import type { GitGraph, GraphCommit } from "./tauri";
+import { getGitBranches, type GitBranch, type GitBranches, type GitGraph, type GraphCommit } from "./tauri";
 
 /** What the graph can do. The names are those of `GitAction` in `gitops.rs`. */
 export type GitAction =
@@ -35,11 +35,30 @@ export const runGitAction = (projectDir: string, action: GitAction) =>
 export const previewGitAction = (projectDir: string, action: GitAction) => invoke<GitPreview>("git_act_preview", { projectDir, action });
 export const undoGitAction = (projectDir: string, undo: GitUndo) => invoke<void>("git_act_undo", { projectDir, undo });
 
-/** What a menu row does: run at once, ask for a name, or show first what will change. */
-export type Choice =
-  | { does: "run"; label: string; action: GitAction }
-  | { does: "name"; label: string; from: { at: string } | { rename: string } }
-  | { does: "ask"; label: string; action: GitAction; of: string };
+/**
+ * What a menu row does: run at once, ask for a name, or show first what will change.
+ * `short` is for a menu that already says which branch it is about.
+ */
+export type Choice = { label: string; short?: string } & (
+  | { does: "run"; action: GitAction }
+  | { does: "name"; from: { at: string } | { rename: string } }
+  | { does: "ask"; action: GitAction; of: string }
+);
+/** The branch and the one it follows went apart: joined in one of two ways. */
+export interface Apart {
+  does: "apart";
+  label: string;
+  upstream: string;
+}
+
+/** Everything new on the remote. "none": there is nothing. */
+export async function updateBranch(projectDir: string): Promise<{ how: "none" | "pulled"; undo: GitUndo | null } | { how: "apart"; upstream: string }> {
+  await runGitAction(projectDir, { kind: "fetch" });
+  const { sync } = await getGitBranches(projectDir);
+  if (sync.behind === 0) return { how: "none", undo: null };
+  if (sync.ahead > 0) return { how: "apart", upstream: sync.upstream! };
+  return { how: "pulled", undo: (await runGitAction(projectDir, { kind: "pull" })).undo };
+}
 
 /** The commits the folder has, as far as they were read. */
 export function ownCommits(graph: GitGraph): Set<string> {
@@ -53,6 +72,46 @@ export function ownCommits(graph: GitGraph): Set<string> {
     next.push(...(byId.get(id)?.parents ?? []));
   }
   return own;
+}
+
+interface Around {
+  current: string | null;
+  /** What it is joined into, in words. */
+  into: string;
+  /** Branches that a folder has open. */
+  open: Set<string | null>;
+  local: Set<string>;
+}
+
+function ofBranch({ name, remote, mine }: { name: string; remote: boolean; mine: boolean }, { current, into, open, local }: Around, lang: UiLanguage) {
+  const go: Choice[] = [];
+  const join: Choice[] = [];
+  const manage: Choice[] = [];
+  if (remote ? !local.has(name.slice(name.indexOf("/") + 1)) : !open.has(name))
+    go.push({ does: "run", label: tr(lang, `${name} 브랜치로 이동`, `Switch to ${name}`), short: tr(lang, "이 브랜치로 이동", "Switch to it"), action: { kind: "switch", name, remote } });
+  if (!mine) {
+    const target = `refs/${remote ? "remotes" : "heads"}/${name}`;
+    join.push({ does: "ask", label: tr(lang, `${name} 브랜치를 ${into}에 병합`, `Merge ${name} into ${into}`), short: tr(lang, `${into}에 병합`, `Merge into ${into}`), action: { kind: "merge", target }, of: name });
+    if (current) join.push({ does: "ask", label: tr(lang, `${current} 브랜치를 ${name} 위로 rebase`, `Rebase ${current} onto ${name}`), short: tr(lang, `${current} 브랜치를 이 위로 rebase`, `Rebase ${current} onto it`), action: { kind: "rebase", target }, of: name });
+  }
+  if (!remote && !open.has(name)) {
+    manage.push({ does: "name", label: tr(lang, `${name} 이름 바꾸기`, `Rename ${name}`), short: tr(lang, "이름 바꾸기", "Rename"), from: { rename: name } });
+    manage.push({ does: "ask", label: tr(lang, `${name} 브랜치 삭제`, `Delete ${name}`), short: tr(lang, "삭제", "Delete"), action: { kind: "branchDelete", name }, of: name });
+  }
+  return { go, join, manage };
+}
+
+/** Groups of a branch's menu, for the list of all branches. */
+export function branchChoices(branch: GitBranch, all: GitBranches, lang: UiLanguage): Choice[][] {
+  const current = all.folders.find((f) => f.root === all.root)?.branch ?? null;
+  const { go, join, manage } = ofBranch(
+    { name: branch.name, remote: branch.kind === "remote", mine: branch.mine },
+    { current, into: current ?? tr(lang, "지금 커밋", "this commit"), open: new Set(all.folders.map((f) => f.branch)), local: new Set(all.branches.filter((b) => b.kind === "branch").map((b) => b.name)) },
+    lang
+  );
+  if (branch.kind === "branch" && branch.name === current) manage.push({ does: "name", label: tr(lang, `${current} 이름 바꾸기`, `Rename ${current}`), short: tr(lang, "이름 바꾸기", "Rename"), from: { rename: current } });
+  const here: Choice = { does: "name", label: tr(lang, `${branch.name} 브랜치에서 새 브랜치 만들기`, `New branch from ${branch.name}`), short: tr(lang, "여기서 새 브랜치 만들기", "New branch from here"), from: { at: branch.id } };
+  return [[...go, here], join, manage].filter((g) => g.length > 0);
 }
 
 /** Groups of a commit's menu. Nothing is in it that could not be done with this commit. */
@@ -70,17 +129,10 @@ export function choicesFor(graph: GitGraph, commit: GraphCommit, lang: UiLanguag
   const join: Choice[] = [];
   const manage: Choice[] = [];
   for (const { name, kind } of branches) {
-    const remote = kind === "remote";
-    if (remote ? !local.has(name.slice(name.indexOf("/") + 1)) : !open.has(name)) go.push({ does: "run", label: tr(lang, `${name} 브랜치로 이동`, `Switch to ${name}`), action: { kind: "switch", name, remote } });
-    if (!mine) {
-      const target = `refs/${remote ? "remotes" : "heads"}/${name}`;
-      join.push({ does: "ask", label: tr(lang, `${name} 브랜치를 ${into}에 병합`, `Merge ${name} into ${into}`), action: { kind: "merge", target }, of: name });
-      if (current) join.push({ does: "ask", label: tr(lang, `${current} 브랜치를 ${name} 위로 rebase`, `Rebase ${current} onto ${name}`), action: { kind: "rebase", target }, of: name });
-    }
-    if (!remote && !open.has(name)) {
-      manage.push({ does: "name", label: tr(lang, `${name} 이름 바꾸기`, `Rename ${name}`), from: { rename: name } });
-      manage.push({ does: "ask", label: tr(lang, `${name} 브랜치 삭제`, `Delete ${name}`), action: { kind: "branchDelete", name }, of: name });
-    }
+    const of = ofBranch({ name, remote: kind === "remote", mine }, { current, into, open, local }, lang);
+    go.push(...of.go);
+    join.push(...of.join);
+    manage.push(...of.manage);
   }
   if (current && commit.refs.some((r) => r.kind === "branch" && r.name === current)) manage.unshift({ does: "name", label: tr(lang, `${current} 이름 바꾸기`, `Rename ${current}`), from: { rename: current } });
 
