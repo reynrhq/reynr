@@ -377,6 +377,8 @@ export default function ChatPane({
 
   /** When the reader last did something that scrolls; Infinity while a button of the mouse is down. */
   const inputAt = useRef(0);
+  /** When they turned the wheel down last, 0 if they did something else since. */
+  const downAt = useRef(0);
   useEffect(() => {
     // Only what can scroll the page: a click on a task or the Enter that sends moves nothing by itself.
     const inPage = (e: Event) => Boolean(scrollRef.current?.contains(e.target as Node | null));
@@ -396,6 +398,7 @@ export default function ChatPane({
     };
     const now = (e: Event) => {
       if (inputAt.current !== Infinity && inPage(e)) acts();
+      if (inPage(e)) downAt.current = e instanceof WheelEvent && e.deltaY > 0 ? Date.now() : 0;
       // Put back to its place once more, the page would undo a scroll it has not made yet.
       if (inPage(e) && !(e instanceof WheelEvent && e.ctrlKey)) openedAt.current = null;
       const page = scrollRef.current;
@@ -415,10 +418,10 @@ export default function ChatPane({
     const key = (e: KeyboardEvent) => {
       // Nor do the keys of a card with choices, or the page would be left where the card made it stop.
       const writes = (e.target as Element | null)?.closest?.("textarea, input, [data-choices], [data-screen-card]");
-      if (!writes && SCROLL_KEYS.has(e.key) && inputAt.current !== Infinity) acts();
+      if (!writes && SCROLL_KEYS.has(e.key) && inputAt.current !== Infinity) acts(), (downAt.current = 0);
     };
     const down = (e: Event) => {
-      if (inPage(e)) inputAt.current = Infinity;
+      if (inPage(e)) (inputAt.current = Infinity), (downAt.current = 0);
     };
     const up = () => {
       if (inputAt.current === Infinity) inputAt.current = Date.now();
@@ -461,7 +464,7 @@ export default function ChatPane({
 
   const onScrollRef = useRef(onScroll);
   onScrollRef.current = onScroll;
-  const { note, hold } = useReadingPlace(scrollRef, turns.length > 0 || pending.length > 0, status === "blocked", followRef, working, openedAt, autoTop, inputAt, onScrollRef);
+  const { note, hold } = useReadingPlace(scrollRef, turns.length > 0 || pending.length > 0, status === "blocked", followRef, working, openedAt, autoTop, inputAt, downAt, onScrollRef);
   const firstFrom = turns[0]?.from;
   useLayoutEffect(hold, [hold, scale, firstFrom]);
 
@@ -873,6 +876,7 @@ function useReadingPlace(
   opened: RefObject<Opened | null>,
   autoTop: RefObject<number | null>,
   inputAt: RefObject<number>,
+  downAt: RefObject<number>,
   onScroll: RefObject<() => void>
 ) {
   // While it works, and until the last words came, whatever makes the page longer is followed. Later
@@ -897,7 +901,10 @@ function useReadingPlace(
     // The page has just changed size, which moved the end out of view. The place is held first.
     if (size.current && size.current !== sizeOf(page)) return;
     // The web view also moves up by itself, when the page gets shorter.
-    if (page.scrollTop < lastTop.current - 2 && actedAt(inputAt.current)) follow.current = false;
+    const up = page.scrollTop < lastTop.current - 2;
+    // Nor is it the reader who goes up while they turn the wheel down.
+    const pulledUp = up && actedAt(downAt.current);
+    if (up && !pulledUp && actedAt(inputAt.current)) follow.current = false;
     // More can have come in since the reader scrolled to what was the end then.
     const wentToEnd = page.scrollTop > lastTop.current + 2 && actedAt(inputAt.current) && lastHeight.current - page.scrollTop - page.clientHeight < 24;
     lastTop.current = page.scrollTop;
@@ -912,7 +919,7 @@ function useReadingPlace(
     const lastY = last ? last.getBoundingClientRect().top - top : -1;
     if (last && lastY >= 0 && lastY < page.clientHeight) anchor.current = { part: last, y: lastY };
     else anchor.current = part && box ? { part, y: box.top - top } : null;
-    if (wentToEnd || page.scrollHeight - page.scrollTop - page.clientHeight < 24) {
+    if (wentToEnd || (pulledUp && place.current?.end) || page.scrollHeight - page.scrollTop - page.clientHeight < 24) {
       place.current = { end: true };
       // Back at the end, it is followed again.
       follow.current = true;
@@ -920,7 +927,7 @@ function useReadingPlace(
     }
     if (!part || !box) return;
     place.current = { end: false, part, share: Math.max(0, top - box.top) / box.height, gap: Math.max(0, box.top - top) };
-  }, [ref, follow, opened, inputAt]);
+  }, [ref, follow, opened, inputAt, downAt]);
   const hold = useCallback(() => {
     const page = ref.current;
     const at = place.current;

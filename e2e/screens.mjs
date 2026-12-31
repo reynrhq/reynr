@@ -2716,6 +2716,25 @@ await Promise.all([
     const before = await page.evaluate(() => document.querySelector(".reynr-chat").scrollHeight);
     await page.evaluate(() => window.__grow(70));
     ok("and stays so", await until(async () => (await page.evaluate(() => document.querySelector(".reynr-chat").scrollHeight)) > before && (await left()) < 3, 5), await left());
+    // Steps make room for the answer: the page is shorter for a moment, and the web view moves it up.
+    const swap = (turned) => page.evaluate((deltaY) => new Promise((done) => {
+      const b = document.querySelector(".reynr-chat"), long = document.createElement("div"), more = document.createElement("div");
+      long.style.height = "120px", more.style.height = "260px";
+      b.firstElementChild.append(long);
+      setTimeout(() => {
+        const start = Math.round(b.scrollHeight - b.scrollTop - b.clientHeight);
+        b.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY }));
+        if (deltaY < 0) b.scrollTop -= 90;
+        long.remove();
+        void b.scrollTop;
+        b.firstElementChild.append(more);
+        setTimeout(() => done([start, Math.round(b.scrollHeight - b.scrollTop - b.clientHeight)]), 700);
+      }, 700);
+    }), turned);
+    const down = await swap(200);
+    ok("a page that was shorter for a moment is not the reader going up", down[0] < 3 && down[1] < 3, down);
+    const up = await swap(-200);
+    ok("but the reader can still go up at that moment", up[0] < 3 && up[1] > 200, up);
   }),
 
   // An agent's helpers are listed under the box to write in, as wide as it, also with open panes.
