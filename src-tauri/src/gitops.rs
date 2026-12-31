@@ -132,7 +132,7 @@ pub fn doing(dir: &Path) -> Option<Doing> {
         return None;
     };
     let root = repo_root(dir)?;
-    let out = run_git(&root, &["diff", "--name-only", "--diff-filter=U", "-z"]).ok()?;
+    let out = run_git(&root, &["-c", "diff.autoRefreshIndex=false", "diff", "--name-only", "--diff-filter=U", "-z"]).ok()?;
     let conflicts = nul_fields(&out.stdout);
     let unsolved = conflicts.iter().filter(|p| has_marks(&root.join(p))).cloned().collect();
     Some(Doing { kind, conflicts, unsolved })
