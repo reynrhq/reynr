@@ -377,8 +377,10 @@ export default function ChatPane({
 
   /** When the reader last did something that scrolls; Infinity while a button of the mouse is down. */
   const inputAt = useRef(0);
-  /** When they turned the wheel down last, 0 if they did something else since. */
-  const downAt = useRef(0);
+  /** Whether that can move the page up. Turning the wheel down and pressing on words can't. */
+  const canGoUp = useRef(true);
+  /** They pressed what opens a part of the page, which has not changed its size yet. */
+  const opensPart = useRef(false);
   useEffect(() => {
     // Only what can scroll the page: a click on a task or the Enter that sends moves nothing by itself.
     const inPage = (e: Event) => Boolean(scrollRef.current?.contains(e.target as Node | null));
@@ -398,7 +400,7 @@ export default function ChatPane({
     };
     const now = (e: Event) => {
       if (inputAt.current !== Infinity && inPage(e)) acts();
-      if (inPage(e)) downAt.current = e instanceof WheelEvent && e.deltaY > 0 ? Date.now() : 0;
+      if (inPage(e)) canGoUp.current = !(e instanceof WheelEvent && e.deltaY > 0);
       // Put back to its place once more, the page would undo a scroll it has not made yet.
       if (inPage(e) && !(e instanceof WheelEvent && e.ctrlKey)) openedAt.current = null;
       const page = scrollRef.current;
@@ -418,10 +420,16 @@ export default function ChatPane({
     const key = (e: KeyboardEvent) => {
       // Nor do the keys of a card with choices, or the page would be left where the card made it stop.
       const writes = (e.target as Element | null)?.closest?.("textarea, input, [data-choices], [data-screen-card]");
-      if (!writes && SCROLL_KEYS.has(e.key) && inputAt.current !== Infinity) acts(), (downAt.current = 0);
+      if (!writes && SCROLL_KEYS.has(e.key) && inputAt.current !== Infinity) acts(), (canGoUp.current = true);
     };
     const down = (e: Event) => {
-      if (inPage(e)) (inputAt.current = Infinity), (downAt.current = 0);
+      if (!inPage(e)) return;
+      inputAt.current = Infinity;
+      // On the page itself is its scroll bar. The middle button scrolls wherever it is pressed.
+      canGoUp.current = e.target === scrollRef.current || (e as PointerEvent).button === 1;
+    };
+    const click = (e: Event) => {
+      if (inPage(e) && (e.target as Element).closest?.("[aria-expanded]")) opensPart.current = true;
     };
     const up = () => {
       if (inputAt.current === Infinity) inputAt.current = Date.now();
@@ -429,9 +437,11 @@ export default function ChatPane({
     // A button that was let go outside the window is not told.
     const moved = (e: Event) => {
       if ((e as PointerEvent).buttons === 0) up();
+      // Words are being selected, which scrolls at the edge of the page.
+      else if (inputAt.current === Infinity) canGoUp.current = true;
     };
     const on = { capture: true, passive: true };
-    const events = [["wheel", now], ["touchmove", now], ["pointerdown", down], ["pointerup", up], ["pointercancel", up], ["pointermove", moved], ["blur", up]] as const;
+    const events = [["wheel", now], ["touchmove", now], ["pointerdown", down], ["pointerup", up], ["pointercancel", up], ["pointermove", moved], ["blur", up], ["click", click]] as const;
     events.forEach(([name, act]) => window.addEventListener(name, act, on));
     window.addEventListener("keydown", key, on);
     return () => {
@@ -464,7 +474,7 @@ export default function ChatPane({
 
   const onScrollRef = useRef(onScroll);
   onScrollRef.current = onScroll;
-  const { note, hold } = useReadingPlace(scrollRef, turns.length > 0 || pending.length > 0, status === "blocked", followRef, working, openedAt, autoTop, inputAt, downAt, onScrollRef);
+  const { note, hold } = useReadingPlace(scrollRef, turns.length > 0 || pending.length > 0, status === "blocked", followRef, working, openedAt, autoTop, inputAt, canGoUp, opensPart, onScrollRef);
   const firstFrom = turns[0]?.from;
   useLayoutEffect(hold, [hold, scale, firstFrom]);
 
@@ -829,7 +839,7 @@ export default function ChatPane({
           if (!quiet) setSent([...pending, { text, after, waiting: status === "working", at: Date.now() }]);
           if (text.startsWith("/")) {
             const free = status !== "working";
-            void watchCommand(sessionId, cli, text, after, before, () => free && statusRef.current === "working", quiet, !free);
+            void watchCommand(sessionId, cli, text, after, before, () => free && statusRef.current === "working", quiet, !free, latest?.reply ?? "");
           }
         }}
         onMenu={askMenu}
@@ -876,7 +886,8 @@ function useReadingPlace(
   opened: RefObject<Opened | null>,
   autoTop: RefObject<number | null>,
   inputAt: RefObject<number>,
-  downAt: RefObject<number>,
+  canGoUp: RefObject<boolean>,
+  opensPart: RefObject<boolean>,
   onScroll: RefObject<() => void>
 ) {
   // While it works, and until the last words came, whatever makes the page longer is followed. Later
@@ -902,11 +913,11 @@ function useReadingPlace(
     if (size.current && size.current !== sizeOf(page)) return;
     // The web view also moves up by itself, when the page gets shorter.
     const up = page.scrollTop < lastTop.current - 2;
-    // Nor is it the reader who goes up while they turn the wheel down.
-    const pulledUp = up && actedAt(downAt.current);
-    if (up && !pulledUp && actedAt(inputAt.current)) follow.current = false;
+    const acted = actedAt(inputAt.current);
+    const pulledUp = up && acted && !canGoUp.current;
+    if (up && acted && canGoUp.current) follow.current = false;
     // More can have come in since the reader scrolled to what was the end then.
-    const wentToEnd = page.scrollTop > lastTop.current + 2 && actedAt(inputAt.current) && lastHeight.current - page.scrollTop - page.clientHeight < 24;
+    const wentToEnd = page.scrollTop > lastTop.current + 2 && acted && lastHeight.current - page.scrollTop - page.clientHeight < 24;
     lastTop.current = page.scrollTop;
     lastHeight.current = page.scrollHeight;
     const top = page.getBoundingClientRect().top;
@@ -927,7 +938,7 @@ function useReadingPlace(
     }
     if (!part || !box) return;
     place.current = { end: false, part, share: Math.max(0, top - box.top) / box.height, gap: Math.max(0, box.top - top) };
-  }, [ref, follow, opened, inputAt, downAt]);
+  }, [ref, follow, opened, inputAt, canGoUp]);
   const hold = useCallback(() => {
     const page = ref.current;
     const at = place.current;
@@ -950,6 +961,8 @@ function useReadingPlace(
     const watch = new ResizeObserver(() => {
       if (page.clientHeight === 0) return;
       const now = sizeOf(page);
+      const opens = opensPart.current;
+      opensPart.current = false;
       if (room.current.of !== window.innerHeight) room.current = { of: window.innerHeight, px: 0 };
       room.current.px = Math.max(room.current.px, page.clientHeight);
       // The reader may have scrolled without the page having been told yet.
@@ -970,7 +983,7 @@ function useReadingPlace(
         if (toEnd) page.scrollTop = page.scrollHeight;
         else hold();
         if (inView) showAsked();
-      } else if (follow.current && (Date.now() < until.current || !actedAt(inputAt.current))) {
+      } else if (follow.current && (Date.now() < until.current || !(opens || actedAt(inputAt.current)))) {
         page.scrollTop = page.scrollHeight;
         if (askingRef.current) showAsked();
       }
@@ -988,7 +1001,7 @@ function useReadingPlace(
     watch.observe(page);
     watch.observe(page.firstElementChild);
     return () => watch.disconnect();
-  }, [ref, shown, note, hold, follow, opened, autoTop, inputAt, onScroll]);
+  }, [ref, shown, note, hold, follow, opened, autoTop, inputAt, opensPart, onScroll]);
   return { note, hold };
 }
 
