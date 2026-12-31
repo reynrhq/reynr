@@ -70,7 +70,7 @@ export function BranchMenu({ lang, root, branch, changedCount, agentBusy, onChan
 
   const doing = data?.doing ?? null;
   const why = agentBusy
-    ? tr(lang, "에이전트가 이 폴더에서 일하고 있습니다. 끝난 뒤에 할 수 있습니다.", "An agent is working in this folder. You can do this when it is done.")
+    ? tr(lang, "에이전트가 이 폴더에서 일하거나 대답을 기다리고 있습니다. 끝난 뒤에 할 수 있습니다.", "An agent is working in this folder or waits for your answer. You can do this when it is done.")
     : doing
       ? tr(lang, "충돌로 멈춘 작업이 있습니다. 먼저 마무리하거나 그만둬 주세요.", "Something stopped at conflicts. Finish it or give it up first.")
       : null;
@@ -304,10 +304,9 @@ function Panel({ lang, at, data, failed, why, stopped, changedCount, onClose, on
         ))}
         {why && <p className="px-2.5 py-1 text-xs text-amber-300 leading-relaxed">{why}</p>}
         {todo.length > 0 && groups.branch.length + groups.remote.length > 0 && <div role="separator" className="reynr-menu-line" />}
-        {failed ? (
-          <p role="alert" className="px-2.5 py-1.5 text-xs text-rose-300 leading-relaxed">{failed}</p>
-        ) : !data ? (
-          <p className="px-2.5 py-1.5 text-xs text-zinc-500">{tr(lang, "브랜치를 읽는 중…", "Reading the branches…")}</p>
+        {failed && <p role="alert" className="px-2.5 py-1.5 text-xs text-rose-300 leading-relaxed">{failed}</p>}
+        {!data ? (
+          !failed && <p className="px-2.5 py-1.5 text-xs text-zinc-500">{tr(lang, "브랜치를 읽는 중…", "Reading the branches…")}</p>
         ) : (
           <>
             {group(tr(lang, "내 브랜치", "Local branches"), groups.branch)}

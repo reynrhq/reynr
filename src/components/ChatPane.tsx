@@ -887,6 +887,8 @@ function useReadingPlace(
   const anchor = useRef<{ part: Element; y: number } | null>(null);
   const size = useRef("");
   const lastTop = useRef(0);
+  /** How high the page was when it was looked at last. */
+  const lastHeight = useRef(0);
   /** The most room the page had in a window of this height, so without the agent's question. */
   const room = useRef({ of: 0, px: 0 });
   const note = useCallback(() => {
@@ -896,7 +898,10 @@ function useReadingPlace(
     if (size.current && size.current !== sizeOf(page)) return;
     // The web view also moves up by itself, when the page gets shorter.
     if (page.scrollTop < lastTop.current - 2 && actedAt(inputAt.current)) follow.current = false;
+    // More can have come in since the reader scrolled to what was the end then.
+    const wentToEnd = page.scrollTop > lastTop.current + 2 && actedAt(inputAt.current) && lastHeight.current - page.scrollTop - page.clientHeight < 24;
     lastTop.current = page.scrollTop;
+    lastHeight.current = page.scrollHeight;
     const top = page.getBoundingClientRect().top;
     const part = [...page.querySelectorAll("article > *, article > [data-part] > *, article .reynr-prose > *")].find(
       (e) => !e.querySelector(".reynr-prose") && !e.matches(".reynr-prose") && e.getBoundingClientRect().bottom > top
@@ -907,7 +912,7 @@ function useReadingPlace(
     const lastY = last ? last.getBoundingClientRect().top - top : -1;
     if (last && lastY >= 0 && lastY < page.clientHeight) anchor.current = { part: last, y: lastY };
     else anchor.current = part && box ? { part, y: box.top - top } : null;
-    if (page.scrollHeight - page.scrollTop - page.clientHeight < 24) {
+    if (wentToEnd || page.scrollHeight - page.scrollTop - page.clientHeight < 24) {
       place.current = { end: true };
       // Back at the end, it is followed again.
       follow.current = true;

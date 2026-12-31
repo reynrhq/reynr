@@ -100,7 +100,7 @@ export function useGitActions({
   const { asked, setAsked, last, setLast, run, update, takeBack, answer } = useGitRun({ lang, root, act });
   const doing = graph?.doing ?? null;
   const still = agentBusy || busy;
-  const wait = tr(lang, "에이전트가 이 폴더에서 일하고 있습니다. 끝난 뒤에 할 수 있습니다.", "An agent is working in this folder. You can do this when it is done.");
+  const wait = tr(lang, "에이전트가 이 폴더에서 일하거나 대답을 기다리고 있습니다. 끝난 뒤에 할 수 있습니다.", "An agent is working in this folder or waits for your answer. You can do this when it is done.");
   const unfinished = tr(lang, "충돌로 멈춘 작업이 있습니다. 먼저 마무리하거나 그만둬 주세요.", "Something stopped at conflicts. Finish it or give it up first.");
   /** Why nothing can be started now. */
   const why = agentBusy ? wait : doing ? unfinished : null;

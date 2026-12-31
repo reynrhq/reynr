@@ -2689,6 +2689,35 @@ await Promise.all([
     ok("opening the steps keeps the place", Math.abs((await y()) - before) < 3, [before, await y()]);
   }),
 
+  // More comes in between the scroll to the end and the moment the page is told about it.
+  test("chat-follow-meanwhile", { setup: `window.__demo.metas[2].status.status = "working"; const at = new Date().toISOString(); window.__grow = (n, reply = "") => { window.__demo.talk = [{ prompt: "Before", reply: Array(60).fill("Text").join("\\n\\n"), at: new Date(1767000000000).toISOString(), ended: at, from: 0, tools: 0, steps: [], helpers: [] }, ...(n < 0 ? [] : [{ prompt: "Sort them", reply, at, ended: reply ? at : null, from: 1, tools: n, steps: Array.from({ length: n }, (_, i) => ({ kind: "other", label: "Tool", detail: "step " + (i + 1), failed: false, at, ended: null })), helpers: [] }])]; }; __grow(-1);` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN, "working");
+    await page.waitForTimeout(500);
+    await page.evaluate(() => window.__grow(50));
+    const left = () => page.evaluate(() => { const b = document.querySelector(".reynr-chat"); return Math.round(b.scrollHeight - b.scrollTop - b.clientHeight); });
+    ok("the steps are followed", await until(async () => (await page.locator(".reynr-chat article").count()) === 2, 5) && await page.waitForTimeout(400).then(left) < 3, await left());
+    await page.locator(".reynr-chat").hover();
+    await page.mouse.wheel(0, -300);
+    ok("not once the reader is further up", await until(async () => (await left()) > 200, 3), await left());
+    await page.waitForTimeout(700);
+    const add = (toEnd) => page.evaluate((end) => new Promise((done) => {
+      const b = document.querySelector(".reynr-chat"), e = document.createElement("div");
+      e.style.height = "290px";
+      b.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 200 }));
+      b.scrollTop = end ? b.scrollHeight : b.scrollTop + 20;
+      b.firstElementChild.append(e);
+      setTimeout(() => done(Math.round(b.scrollHeight - b.scrollTop - b.clientHeight)), 400);
+    }), toEnd);
+    const part = await add(false);
+    ok("a little further down is not the end", part > 400, part);
+    const end = await add(true);
+    ok("at the end it is followed again, also when more came at that moment", end < 3, end);
+    const before = await page.evaluate(() => document.querySelector(".reynr-chat").scrollHeight);
+    await page.evaluate(() => window.__grow(70));
+    ok("and stays so", await until(async () => (await page.evaluate(() => document.querySelector(".reynr-chat").scrollHeight)) > before && (await left()) < 3, 5), await left());
+  }),
+
   // An agent's helpers are listed under the box to write in, as wide as it, also with open panes.
   test("chat-helpers", { settings: { showActivity: true }, setup: `window.__demo.metas[2].status.status = "working"; const at = new Date().toISOString(); window.__demo.talk = [{ prompt: "Where is it?", reply: "", at, ended: null, from: 0, tools: 1, steps: [{ kind: "agent", label: "Agent", detail: "Read the help page", failed: false, at, ended: null }], helpers: [{ id: "h1", name: "Read the help page", role: "", model: "", prompt: "", reply: "", at, ended: null, done: false, tools: 2, steps: [{ kind: "web", label: "WebFetch", detail: "example.com/docs", failed: false, at, ended: null }] }] }];` }, async (t) => {
     const { page, ok } = t;
@@ -2738,6 +2767,23 @@ await Promise.all([
 
   // Branches and commits from the graph: the line above it, the menu of a commit, what is asked first, and a conflict.
   // Everything with branches, from the name of the branch at the top.
+  // Something fails while the menu is open again: what it says must not take the branches away.
+  test("branch-menu-fails", { setup: `const id = (x) => x.repeat(40), sync = { remote: true, upstream: "origin/main", ahead: 1, behind: 0 };
+      __demo.graph = () => ({ more: false, doing: null, sync, commits: [], folders: [], running: [] });
+      __demo.gitAct = () => new Promise((_, no) => { window.__fail = () => no("fatal: no such remote"); });
+      __demo.branches = () => ({ root: __demo.P, head: id("b"), folders: [{ root: __demo.P, head: id("b"), branch: "main" }], doing: null, sync, branches: [{ name: "main", kind: "branch", id: id("b"), mine: true }] });` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s1").click();
+    const top = page.locator("[data-branch-button]"), menu = page.getByRole("menu", { name: "Branches and Git actions" });
+    await top.click(), await menu.getByRole("menuitem", { name: /^Push/ }).click();
+    await until(() => page.evaluate(() => Boolean(window.__fail)), 3);
+    await top.click(), await menu.locator('[data-branch="main"]').waitFor();
+    await page.evaluate(() => window.__fail());
+    ok("it says what went wrong", await until(async () => /no such remote/.test(await menu.getByRole("alert").innerText()), 3));
+    ok("and the branches stay", (await menu.locator('[data-branch="main"]').count()) === 1, await menu.innerText());
+    await page.keyboard.press("Escape");
+    ok("it still says so once the menu is closed", await until(async () => /no such remote/.test(await page.locator("[data-branch-result]").innerText()), 3));
+  }),
   ...[["en", 1280], ["ko", 1280], ["en", 760]].map(([lang, width]) => test(`branch-menu-${lang}-${width}`, { lang, width,
     setup: `const s = Math.floor(Date.now()/1000), c = (id, ago, parents, title, refs = []) => ({ id: id.repeat(40), parents: parents.map((p) => p.repeat(40)), time: s - ago*60, title, author: "Minsu", mine: true, refs, turns: [] });
       window.__git = { doing: null, sync: { remote: true, upstream: "origin/main", ahead: 2, behind: 1 } };
