@@ -243,6 +243,8 @@ export function Composer({
   /** Enter was pressed before the files of this word were there. */
   const picksFirst = useRef(false);
   const [pickedFile, setPickedFile] = useState(0);
+  /** The file that the arrows went to. It stays chosen when the files of this word come after that. */
+  const chosenFile = useRef<string | null>(null);
   /** The @ whose list was closed with Esc. */
   const leftAt = useRef<number | null>(null);
   const lookForMention = (box: HTMLTextAreaElement) => {
@@ -252,6 +254,7 @@ export function Composer({
   };
   useEffect(() => {
     picksFirst.current = false;
+    chosenFile.current = null;
     if (!mention) return setListed(null);
     let stale = false;
     const name = mention.query.split("/").pop()!;
@@ -262,7 +265,7 @@ export function Composer({
           if (stale) return;
           const best = bestFiles(found, mention.query);
           setListed({ query: mention.query, files: best });
-          setPickedFile(0);
+          setPickedFile(Math.max(0, best.findIndex((f) => f.rel_path === chosenFile.current)));
           if (picksFirst.current && best.length > 0) pickFile(best[0]);
           picksFirst.current = false;
         });
@@ -294,7 +297,10 @@ export function Composer({
   /** What was written when its list was closed. Written on, there is a list again, as in the terminal. */
   const [closedAt, setClosedAt] = useState<string | null>(null);
   const [picked, setPicked] = useState(0);
+  /** The command that the arrows went to. It stays chosen when the list changes under it. */
+  const chosenCommand = useRef<string | null>(null);
   useEffect(() => {
+    chosenCommand.current = null;
     setPicked(0);
     setClosedAt(null);
   }, [query]);
@@ -302,6 +308,9 @@ export function Composer({
   const asks = query !== null && query !== closedAt && !sending && focusRequest !== null && status !== "blocked";
   const { menu, why, loadMore, takeBack } = useSlashMenu(sessionId, cli, asks ? query : null, status === "working");
   const count = menu?.items.length ?? 0;
+  useLayoutEffect(() => {
+    if (chosenCommand.current !== null && menu) setPicked(Math.max(0, menu.items.findIndex((i) => i.name === chosenCommand.current)));
+  }, [menu]);
   useEffect(() => {
     if (count > 0 && picked >= count - 2) loadMore();
   }, [picked, count, loadMore]);
@@ -704,13 +713,17 @@ export function Composer({
                 const fills = (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.ctrlKey && `/${chosen}` !== query) || (e.key === "Tab" && !e.shiftKey);
                 if (step || e.key === "Escape" || fills) {
                   e.preventDefault();
-                  if (step) setPicked((n) => Math.max(0, Math.min(n + step, count - 1)));
+                  if (step) {
+                    const next = Math.max(0, Math.min(Math.min(picked, count - 1) + step, count - 1));
+                    chosenCommand.current = menu.items[next].name;
+                    setPicked(next);
+                  }
                   else if (e.key === "Escape") setClosedAt(query);
                   else pick(chosen);
                   return;
                 }
               }
-              if (mention && listed?.query !== mention.query && !menu && e.key === "Enter" && !e.shiftKey && !e.altKey && !e.ctrlKey && !composing) {
+              if (mention && listed?.query !== mention.query && chosenFile.current === null && !menu && e.key === "Enter" && !e.shiftKey && !e.altKey && !e.ctrlKey && !composing) {
                 picksFirst.current = true;
                 return e.preventDefault();
               }
@@ -719,7 +732,11 @@ export function Composer({
                 const fills = files.length > 0 && ((e.key === "Enter" && !e.shiftKey && !e.altKey && !e.ctrlKey) || (e.key === "Tab" && !e.shiftKey));
                 if ((step && files.length > 0) || e.key === "Escape" || fills) {
                   e.preventDefault();
-                  if (step) setPickedFile((n) => Math.max(0, Math.min(n + step, files.length - 1)));
+                  if (step) {
+                    const next = Math.max(0, Math.min(Math.min(pickedFile, files.length - 1) + step, files.length - 1));
+                    chosenFile.current = files[next].rel_path;
+                    setPickedFile(next);
+                  }
                   else if (fills) pickFile(files[Math.min(pickedFile, files.length - 1)]);
                   else {
                     leftAt.current = mention.start;

@@ -514,6 +514,25 @@ await Promise.all([
     await box.pressSequentially("@cart");
     await rows.first().waitFor();
   }),
+  // The list of a shorter word is still shown while the files of the whole word are looked for.
+  ...["before", "after"].map((when) => test(`chat-mention-slow-${when}`, { setup: `window.__demo.names = ["src/cart/cart.ts", "src/lib/discard.ts", "src/my cart.md"]; const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "search_project_files" && a.query === "cart.") { await new Promise((d) => setTimeout(d, 900)); window.__came = true; } return quick(c, a, ...r); };` }, async (t) => {
+    await chat(t, EN);
+    const pane = t.page.locator('[data-session-pane="s3"]'), box = pane.getByLabel(EN.box);
+    const rows = pane.getByRole("listbox", { name: "Files" }).getByRole("option");
+    await box.pressSequentially("look at @cart");
+    await until(async () => (await rows.count()) === 2, 3);
+    await t.page.waitForTimeout(300);
+    await box.pressSequentially(".");
+    await box.press("ArrowDown");
+    t.ok("the files are not there yet", !(await t.page.evaluate(() => window.__came)));
+    if (when === "after") {
+      await until(() => t.page.evaluate(() => window.__came), 4);
+      await t.page.waitForTimeout(200);
+      t.ok("the one that was chosen stays marked", (await rows.nth(1).getAttribute("aria-selected")) === "true");
+    }
+    await box.press("Enter");
+    t.ok("Enter takes the one that was chosen", await until(async () => (await box.inputValue()) === 'look at "src/my cart.md" ', 3), await box.inputValue());
+  })),
   test("chat-earlier", { setup: `const T = (s) => new Date(1767000000000 + s * 1000).toISOString(); window.__demo.talk = ["first", "second\\nline", "first"].map((prompt, i) => ({ prompt, reply: "ok " + i, at: T(i * 60), ended: T(i * 60 + 5), from: i + 1, tools: 0, steps: [], helpers: [] }));` }, async (t) => {
     await chat(t, EN, "working");
     const pane = t.page.locator('[data-session-pane="s3"]');
@@ -1225,6 +1244,27 @@ await Promise.all([
   }),
 
   // Going for more must not begin before the list for the new letters was read, or it is never read.
+  // The list of a shorter word is still shown until the CLI has drawn the next one.
+  test("slash-choice-stays", { setup: `const line = "─".repeat(60), all = ["add", "model", "mobile"]; let text = "";
+    const draw = () => { const list = text.startsWith("/") ? all.filter((c) => c.startsWith(text.slice(1))) : [];
+      return "\\x1b[2J\\x1b[H\\r\\n" + line + "\\r\\n❯ " + (text || "\\x1b[2mTry it\\x1b[0m") + "\\r\\n" + line + "\\r\\n" + (text && !list.length ? "  No commands match" : list.map((c, i) => (i ? "    /" : "  ❯ /") + c.padEnd(20) + "About " + c).join("\\r\\n")); };
+    window.__demo.screens.s3 = draw();
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { for (const k of a.data.replace(/\\x1b(?:[[O][?\\d;]*[A-Za-z])?/g, "")) text = k === "\\x7f" ? text.slice(0, -1) : text + k; const now = draw(); setTimeout(() => window.__demo.out("s3", now), 600); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    const options = async () => (await page.getByRole("option").allInnerTexts()).map((o) => o.trim().split("\n")[0]).join();
+    await box.click();
+    await box.pressSequentially("/");
+    await until(async () => (await options()) === "/add,/model,/mobile", 5);
+    await box.pressSequentially("m");
+    await box.press("ArrowDown");
+    ok("the next list is not there yet", (await options()) === "/add,/model,/mobile", await options());
+    ok("then it comes", await until(async () => (await options()) === "/model,/mobile", 5), await options());
+    await page.waitForTimeout(150);
+    await box.press("Enter");
+    ok("Enter takes the one that was chosen", await until(async () => (await box.inputValue()).trim() === "/model", 3), await box.inputValue());
+  }),
   test("slash-typo", { setup: `const line = "─".repeat(60), all = ["mobile", "model", "compact"]; let text = "";
     const draw = () => { const list = text.startsWith("/") ? all.filter((c) => c.startsWith(text.slice(1))) : [];
       return "\\x1b[2J\\x1b[H\\r\\n" + line + "\\r\\n❯ " + (text || "\\x1b[2mTry it\\x1b[0m") + "\\r\\n" + line + "\\r\\n" + (text && !list.length ? "  No commands match" : list.map((c, i) => (i ? "    /" : "  ❯ /") + c.padEnd(20) + "About " + c).join("\\r\\n")); };
