@@ -269,6 +269,7 @@ pub fn run() {
             graph::git_graph,
             graph::git_branches,
             gitops::git_act,
+            gitops::git_look,
             gitops::git_act_preview,
             gitops::git_act_undo,
             git::git_checkpoint_changes,

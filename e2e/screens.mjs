@@ -3237,6 +3237,58 @@ await Promise.all([
 
   // Branches and commits from the graph: the line above it, the menu of a commit, what is asked first, and a conflict.
   // Everything with branches, from the name of the branch at the top.
+  // A remote branch that is here already leads to the one here, and new ones are found by opening the menu.
+  test("branch-menu-remote", { setup: `const id = (x) => x.repeat(40), sync = { remote: true, upstream: "origin/main", ahead: 0, behind: 0 };
+      __demo.graph = () => ({ more: false, doing: null, sync, commits: [], folders: [], running: [] });
+      window.__remote = ["origin/main", "origin/fix", "origin/busy"];
+      __demo.look = () => new Promise((yes, no) => { window.__looked = (fails) => (fails ? no("fatal: unable to access") : yes(null)); });
+      __demo.branches = () => ({ root: __demo.P, head: id("b"), doing: null, sync,
+        folders: [{ root: __demo.P, head: id("b"), branch: "main" }, { root: "/w/busy", head: id("c"), branch: "busy" }],
+        branches: [...["main", "fix", "busy"].map((name) => ({ name, kind: "branch", id: id("b"), mine: true })), ...window.__remote.map((name) => ({ name, kind: "remote", id: id("e"), mine: false }))] });` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s1").click();
+    const top = page.locator("[data-branch-button]"), menu = page.getByRole("menu", { name: "Branches and Git actions" }), side = page.locator("[data-branch-side]");
+    const row = (n) => menu.locator(`[data-branch="${n}"]`), looking = page.locator("[data-branch-look]");
+    await top.click();
+    await row("origin/fix").waitFor();
+    ok("the branches do not wait for the remote", /Looking for new branches/.test(await looking.innerText()));
+
+    // Pointing at a branch is enough.
+    await row("origin/fix").hover();
+    ok("pointing opens the menu at the side", await until(() => side.isVisible(), 3));
+    ok("without taking the cursor from the search", await menu.locator("input").evaluate((e) => e === document.activeElement));
+    ok("it leads to the local one", await side.getByRole("menuitem", { name: "Switch to local fix" }).isVisible(), await side.innerText());
+    if (pictures) await page.screenshot({ path: join(pictures, "branch-remote.png") });
+    await row("origin/busy").hover();
+    ok("it follows the pointer, and says why it can't switch", await until(async () => /busy is in use in another workspace/.test(await side.innerText()), 3), await side.innerText());
+    await row("origin/main").hover();
+    ok("also for the one in use", await until(async () => /You are on main now/.test(await side.innerText()), 3), await side.innerText());
+    await menu.getByRole("menuitem", { name: /^New branch/ }).hover();
+    ok("it closes over something else", await until(async () => !(await side.isVisible()), 3));
+
+    await page.evaluate(() => { window.__remote.push("origin/new"); window.__looked(); });
+    ok("a new one appears", await until(() => row("origin/new").isVisible(), 3));
+    ok("and the line goes", (await looking.count()) === 0);
+    await row("origin/new").hover();
+    await until(() => side.isVisible(), 3);
+    ok("it can be switched to", await side.getByRole("menuitem", { name: "Switch to it" }).isVisible(), await side.innerText());
+    await row("origin/fix").hover();
+    await side.getByRole("menuitem", { name: "Switch to local fix" }).click();
+    const acts = async () => (await t.calls("git_act")).map((c) => c.action);
+    ok("goes to the local branch", await until(async () => { const a = (await acts()).at(-1); return a?.kind === "switch" && a.name === "fix" && a.remote === false; }, 3), await acts());
+    await top.click();
+    await row("main").waitFor();
+    ok("the remote is not asked again at once", (await t.calls("git_look")).length === 1);
+  }),
+  test("branch-menu-offline", { setup: `const sync = { remote: true, upstream: "origin/main", ahead: 0, behind: 0 };
+      __demo.look = () => Promise.reject("fatal: unable to access");
+      __demo.branches = () => ({ root: __demo.P, head: "b".repeat(40), doing: null, sync, folders: [{ root: __demo.P, head: "b".repeat(40), branch: "main" }], branches: [{ name: "main", kind: "branch", id: "b".repeat(40), mine: true }] });` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s1").click();
+    await page.locator("[data-branch-button]").click();
+    ok("says that the remote could not be asked", await until(async () => /could not be reached/.test(await page.locator("[data-branch-look]").innerText()), 3));
+    ok("and the branches stay", await page.locator('[data-branch="main"]').isVisible());
+  }),
   // Something fails while the menu is open again: what it says must not take the branches away.
   test("branch-menu-fails", { setup: `const id = (x) => x.repeat(40), sync = { remote: true, upstream: "origin/main", ahead: 1, behind: 0 };
       __demo.graph = () => ({ more: false, doing: null, sync, commits: [], folders: [], running: [] });

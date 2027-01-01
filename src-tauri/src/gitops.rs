@@ -88,6 +88,20 @@ fn quiet(dir: &Path, args: &[&str]) -> Result<Output, String> {
         .map_err(|e| format!("Failed to run git: {e}"))
 }
 
+/// New branches and commits on the remotes, looked for without being asked. So it stays out of the way:
+/// no window asks for a login, nothing is deleted, and what an agent fetched last is not replaced.
+pub fn look(project_dir: &Path) -> Result<(), String> {
+    let out = git_command(project_dir)
+        .args(["-c", "credential.interactive=false", "fetch", "--all", "--no-write-fetch-head", "--no-auto-gc"])
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("Failed to run git: {e}"))?;
+    ran(out)
+}
+
 fn text(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = run_git(dir, args)?;
     if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()) } else { Err(git_error(&out)) }
@@ -454,6 +468,11 @@ async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> Result<T, String> 
 }
 
 #[tauri::command]
+pub async fn git_look(project_dir: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || look(Path::new(&project_dir))).await.map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
 pub async fn git_act(project_dir: String, action: GitAction) -> Result<ActResult, String> {
     off_thread(move || act(Path::new(&project_dir), &action)).await
 }
@@ -660,6 +679,10 @@ mod tests {
         // Their branch gets one here.
         git(&other, &["switch", "-qc", "theirs"]);
         git(&other, &["push", "-q", "-u", "origin", "theirs"]);
+        let known = |dir: &Path| git(dir, &["for-each-ref", "--format=%(refname:short)", "refs/remotes/"]);
+        assert!(!known(&dir).contains("origin/theirs"));
+        look(&dir).unwrap();
+        assert!(known(&dir).contains("origin/theirs"));
         done(&dir, GitAction::Fetch);
         done(&dir, GitAction::Switch { name: "origin/theirs".into(), remote: true });
         assert_eq!((branch(&dir).as_str(), upstream_of(&dir, "theirs").as_deref()), ("theirs", Some("origin/theirs")));
