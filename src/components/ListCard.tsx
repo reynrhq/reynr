@@ -502,7 +502,7 @@ export function ListCard({
   const keyboard = useChoiceKeys({
     card: cardRef,
     items: order.map((id, shown) => ({ id, number: shown < PAGE ? shown + 1 : null })),
-    from: turnedFold && view.items.some((i) => foldOf(i) === "open") ? view.items.findIndex((i) => foldOf(i) === "open") + 1 : view.whole ? (usedAt >= 0 ? usedAt : view.current) : kept ? view.current : (placed?.mark ?? list.current),
+    from: menu && turnedFold && view.items.some((i) => foldOf(i) === "open") ? view.items.findIndex((i) => foldOf(i) === "open") + 1 : view.whole ? (usedAt >= 0 ? usedAt : view.current) : kept ? view.current : (placed?.mark ?? list.current),
     same: `${view.kind}\n${view.title}\n${start9}\n${labels(view)}`,
     asks: start,
     // As in the terminal, Enter on a choice also saves it where there is a button for that.
@@ -752,7 +752,10 @@ export function ListCard({
                     data-choice={i}
                     // The keyboard stays with the card.
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => void choose(i)}
+                    onClick={() => {
+                      keyboard.mark(i);
+                      void choose(i);
+                    }}
                     className={`w-full min-h-9 px-2.5 py-1.5 rounded-[10px] flex items-start gap-2.5 text-left text-[13px] leading-6 text-zinc-200 hover:bg-zinc-700 hover:text-zinc-50 transition ${keyboard.marked === i ? "bg-zinc-700 text-zinc-50" : ""}`}
                   >
                     <span className={`shrink-0 w-6 h-6 rounded-md text-xs tabular-nums flex items-center justify-center ${on ? "bg-blue-500 text-zinc-950" : "bg-zinc-900 text-zinc-400"}`}>

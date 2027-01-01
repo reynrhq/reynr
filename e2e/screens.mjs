@@ -1,6 +1,7 @@
 // Presses through the built screens (dist) in WebKit, the engine of the macOS app, with a stand-in
 // for the Rust side (fake-app.js). The real app with real CLIs is tested by windows.mjs.
 // node e2e/screens.mjs [webkit|chromium]  (THEME=light for the light theme, PICTURES=folder to keep pictures)
+import { keepRules } from "./page-rules.mjs";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
@@ -67,6 +68,7 @@ async function press(name, options, run) {
     r.fulfill({ json: { tag_name: "v99.0.0", html_url: "https://github.com/reynrhq/reynr/releases/tag/v99.0.0" } })
   );
   const app = fake.slice(fake.indexOf("(({lang})"));
+  await page.addInitScript(keepRules);
   await page.addInitScript({ content: `if(window===top){window.__settings=${JSON.stringify({ ...(process.env.THEME && { theme: process.env.THEME }), ...settings })};${app}(${JSON.stringify({ lang })});${setup}}` });
   const t = {
     page,
@@ -127,6 +129,8 @@ async function press(name, options, run) {
       await page.waitForTimeout(400); // Dialogs fade in.
       await page.screenshot({ path: join(pictures, `${name}.png`) });
     }
+    const broken = await page.evaluate(() => window.__rules ?? []);
+    t.ok("the rules for every page hold", broken.length === 0, broken);
     t.ok("nothing sticks out", !(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)));
   } catch (e) {
     t.ok("finished", false, String(e).slice(0, 600));
@@ -1691,7 +1695,7 @@ await Promise.all([
       const draw = () => window.__demo.out("s3", "\\x1b[2J\\x1b[3J\\x1b[H" + (open ? list() : box())); window.__demo.screens.s3 = box(); window.__set = () => set;
       window.__counts = []; new MutationObserver(() => { const n = document.querySelectorAll("[data-model-menu] [data-choice]").length; if (n !== window.__counts.at(-1)) window.__counts.push(n); }).observe(document, { childList: true, subtree: true });
       const invoke = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { const r = await invoke(cmd, args);
-        if (cmd === "prompt_session" && args.sessionId === "s3" && JSON.stringify(args).includes("/model")) { open = true; unfolded = older.includes(set[0]); at = rows().indexOf(set[0]); level = set[1]; setTimeout(draw, 60); }
+        if (cmd === "prompt_session" && args.sessionId === "s3" && JSON.stringify(args).includes("/model")) { open = true; top = 0; unfolded = older.includes(set[0]); at = rows().indexOf(set[0]); level = set[1]; setTimeout(draw, 60); }
         if (cmd === "shown_model") return set[0] + " · " + levels[set[1]].toLowerCase();
         if (cmd === "write_session" && args.sessionId === "s3" && open) { const d = args.data, keys = (l) => d.split("\\x1b").filter((k) => k === "[" + l || k === "O" + l).length;
           at = Math.max(0, Math.min(rows().length - 1, at + keys("B") - keys("A"))); if (rows()[at] !== null) level = Math.max(0, Math.min(2, level + keys("C") - keys("D")));
@@ -1743,6 +1747,27 @@ await Promise.all([
     // The marked one has a tick in place of its number.
     ok("and no number is left out", (await numbers()).every((n, i) => n === String(i + 1) || !/^\d+$/.test(n)), await numbers());
     await t.look("typed");
+    // The one with the tick is what the button saves, and the grey one is what Enter takes. They must be the same.
+    // None is grey while the keyboard is elsewhere, where Enter takes nothing.
+    const ticked = () => card.locator('[data-choice][aria-pressed="true"]').innerText({ timeout: 300 }).then((x) => x.trim().split("\n").find((l) => /[a-z]/i.test(l)) ?? "", () => "");
+    const grey = () => choices.evaluateAll((all) => all.filter((b) => b.classList.contains("bg-zinc-700")).map((b) => b.innerText.trim().split("\n").find((l) => /[a-z]/i.test(l)) ?? "").join());
+    const both = async () => [await ticked(), await grey()], same = () => until(async () => { const [a, b] = await both(); return a !== "" && (b === "" || a === b); }, 4);
+    ok("unfolded, one is marked and not two", await same(), await both());
+    await page.waitForTimeout(600);
+    await card.getByRole("button", { name: "Show more" }).click({ timeout: 3000 }).catch(() => {});
+    ok("the next page has the rest", await until(async () => (await choices.count()) === 7, 8), await numbers());
+    ok("one is marked there", await same(), await both());
+    await page.waitForTimeout(600);
+    await card.getByRole("button", { name: "Show those above" }).click({ timeout: 3000 }).catch(() => {});
+    await until(async () => (await choices.count()) === 8, 8);
+    ok("and back on the first page", await same(), await both());
+    await page.waitForTimeout(600);
+    await card.getByRole("button", { name: /Sonnet 5\.6/ }).click({ timeout: 3000 }).catch(() => {});
+    await until(async () => /Sonnet 5\.6/.test(await ticked()), 4);
+    ok("a press marks one and not two", await same(), await both());
+    await page.waitForTimeout(600);
+    await page.keyboard.press("Enter");
+    ok("Enter takes the one that was pressed", await until(async () => (await set())[0] === "Sonnet 5.6", 6), await set());
   })),
   // Codex as most have it: no line about permissions at its start, a model that is not in its list, numbers for
   // nine only, and a screen that comes in two pieces, with the signals for its begin and end.
@@ -2578,6 +2603,29 @@ await Promise.all([
     ok("it stays there under the pointer", (await gap()).join() === before.join(), [before, await gap()]);
   }),
 
+  // A long suggestion made the box several lines high when it was measured meanwhile, as in another width, and the
+  // box stayed that high once the suggestion had gone.
+  test("suggestion-height", { width: 1200, setup: `const line = "─".repeat(40), long = "un the tests again and then look at every page of the shop, ".repeat(5); window.__suggest = (on) => window.__demo.out("s3", "\\x1b[2J\\x1b[3J\\x1b[H⏺ Done\\r\\n" + line + "\\r\\n❯ " + (on ? "\\x1b[7mr\\x1b[27m\\x1b[2m" + long + "\\x1b[0m" : "\\x1b[7m \\x1b[27m") + "\\r\\n" + line + "\\r\\n  auto mode on\\r\\n");` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const box = page.locator(".reynr-composer textarea").filter({ visible: true }), high = () => box.evaluate((b) => b.offsetHeight), hint = () => box.getAttribute("placeholder");
+    const one = await high();
+    for (const how of ["comes", "stays while something is written", "stays while the window changes"]) {
+      await page.evaluate(() => window.__suggest(true));
+      ok(`${how}: it is suggested`, await until(async () => /look at every page/.test(await hint()), 4), await hint());
+      if (/written/.test(how)) { await box.fill("x"); await page.waitForTimeout(100); await box.fill(""); await until(async () => /look at every page/.test(await hint()), 4); }
+      if (/window/.test(how)) await page.setViewportSize({ width: 1000, height: 780 });
+      await page.waitForTimeout(400);
+      const during = await high();
+      ok(`${how}: the box keeps its height`, during === one, [one, during]);
+      await page.evaluate(() => window.__suggest(false));
+      await until(async () => !/look at every page/.test(await hint()), 4);
+      await page.waitForTimeout(300);
+      ok(`${how}: and once it has gone`, (await high()) === one, [one, during, await high()]);
+    }
+    // Long enough for the rules to see it too.
+    await page.waitForTimeout(1500);
+  }),
   // The button of a suggestion takes room next to the text. Once it has gone, the text needs fewer lines.
   test("box-height", { setup: `window.__demo.metas[2].status.status = "done"; const rule = "─".repeat(60); window.__demo.screens.s3 = "\\x1b[2J\\x1b[H" + rule + "\\r\\n❯ \\x1b[7mr\\x1b[27m\\x1b[2mun the tests\\x1b[0m\\r\\n" + rule;` }, async (t) => {
     const { page, ok } = t;

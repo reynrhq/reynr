@@ -208,6 +208,7 @@ export function Composer({
     [sessionId]
   );
   useEffect(() => setError(null), [status]);
+  const suggestionRef = useRef<string | null>(null);
   useLayoutEffect(() => {
     const box = boxRef.current;
     if (!box) return;
@@ -219,7 +220,11 @@ export function Composer({
       const frame = box.parentElement!;
       frame.style.height = `${frame.offsetHeight}px`;
       box.style.height = "auto";
+      // A suggestion comes and goes by itself, so a long one must not make the box higher: nobody would make it lower again.
+      const hint = box.placeholder;
+      if (suggestionRef.current) box.placeholder = "";
       box.style.height = `${box.scrollHeight}px`;
+      box.placeholder = hint;
       frame.style.height = "";
     };
     fit();
@@ -474,6 +479,7 @@ export function Composer({
   }, [suggests, sessionId, cli]);
   // Gone together with the first letter: its button takes room, and the height is measured at once.
   const suggestion = suggests ? suggested : null;
+  suggestionRef.current = suggestion;
   const takeSuggestion = () => {
     if (!suggestion) return;
     change(suggestion);
