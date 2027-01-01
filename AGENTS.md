@@ -236,6 +236,7 @@ AI에게 코딩을 맡기고, 무엇이 바뀌었는지 확인하고, 마음에 
 - 일하는 도중에 한 말도 한 자리에 그대로 보여 준다(`Answered.remark`). 도구 앞의 글, Claude Code가 요약으로 남기는 글(`thinkingDisplay: "updates"`)이 모두 해당한다. 단계 목록에 접거나 뒤의 답으로 덮어쓰지 않는다. 시험은 `everything_that_was_said_stays_where_it_was_said`와 `chat-said`
 - 보조 에이전트: Claude는 `<대화>/subagents/agent-*.jsonl`, Codex는 부모 id가 적힌 별도 대화, Copilot은 같은 파일의 `agentId`
 - ` ```mermaid ` 블록은 그림으로 그린다(`Diagram.tsx`, 필요할 때만 불러옴). `securityLevel: "strict"`이고 링크는 동작하지 않는다. 못 그리면 글자로 남긴다
+- Claude Code가 접어 둔 이전 모델(`▸ More models`)은 모델이 아니라 펼치는 줄이다(`foldOf`, `toggleFold`). 메뉴 안에서 펼치고 터미널로 보내지 않는다. 로그인해야만 나오므로 시험은 사용자의 캡처로 만들었다
 - 채팅 화면은 보이지 않으면 사라진다. 돌아왔을 때 필요한 것은 작업별로 밖에 둔다: 쓰던 글(`drafts`), 보낸 글(`sentMessages.ts`), 읽던 위치(`chatPlace.ts`)
 - 바뀐 파일은 채팅이 그려진 뒤에 들어온다. 위에 내용이 끼어들어도 보던 글이 밀리지 않게 `useReadingPlace`가 붙잡는다. WebKit은 스스로 하지 않으므로 두 플랫폼 모두 브라우저의 자동 보정을 끄고 이것만 쓴다
 - 채팅 속 내용은 바뀌는 순간에도 높이가 줄면 안 된다(코드 상자의 `minHeight`). 잠깐만 줄어도 WebKit이 스크롤을 끌어올린다. 스크롤이 움직였다고 사용자가 한 것으로 보지 않고 휠, 키, 마우스 입력으로 판단한다(`onScroll`)

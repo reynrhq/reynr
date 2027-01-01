@@ -1680,6 +1680,58 @@ await Promise.all([
       await until(async () => !(await menu.isVisible()), 4); await page.waitForTimeout(900);
     }
   }),
+  // Logged in, Claude Code folds its older models behind a line of their own. Enter on it unfolds them in the same
+  // list, where the mark stays. Once in a terminal with room for all, once with room for nine.
+  ...[["", 20], ["-short", 9]].map(([kind, ROOM]) => test(`model-menu-fold${kind}`, { width: 1500, setup: `const first = ["Default (recommended)", "Opus 5.6", "Sonnet 5.6", "Fable 5.2", "Haiku 5.5"], older = ["Opus 5.5", "Sonnet 5.5", "Fable 5.1", "Haiku 4.5", "Sonnet 5", "Opus 5", "Fable 5", "Opus 4.8", "Opus 4.7", "Opus 4.6"], ROOM = ${ROOM}, levels = ["Low", "Medium", "High"]; let at = 1, top = 0, level = 1, open = false, unfolded = false, set = ["Opus 5.6", 1];
+      const rows = () => [...first, null, ...(unfolded ? older : [])], line = "─".repeat(40);
+      const box = () => "❯ go\\r\\n⏺ Done\\r\\n" + line + "\\r\\n❯ \\r\\n" + line + "\\r\\n  ⏵⏵ manual mode on (shift+tab to cycle)\\r\\n";
+      const row = (n, i) => (i === at ? "  ❯ " : "    ") + (n === null ? (unfolded ? "▾" : "▸") + "   More models" : ((i > first.length ? i : i + 1) + ".").padEnd(4) + (n + (n === set[0] ? " ✔" : "")).padEnd(23) + (i === 0 ? "Opus 5.6 · " : "") + "For complex work and everyday tasks");
+      const list = () => { const all = rows(); top = Math.max(at - ROOM + 1, Math.min(top, at)); const rest = all.length - top - ROOM, fold = all[at] === null;
+        return "\\r\\n" + "▔".repeat(85) + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions. For other models, use --model.\\r\\n\\r\\n" + (top > 0 ? "    ↑ " + top + " more\\r\\n" : "") + all.slice(top, top + ROOM).map((n, i) => row(n, top + i)).join("\\r\\n") + (rest > 0 ? "\\r\\n    ↓ " + rest + " more" : "") + "\\r\\n\\r\\n" + (fold ? "" : "  ◐ " + levels[level] + " effort ←/→ to adjust\\r\\n\\r\\n") + "  ↑/↓ to navigate · " + (fold ? "enter to " + (unfolded ? "hide" : "show") : "s to use this session only · enter to save") + " · esc to cancel"; };
+      const draw = () => window.__demo.out("s3", "\\x1b[2J\\x1b[3J\\x1b[H" + (open ? list() : box())); window.__demo.screens.s3 = box(); window.__set = () => set;
+      window.__counts = []; new MutationObserver(() => { const n = document.querySelectorAll("[data-model-menu] [data-choice]").length; if (n !== window.__counts.at(-1)) window.__counts.push(n); }).observe(document, { childList: true, subtree: true });
+      const invoke = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { const r = await invoke(cmd, args);
+        if (cmd === "prompt_session" && args.sessionId === "s3" && JSON.stringify(args).includes("/model")) { open = true; unfolded = older.includes(set[0]); at = rows().indexOf(set[0]); level = set[1]; setTimeout(draw, 60); }
+        if (cmd === "shown_model") return set[0] + " · " + levels[set[1]].toLowerCase();
+        if (cmd === "write_session" && args.sessionId === "s3" && open) { const d = args.data, keys = (l) => d.split("\\x1b").filter((k) => k === "[" + l || k === "O" + l).length;
+          at = Math.max(0, Math.min(rows().length - 1, at + keys("B") - keys("A"))); if (rows()[at] !== null) level = Math.max(0, Math.min(2, level + keys("C") - keys("D")));
+          if (d === "\\r" && rows()[at] === null) unfolded = !unfolded; else if (d === "\\r" || d === "s") { set = [rows()[at], level]; open = false; } else if (d === "\\x1b") open = false;
+          setTimeout(draw, 20); } return r; };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const button = page.locator(".reynr-composer").filter({ visible: true }).locator('button[title^="Model:"]'), menu = page.locator("[data-model-menu]").filter({ visible: true }), rows = menu.locator("[data-choice]"), said = () => menu.innerText({ timeout: 500 }).catch(() => "");
+    const fold = menu.getByRole("button", { name: "More models" }), set = () => page.evaluate(() => window.__set());
+    const levels = () => until(async () => (await menu.locator("[data-levels] button").count()) === 3, 6);
+    await button.click();
+    ok("the line is no model", await until(async () => (await rows.count()) === 6 && (await fold.getAttribute("aria-expanded")) === "false", 6), await said());
+    ok("its arrow is not in the words", !/[▸▾]/.test(await said()), await said());
+    await levels();
+    await t.look("menu");
+    await page.evaluate(() => (window.__counts = []));
+    await fold.click({ timeout: 3000 }).catch(() => {});
+    ok("a press shows the others in the menu", await until(async () => (await rows.count()) === 16 && (await fold.getAttribute("aria-expanded")) === "true", 8), await said());
+    ok("the one in use stays marked", await until(async () => /Opus 5\.6/.test(await menu.locator('[aria-current="true"]').innerText({ timeout: 300 }).catch(() => "")), 5), await said());
+    ok("the levels too", await levels(), await said());
+    await page.waitForTimeout(900);
+    const counts = (await page.evaluate(() => window.__counts)).filter(Boolean);
+    ok("none went away meanwhile", counts.every((c, i) => i === 0 || c > counts[i - 1]), counts);
+    ok("nobody is sent to the terminal", (await page.getByRole("button", { name: /Open (?:the )?terminal/ }).filter({ visible: true }).count()) === 0 && (await button.isVisible()));
+    await t.look("open");
+    await fold.click({ timeout: 3000 }).catch(() => {});
+    ok("another press folds them again", await until(async () => (await rows.count()) === 6, 8), await said());
+    await fold.click({ timeout: 3000 }).catch(() => {});
+    await until(async () => (await rows.count()) === 16, 8);
+    await levels();
+    await menu.getByRole("button", { name: "Opus 4.7" }).click({ timeout: 3000 }).catch(() => {});
+    ok("one of them can be taken", await until(async () => (await set())[0] === "Opus 4.7", 8), await set());
+    ok("then the menu closes", await until(async () => !(await menu.isVisible()), 4));
+    await page.waitForTimeout(900);
+    await button.click();
+    ok("and is marked the next time", await until(async () => /Opus 4\.7/.test(await menu.locator('[aria-current="true"]').innerText({ timeout: 300 }).catch(() => "")), 8), await said());
+    await levels();
+    await menu.getByRole("button", { name: "Opus 5.6", exact: false }).last().click({ timeout: 3000 }).catch(() => {});
+    ok("back to one of the first", await until(async () => (await set())[0] === "Opus 5.6", 8), await set());
+  })),
   // Codex as most have it: no line about permissions at its start, a model that is not in its list, numbers for
   // nine only, and a screen that comes in two pieces, with the signals for its begin and end.
   test("model-menu-codex", { width: 1500, setup: `window.__demo.metas.find((m) => m.session_id === "s3").command = "codex";
