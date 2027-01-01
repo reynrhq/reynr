@@ -1665,8 +1665,8 @@ await Promise.all([
     ok("the model can be pressed meanwhile", !(await button.isDisabled()));
     await button.click({ timeout: 2000 }).catch(() => {});
     ok("its menu opens", await until(async () => (await menu.locator("[data-choice]").count()) === 3, 6), await page.locator("body").innerText());
-    await menu.locator("[data-choice]").nth(2).click({ timeout: 2000 }).catch(() => {});
-    ok("and takes a model", await until(async () => (await page.evaluate(() => window.__set()))[0] === "Haiku", 5), await page.evaluate(() => window.__set()));
+    const pressed = await menu.locator("[data-choice]").nth(2).click({ timeout: 2000 }).then(() => "pressed", (err) => String(err).slice(0, 1500));
+    ok("and takes a model", await until(async () => (await page.evaluate(() => window.__set()))[0] === "Haiku", 5), [await page.evaluate(() => window.__set()), pressed]);
   }),
   test("model-menu", { width: 1500, setup: `const rule = "▔".repeat(60); const names = ["Default (recommended)", "Opus", "Haiku"]; const levels = ["Low", "Medium", "High", "Max"]; let at = 0, level = 1, open = false, set = [0, 1], typed = "";
       const mode = ["manual mode", "accept edits", "plan mode"]; let m = 0;
