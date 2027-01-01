@@ -747,12 +747,14 @@ export function TerminalPane({
         onMouseDownCapture={(e) => isMenuClick(e) && e.stopPropagation()}
         onContextMenuCapture={openTerminalMenu}
       >
-        <div className="relative flex-1 min-h-0 min-w-0 flex flex-col">
+        <div className={`relative flex-1 min-h-0 min-w-0 flex flex-col ${behindChat ? "overflow-hidden" : ""}`}>
           <div
             ref={containerRef}
             className="flex-1 min-h-0 min-w-0 overflow-hidden"
             // At least about 80 letters and 30 lines, whatever the pane has. The chat covers it.
-            style={roomy ? roomFor(termRef.current, fontSize, tall) : undefined}
+            // Out of view xterm.js reads on and keeps its size, but does not draw. An agent that redraws its
+            // screen all the time made the chat above it stutter on slow computers.
+            style={{ ...(roomy && roomFor(termRef.current, fontSize, tall)), ...(behindChat && { transform: "translateX(-200%)" }) }}
           />
           {koreanAt && (
             <p

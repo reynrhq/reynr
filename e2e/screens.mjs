@@ -1643,6 +1643,34 @@ await Promise.all([
     await button.click();
     ok("the next time all are there, with the way to the levels", await until(async () => (await rows.count()) === 11 && (await menu.locator("[data-to-levels]").isVisible()), 6), await said());
   }),
+  // What the chat covers must not be drawn: with an agent that redraws its screen all the time the chat stuttered.
+  test("covered-terminal", { setup: `window.__drawn = 0; for (const C of [window.WebGL2RenderingContext, window.WebGLRenderingContext]) for (const f of ["drawElementsInstanced", "drawElements", "drawArrays"]) { const real = C?.prototype[f]; if (real) C.prototype[f] = function (...a) { if (this.canvas.isConnected && this.canvas.closest("[data-session-pane=s3]")) window.__drawn++; return real.apply(this, a); }; }
+      new MutationObserver((all) => { for (const m of all) if (m.target.parentElement?.closest?.("[data-session-pane=s3] .xterm-rows")) window.__drawn++; }).observe(document, { subtree: true, childList: true, characterData: true });` }, async ({ page, ok, row, look }) => {
+    await row("s3").click();
+    const pane = page.locator('[data-session-pane="s3"]');
+    const show = (name) => pane.getByRole("button", { name, exact: true }).click();
+    const busy = (word) => page.evaluate(async (w) => { for (let i = 0; i < 30; i++) { window.__demo.out("s3", `\x1b[2J\x1b[H${w} ${i}\r\n${"#".repeat(60)}\r\n`); await new Promise((r) => setTimeout(r, 20)); } }, word);
+    const drawn = async (what) => { await page.evaluate(() => (window.__drawn = 0)); await what(); await page.waitForTimeout(300); return page.evaluate(() => window.__drawn); };
+    await show("Terminal");
+    await page.waitForTimeout(600);
+    const seen = await drawn(() => busy("seen"));
+    ok("the terminal is drawn while it is seen", seen > 5, seen);
+    await show(EN.chat);
+    await pane.locator(".reynr-chat").waitFor();
+    await page.waitForTimeout(600);
+    const covered = await drawn(() => busy("covered"));
+    ok("and not while the chat covers it", covered === 0, covered);
+    const size = () => pane.locator(".xterm-screen").evaluate((e) => [e.clientWidth, e.clientHeight]);
+    const before = await size();
+    await page.setViewportSize({ width: 1180, height: 640 });
+    await page.waitForTimeout(600);
+    ok("its size still follows the window", (await size()).join() !== before.join(), [before, await size()]);
+    const back = await drawn(() => show("Terminal"));
+    ok("what came meanwhile is drawn when it is seen again", back > 0, back);
+    const place = await pane.locator(".xterm-screen").evaluate((e) => { const a = e.getBoundingClientRect(), b = e.closest("[data-session-pane]").getBoundingClientRect(); return [a.left >= b.left, a.right <= b.right + 1, a.bottom <= b.bottom + 1]; });
+    ok("in its place", place.every(Boolean), place);
+    await look("back");
+  }),
   test("model-menu-busy", { width: 1500, setup: `window.__demo.metas[2].status.status = "working"; const rule = "▔".repeat(60); const names = ["Default (recommended)", "Opus", "Haiku"]; const levels = ["Low", "Medium", "High", "Max"]; let at = 0, level = 1, open = false, set = [0, 1], typed = "";
       const mode = ["manual mode", "accept edits", "plan mode"]; let m = 0;
       const box = () => "❯ go\\r\\n⏺ Done\\r\\n" + "─".repeat(40) + "\\r\\n❯ \\r\\n" + "─".repeat(40) + "\\r\\n  ⏵⏵ " + mode[m] + " on (shift+tab to cycle)\\r\\n";
@@ -1964,6 +1992,9 @@ await Promise.all([
     const size = () => page.evaluate(() => window.__sizes[window.__sizes.length - 1] ?? [0, 0]);
     await page.waitForTimeout(700);
     const [narrow] = await size();
+    // How many letters fit also depends on how they are drawn, which changes when graphics are lost.
+    const room = () => page.locator("[data-session-pane=s3] .xterm").evaluate((e) => e.parentElement.clientWidth);
+    const before = await room();
     ok("the terminal is narrow at first", narrow > 0 && narrow < 60, await size());
     const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
     await box.fill("/model x");
@@ -1971,7 +2002,30 @@ await Promise.all([
     ok("it has room while the list is open", await until(async () => { const [c, r] = await size(); return c >= 80 && r >= 28; }), await page.evaluate(() => window.__sizes));
     await page.waitForTimeout(800);
     await page.evaluate(() => window.__demo.out("s3", "\x1b[2J\x1b[H❯ hello\r\n\r\n⏺ Hi\r\n\r\n" + "─".repeat(40) + "\r\n❯ \r\n" + "─".repeat(40) + "\r\n  auto mode on"));
-    ok("and is as before once it is closed", await until(async () => Math.abs((await size())[0] - narrow) <= 1, 6), [narrow, await size()]);
+    ok("and is as before once it is closed", await until(async () => (await room()) === before && Math.abs((await size())[0] - narrow) <= 5, 6), [narrow, await size(), before, await room()]);
+  }),
+  test("list-has-room-lost", { width: 900, setup: `const quick = window.__TAURI_INTERNALS__.invoke; window.__sizes = []; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "resize_session" && a.sessionId === "s3") window.__sizes.push([a.cols, a.rows]); if (c === "prompt_session") { setTimeout(() => window.__demo.out("s3", "\\x1b[2J\\x1b[H Select a model\\r\\n ❯ 1. One\\r\\n   2. Two\\r\\n\\r\\n Enter to confirm · Esc to cancel"), 200); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await page.getByRole("button", { name: EN.chat, exact: true }).filter({ visible: true }).first().click();
+    const size = () => page.evaluate(() => window.__sizes[window.__sizes.length - 1] ?? [0, 0]);
+    await page.waitForTimeout(700);
+    const [narrow] = await size();
+    // How many letters fit also depends on how they are drawn, which changes when graphics are lost.
+    const room = () => page.locator("[data-session-pane=s3] .xterm").evaluate((e) => e.parentElement.clientWidth);
+    const before = await room();
+    ok("the terminal is narrow at first", narrow > 0 && narrow < 60, await size());
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    await box.fill("/model x");
+    await box.press("Enter");
+    ok("it has room while the list is open", await until(async () => { const [c, r] = await size(); return c >= 80 && r >= 28; }), await page.evaluate(() => window.__sizes));
+    await page.waitForTimeout(800);
+    // The graphics connection is dropped meanwhile, and from then on a letter takes a little more room.
+    await page.evaluate(() => [...document.querySelectorAll("[data-session-pane=s3] canvas")].forEach((c) => c.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext()));
+    // xterm.js waits three seconds for it to come back.
+    ok("the terminal writes its rows as elements then", await until(async () => (await page.locator("[data-session-pane=s3] .xterm-rows").count()) === 1, 10));
+    await page.evaluate(() => window.__demo.out("s3", "\x1b[2J\x1b[H❯ hello\r\n\r\n⏺ Hi\r\n\r\n" + "─".repeat(40) + "\r\n❯ \r\n" + "─".repeat(40) + "\r\n  auto mode on"));
+    ok("and is as before once it is closed", await until(async () => (await room()) === before && Math.abs((await size())[0] - narrow) <= 5, 6), [narrow, await size(), before, await room()]);
   }),
   // The columns must not depend on how a letter is rounded to pixels, as on a screen that is not Retina.
   test("list-has-room-large", { width: 900, setup: `localStorage.setItem("reynr.settings.v1", JSON.stringify({ ...JSON.parse(localStorage.getItem("reynr.settings.v1") ?? "{}"), fontSize: 15, fontFamily: "menlo" })); const quick = window.__TAURI_INTERNALS__.invoke; window.__sizes = []; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "resize_session" && a.sessionId === "s3") window.__sizes.push([a.cols, a.rows]); if (c === "prompt_session") { setTimeout(() => window.__demo.out("s3", "\\x1b[2J\\x1b[H Select a model\\r\\n ❯ 1. One\\r\\n   2. Two\\r\\n\\r\\n Enter to confirm · Esc to cancel"), 200); return null; } return quick(c, a, ...r); };` }, async (t) => {
@@ -1981,6 +2035,9 @@ await Promise.all([
     const size = () => page.evaluate(() => window.__sizes[window.__sizes.length - 1] ?? [0, 0]);
     await page.waitForTimeout(700);
     const [narrow] = await size();
+    // How many letters fit also depends on how they are drawn, which changes when graphics are lost.
+    const room = () => page.locator("[data-session-pane=s3] .xterm").evaluate((e) => e.parentElement.clientWidth);
+    const before = await room();
     ok("the terminal is narrow at first", narrow > 0 && narrow < 60, await size());
     const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
     await box.fill("/model x");
@@ -1988,7 +2045,7 @@ await Promise.all([
     ok("it has room while the list is open", await until(async () => { const [c, r] = await size(); return c >= 80 && r >= 28; }), await page.evaluate(() => window.__sizes));
     await page.waitForTimeout(800);
     await page.evaluate(() => window.__demo.out("s3", "\x1b[2J\x1b[H❯ hello\r\n\r\n⏺ Hi\r\n\r\n" + "─".repeat(40) + "\r\n❯ \r\n" + "─".repeat(40) + "\r\n  auto mode on"));
-    ok("and is as before once it is closed", await until(async () => Math.abs((await size())[0] - narrow) <= 1, 6), [narrow, await size()]);
+    ok("and is as before once it is closed", await until(async () => (await room()) === before && Math.abs((await size())[0] - narrow) <= 5, 6), [narrow, await size(), before, await room()]);
   }),
 
   // A shell that was left can't be used again, so it goes. An agent stays, with its conversation.
