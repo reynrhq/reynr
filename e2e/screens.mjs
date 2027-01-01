@@ -1249,7 +1249,7 @@ await Promise.all([
     const draw = () => { const list = text.startsWith("/") ? all.filter((c) => c.startsWith(text.slice(1))) : [];
       return "\\x1b[2J\\x1b[H\\r\\n" + line + "\\r\\n❯ " + (text || "\\x1b[2mTry it\\x1b[0m") + "\\r\\n" + line + "\\r\\n" + (text && !list.length ? "  No commands match" : list.map((c, i) => (i ? "    /" : "  ❯ /") + c.padEnd(20) + "About " + c).join("\\r\\n")); };
     window.__demo.screens.s3 = draw();
-    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { for (const k of a.data.replace(/\\x1b(?:[[O][?\\d;]*[A-Za-z])?/g, "")) text = k === "\\x7f" ? text.slice(0, -1) : text + k; const now = draw(); setTimeout(() => window.__demo.out("s3", now), 600); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { for (const k of a.data.replace(/\\x1b(?:[[O][?\\d;]*[A-Za-z])?/g, "")) text = k === "\\x7f" ? text.slice(0, -1) : text + k; const now = draw(); const show = () => window.__demo.out("s3", now); if (window.__late) window.__late.push(show); else setTimeout(show, 60); return null; } return quick(c, a, ...r); };` }, async (t) => {
     const { page, ok } = t;
     await chat(t, EN);
     const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
@@ -1257,9 +1257,13 @@ await Promise.all([
     await box.click();
     await box.pressSequentially("/");
     await until(async () => (await options()) === "/add,/model,/mobile", 5);
+    // The CLI draws the next list only after the key was pressed, however slow the computer is.
+    await page.evaluate(() => (window.__late = []));
     await box.pressSequentially("m");
     await box.press("ArrowDown");
     ok("the next list is not there yet", (await options()) === "/add,/model,/mobile", await options());
+    await until(() => page.evaluate(() => window.__late.length > 0), 5);
+    await page.evaluate(() => { const late = window.__late; window.__late = null; late.forEach((show) => show()); });
     ok("then it comes", await until(async () => (await options()) === "/model,/mobile", 5), await options());
     await page.waitForTimeout(150);
     await box.press("Enter");
@@ -1486,12 +1490,14 @@ await Promise.all([
     const up = card.getByRole("button", { name: "Show those above" });
     await page.evaluate(() => {
       const list = document.querySelector("[data-list-card] ul"), first = () => list.querySelector("li button")?.textContent, was = first();
-      const look = () => (first() === was ? requestAnimationFrame(look) : (list.querySelectorAll("li button")[2].click(), (window.__pressed = true)));
-      requestAnimationFrame(look);
+      // As on a slow computer, where a page that is ready is seen only half a second later. It is pressed then.
+      const frame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = (f) => setTimeout(() => frame(f), 500);
+      new MutationObserver((_, me) => { if (first() === was) return; me.disconnect(); window.requestAnimationFrame(() => { list.querySelectorAll("li button")[2].click(); window.__pressed = true; setTimeout(() => (window.requestAnimationFrame = frame), 1500); }); }).observe(list, { subtree: true, childList: true, characterData: true });
     });
     await up.click();
     await until(() => page.evaluate(() => window.__pressed), 25);
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(1800);
     ok("a press as the page turns takes nothing", (await card.isVisible()) && !(await page.evaluate(() => window.__took)), await page.evaluate(() => window.__took));
     await card.getByRole("button", { name: "Show more" }).click();
     await until(async () => (await names()).includes("Talk 29"), 25);

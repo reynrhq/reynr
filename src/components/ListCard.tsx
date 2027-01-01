@@ -186,7 +186,11 @@ export function ListCard({
       return true;
     } finally {
       setHeld(null);
-      turnedAt.current = Date.now();
+      // Counted from when the new page can be seen. On a slow computer that is a good while later.
+      turnedAt.current = Infinity;
+      const seen = () => (turnedAt.current = Date.now());
+      const late = setTimeout(seen, 1500);
+      requestAnimationFrame(() => requestAnimationFrame(() => (clearTimeout(late), seen())));
     }
   };
 
