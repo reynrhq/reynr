@@ -1778,7 +1778,8 @@ await Promise.all([
     await menu.getByRole("button", { name: "Opus 5.6", exact: false }).last().click({ timeout: 3000 }).catch(() => {});
     ok("back to one of the first", await until(async () => (await set())[0] === "Opus 5.6", 8), await set());
     await until(async () => !(await menu.isVisible()), 4);
-    await page.waitForTimeout(900);
+    // Typed at once it was still taken for the menu of the button.
+    await page.waitForTimeout(kind === "-short" ? 100 : 900);
     // The same list after the command was typed.
     const box = page.locator(".reynr-composer textarea").filter({ visible: true }), card = page.locator("[data-list-card]").filter({ visible: true }), choices = card.locator("[data-choice]");
     await box.fill("/model");
