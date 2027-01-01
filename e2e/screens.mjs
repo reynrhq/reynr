@@ -1528,6 +1528,33 @@ await Promise.all([
     ok("its key works too", await until(() => card.getByText("No sessions in this project yet").isVisible(), 5));
     ok("nothing else was pressed", (await page.evaluate(() => window.__keys.filter((k) => !k.startsWith("\x1b[?")).join())) === "\x01,\x01", await page.evaluate(() => window.__keys));
   }),
+  // On a busy computer the card can get the next conversations only after the page was turned. A press at that moment
+  // was meant for what stood there.
+  test("list-late", { width: 1500, height: 1300, setup: `const every = window.setInterval.bind(window); window.setInterval = (f, ms, ...a) => every(f, ms === 250 ? 2600 : ms, ...a); const rule = "▔".repeat(60); let at = 0, from = 0, open = true; const N = 30, H = 14;
+    const draw = () => { if (at < from) from = at; if (at >= from + H) from = at - H + 1; const rows = []; for (let i = from; i < from + H; i++) rows.push((i === at ? "  ❯ " : "    ") + "Talk " + (i + 1) + "\\r\\n    1 hour ago · main" + (i === from + H - 1 ? "" : "\\r\\n"));
+      return "\\x1b[2J\\x1b[H" + (open ? rule + "\\r\\n  Resume session (" + (at + 1) + " of " + N + ")\\r\\n\\r\\n  ⌕ type to search\\r\\n    shop\\r\\n" + (from ? "    ↑ " + from + " more" : "") + "\\r\\n" + rows.join("\\r\\n") + (from + H < N ? "\\r\\n    ↓ " + (N - from - H) + " more" : "") + "\\r\\n\\r\\n  enter to resume · esc to close" : "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60)); };
+    window.__demo.screens.s3 = draw();
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { if (/\\[B|OB/.test(a.data)) at = Math.min(N - 1, at + 1); else if (/\\[A|OA/.test(a.data)) at = Math.max(0, at - 1); else if (a.data === "\\r") { window.__took = at + 1; open = false; } else if (a.data === "\\x1b") open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await page.locator('[data-session-pane="s3"]').getByRole("button", { name: EN.chat, exact: true }).click();
+    const card = page.locator("[data-list-card]"), first = () => card.locator("li").first().innerText();
+    await until(() => card.isVisible(), 5);
+    await page.waitForTimeout(800);
+    await page.evaluate(() => {
+      // What tells the card that the terminal has changed comes late, while everything else goes on.
+      const later = window.setTimeout.bind(window);
+      window.setTimeout = (f, ms, ...a) => later(f, ms === 40 ? 2600 : ms, ...a);
+      const list = document.querySelector("[data-list-card] ul"), name = () => /Talk \d+/.exec(list.querySelector("li").innerText)[0], was = name();
+      new MutationObserver((_, me) => { if (name() === was) return; me.disconnect(); list.querySelectorAll("li button")[2].click(); window.__pressed = name(); }).observe(list, { subtree: true, childList: true, characterData: true });
+    });
+    await card.getByRole("button", { name: "Show more" }).click();
+    ok("the next ones come", await until(() => page.evaluate(() => window.__pressed), 15), await first());
+    await page.waitForTimeout(1500);
+    ok("a press at that moment takes nothing", (await card.isVisible()) && !(await page.evaluate(() => window.__took)), await page.evaluate(() => [window.__pressed, window.__took]));
+    await card.locator("li button").nth(2).click();
+    ok("a later one does", await until(() => page.evaluate(() => window.__took), 5));
+  }),
   // Claude Code shows part of a long list, says how many are beyond it, and counts in the title.
   test("list-long", { width: 1500, height: 1300, setup: `const rule = "▔".repeat(60); let at = 0, from = 0, open = true; const N = 30, H = 14;
     const draw = () => { if (at < from) from = at; if (at >= from + H) from = at - H + 1; const rows = []; for (let i = from; i < from + H; i++) rows.push((i === at ? "  ❯ " : "    ") + "Talk " + (i + 1) + "\\r\\n    1 hour ago · main" + (i === from + H - 1 ? "" : "\\r\\n"));
@@ -1743,24 +1770,24 @@ await Promise.all([
     await page.waitForTimeout(600);
     await card.getByRole("button", { name: "More models" }).click({ timeout: 3000 }).catch(() => {});
     const numbers = async () => (await choices.allInnerTexts()).map((x) => x.trim().split(/\s+/)[0]);
-    ok("typed, they follow each other too", await until(async () => (await choices.count()) === 8 && !/More models/.test(await card.innerText()), 8), await card.innerText({ timeout: 500 }).catch(() => ""));
+    ok("typed, all of them are in one list too", await until(async () => (await choices.count()) === 15 && !/More models|Show more|Show those/.test(await card.innerText()), 8), await card.innerText({ timeout: 500 }).catch(() => ""));
     // The marked one has a tick in place of its number.
     ok("and no number is left out", (await numbers()).every((n, i) => n === String(i + 1) || !/^\d+$/.test(n)), await numbers());
-    await t.look("typed");
     // The one with the tick is what the button saves, and the grey one is what Enter takes. They must be the same.
     // None is grey while the keyboard is elsewhere, where Enter takes nothing.
     const ticked = () => card.locator('[data-choice][aria-pressed="true"]').innerText({ timeout: 300 }).then((x) => x.trim().split("\n").find((l) => /[a-z]/i.test(l)) ?? "", () => "");
     const grey = () => choices.evaluateAll((all) => all.filter((b) => b.classList.contains("bg-zinc-700")).map((b) => b.innerText.trim().split("\n").find((l) => /[a-z]/i.test(l)) ?? "").join());
     const both = async () => [await ticked(), await grey()], same = () => until(async () => { const [a, b] = await both(); return a !== "" && (b === "" || a === b); }, 4);
-    ok("unfolded, one is marked and not two", await same(), await both());
-    await page.waitForTimeout(600);
-    await card.getByRole("button", { name: "Show more" }).click({ timeout: 3000 }).catch(() => {});
-    ok("the next page has the rest", await until(async () => (await choices.count()) === 7, 8), await numbers());
-    ok("one is marked there", await same(), await both());
-    await page.waitForTimeout(600);
-    await card.getByRole("button", { name: "Show those above" }).click({ timeout: 3000 }).catch(() => {});
-    await until(async () => (await choices.count()) === 8, 8);
-    ok("and back on the first page", await same(), await both());
+    ok("the one in use is still marked", await until(async () => (await ticked()) === "Opus 5.6", 4), await both());
+    ok("and no other", await same(), await both());
+    await t.look("typed");
+    await choices.last().scrollIntoViewIfNeeded();
+    await card.locator("ul").hover(); await page.mouse.wheel(0, 2000); await page.waitForTimeout(500); await page.mouse.wheel(0, -4000); await page.waitForTimeout(500);
+    ok("looking through all of them marks no other", (await ticked()) === "Opus 5.6", await both());
+    ok("the button to save stays in view", await card.getByRole("button", { name: "Save", exact: true }).evaluate((b) => { const r = b.getBoundingClientRect(); const c = b.closest("[data-list-card]").getBoundingClientRect(); return r.bottom <= c.bottom && r.top >= c.top; }));
+    await card.getByRole("button", { name: /Opus 4\.6/ }).click({ timeout: 3000 }).catch(() => {});
+    ok("the last one can be marked", await until(async () => (await ticked()) === "Opus 4.6", 6), await both());
+    ok("only it", await same(), await both());
     await page.waitForTimeout(600);
     await card.getByRole("button", { name: /Sonnet 5\.6/ }).click({ timeout: 3000 }).catch(() => {});
     await until(async () => /Sonnet 5\.6/.test(await ticked()), 4);

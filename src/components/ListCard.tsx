@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronIcon, LineIcon } from "./Icons";
 import { findLevels, foldOf, isPartOf, levelOf, markItem, PAGE, pageOf, setLevel, setScale, takeItem, toggleFold, trustedFolder, markInWhole, readWhole, pageAfterMark, turnPage, type CliList, type ListKey } from "../lib/cliList";
 import { closeList, escKey, leaveList } from "../lib/commandNotes";
@@ -120,7 +120,8 @@ export function ListCard({
   const last = early ? knownList(cli) : undefined;
   const kept = last && knownFor(last, sessionId, PAGE);
   // The terminal may show only some of the models at a time. All of them are read once and then shown together.
-  const models = menu && !early && list.items.length > 0 && TITLES[list.title] === TITLES["Select model"];
+  // Turning a page would move the mark to another model, which looks as if that one was chosen.
+  const models = (menu || cli !== "omp") && !early && list.items.length > 0 && TITLES[list.title] === TITLES["Select model"];
   // Copilot does not say whether there are more.
   const entire = models && (cli === "copilot" || (cli !== "omp" && (list.above || list.below)));
   const full = models && !entire && cli !== "omp" ? { ...list, whole: true as const } : null;
@@ -186,13 +187,24 @@ export function ListCard({
       return true;
     } finally {
       setHeld(null);
-      // Counted from when the new page can be seen. On a slow computer that is a good while later.
-      turnedAt.current = Infinity;
-      const seen = () => (turnedAt.current = Date.now());
-      const late = setTimeout(seen, 1500);
-      requestAnimationFrame(() => requestAnimationFrame(() => (clearTimeout(late), seen())));
+      countFromSeen();
     }
   };
+  /** Counted from when the new page can be seen. On a slow computer that is a good while later. */
+  const countFromSeen = () => {
+    turnedAt.current = Infinity;
+    const seen = () => (turnedAt.current = Date.now());
+    const late = setTimeout(seen, 1500);
+    requestAnimationFrame(() => requestAnimationFrame(() => (clearTimeout(late), seen())));
+  };
+  // The card can get the next choices only after the page was turned, when the computer is busy.
+  const standing = `${start9}\n${labels(view)}`;
+  const stood = useRef(standing);
+  useLayoutEffect(() => {
+    if (stood.current === standing) return;
+    stood.current = standing;
+    if (!menu) countFromSeen();
+  }, [standing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const terminal = {
     read,
@@ -214,6 +226,8 @@ export function ListCard({
     setBusy(true);
     setFailed(false);
     if (menu) setHeld({ list: view, start: start9 });
+    // The mark goes through the list while all of it is read, so nothing is pressed meanwhile.
+    else await stopLooking();
     const done = await what().catch(() => false);
     setFailed(!done);
     // The terminal changes a moment after the key.
@@ -496,13 +510,13 @@ export function ListCard({
   const order = view.items.map((_, i) => i).slice(start9, view.whole ? undefined : start9 + PAGE).filter((i) => foldOf(view.items[i]) !== "open");
   // The answer that goes on comes first.
   if (start) order.sort((a, b) => Number(/^Yes\b|^Trust\b/.test(list.items[b].label)) - Number(/^Yes\b|^Trust\b/.test(list.items[a].label)));
-  const choose = (i: number) => !justTurned() && foldOf(view.items[i]) ? turnFold(i) : !justTurned() && act(() => (marks ? markItem(list, i, terminal) : takeItem(list, i, terminal)), !marks);
+  const choose = (i: number) => !justTurned() && foldOf(view.items[i]) ? turnFold(i) : !justTurned() && act(async () => (view.whole ? (await mark(i)) && (marks || (await press("enter")())) : marks ? markItem(list, i, terminal) : takeItem(list, i, terminal)), !marks);
   const saves = marks || list.scale !== null || list.keys.save;
   const save = () => act(cli !== "omp" ? press("enter") : list.kind === "scale" ? assign : list.adjust ? commit : press("enter"), true);
   const keyboard = useChoiceKeys({
     card: cardRef,
     items: order.map((id, shown) => ({ id, number: shown < PAGE ? shown + 1 : null })),
-    from: menu && turnedFold && view.items.some((i) => foldOf(i) === "open") ? view.items.findIndex((i) => foldOf(i) === "open") + 1 : view.whole ? (usedAt >= 0 ? usedAt : view.current) : kept ? view.current : (placed?.mark ?? list.current),
+    from: menu && turnedFold && view.items.some((i) => foldOf(i) === "open") ? view.items.findIndex((i) => foldOf(i) === "open") + 1 : view.whole ? (menu && usedAt >= 0 ? usedAt : view.current) : kept ? view.current : (placed?.mark ?? list.current),
     same: `${view.kind}\n${view.title}\n${start9}\n${labels(view)}`,
     asks: start,
     // As in the terminal, Enter on a choice also saves it where there is a button for that.
@@ -518,7 +532,7 @@ export function ListCard({
         : foldOf(view.items[i])
           ? turnFold(i)
           : marks
-          ? act(async () => (await markItem(list, i, terminal)) && (await press("enter")()), true)
+          ? act(async () => (await (view.whole ? mark(i) : markItem(list, i, terminal))) && (await press("enter")()), true)
           : choose(i)),
     onSide: list.scale
       ? (by) => {
@@ -739,16 +753,16 @@ export function ListCard({
           ))}
         {list.kind === "list" && more("up")}
         {order.length > 0 && (
-          <ul>
+          <ul className={view.whole ? "max-h-[44vh] shrink-0 overflow-y-auto" : undefined}>
             {order.map((i, shown) => {
               const item = view.items[i];
-              const on = marks && i === list.current;
+              const on = marks && i === (view.whole ? view.current : list.current);
               return (
                 <li key={i}>
                   <button
                     type="button"
                     disabled={busy}
-                    aria-pressed={marks ? i === list.current : undefined}
+                    aria-pressed={marks ? on : undefined}
                     data-choice={i}
                     // The keyboard stays with the card.
                     onMouseDown={(e) => e.preventDefault()}
@@ -771,6 +785,9 @@ export function ListCard({
               );
             })}
           </ul>
+        )}
+        {entire && !whole && !tried && (
+          <p role="status" className="px-2.5 py-1.5 text-xs text-zinc-400">{tr(lang, "나머지 모델을 불러오는 중", "Loading the other models")}</p>
         )}
         {more("down")}
         {list.scale && (
