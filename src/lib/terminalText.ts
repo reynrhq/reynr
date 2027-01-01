@@ -12,13 +12,21 @@ const MAX_MARKS = 500;
 export function registerTerminal(sessionId: string, term: Terminal): () => void {
   terminals.set(sessionId, term);
   const stopWatching = watchDrawing(sessionId, term);
+  drawnAt.set(sessionId, Date.now());
+  const written = term.onWriteParsed?.(() => drawnAt.set(sessionId, Date.now()));
   return () => {
     if (terminals.get(sessionId) !== term) return;
     terminals.delete(sessionId);
+    written?.dispose();
+    drawnAt.delete(sessionId);
     stopWatching();
     entered.delete(sessionId);
   };
 }
+
+const drawnAt = new Map<string, number>();
+/** How long ago something was written on the screen of this terminal. 0 when that is not known. */
+export const quietFor = (sessionId: string): number => Date.now() - (drawnAt.get(sessionId) ?? Date.now());
 
 /** Calls back each time something was written on the screen of this terminal. */
 export function onDrawn(sessionId: string, drawn: () => void): () => void {

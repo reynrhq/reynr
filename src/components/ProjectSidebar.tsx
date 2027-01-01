@@ -18,6 +18,8 @@ import {
 } from "../lib/sessions";
 import type { UiLanguage } from "../lib/settings";
 import { FinishUpdate } from "./FinishUpdate";
+import { UpdateNotice } from "./UpdateNotice";
+import type { UpdateInfo } from "../lib/update";
 import { revealLabel, revealPath, type DetectedCli, type SessionMeta } from "../lib/tauri";
 
 export interface ProjectSidebarProps {
@@ -27,6 +29,8 @@ export interface ProjectSidebarProps {
   /** Those whose folder is gone. */
   missing: ReadonlySet<string>;
   onFindFolder: (projectId: string) => void;
+  updateInfo: UpdateInfo | null;
+  onUpdate: () => void;
   activeProjectId: string | null;
   sessions: TerminalSession[];
   interrupted: SessionMeta[];
@@ -76,6 +80,8 @@ export function ProjectSidebar({
   projects,
   missing,
   onFindFolder,
+  updateInfo,
+  onUpdate,
   activeProjectId,
   sessions,
   interrupted,
@@ -633,7 +639,11 @@ export function ProjectSidebar({
         )}
       </div>
 
-      {outdated && !later && <FinishUpdate lang={lang} onRenew={onRenew} onLater={() => setLater(true)} />}
+      {outdated && !later ? (
+        <FinishUpdate lang={lang} onRenew={onRenew} onLater={() => setLater(true)} />
+      ) : (
+        updateInfo && <UpdateNotice lang={lang} info={updateInfo} onUpdate={onUpdate} />
+      )}
       {showUsage && <UsageMeter lang={lang} refresh={usageRefresh} copilots={sessions.filter((s) => replyCli(s.command) === "copilot").map((s) => s.id)} />}
       <div className="px-1.5 py-1 flex items-center gap-0.5 shrink-0">
         <button type="button" onClick={onOpenSettings} className="reynr-icon-btn flex-1 !justify-start">

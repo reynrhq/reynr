@@ -77,7 +77,7 @@ const H={
  git_ignore_file:a=>{D.large=D.large.filter(f=>f.path!==a.filePath);return null},
  report_info:()=>({os:'macOS 27.2 (aarch64)',git:'git version 2.50.1',clis:[['claude','2.1.355 (Claude Code)']]}),read_usage:()=>window.__demo.usage??[],show_copilot_usage:()=>null,
  gh_pr_status:()=>({installed:false,authenticated:false,pr:null}),
- team_board:()=>({requests:[],notes:[],guided:[]}),
+ team_board:()=>({requests:[],notes:[],guided:D.guided??[]}),
 };
 window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebview:{label:'main',windowLabel:'main'}},
  transformCallback(cb){const id=n++;cbs.set(id,cb);return id},unregisterCallback(id){cbs.delete(id)},convertFileSrc:x=>x,

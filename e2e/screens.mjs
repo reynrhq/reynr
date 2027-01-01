@@ -1275,9 +1275,9 @@ await Promise.all([
     ok("its link leads on", await until(() => shown.getByRole("heading", { name: "Next one" }).isVisible()));
     ok("nothing is read as a file of the project, or written", (await t.calls("read_project_file")).length === 0 && (await t.calls("write_project_file")).length === 0);
     await page.evaluate(() => (window.__demo.outside["/tmp/out/next.md"] = "# Changed"));
-    ok("what an agent changes is seen", await until(() => shown.getByRole("heading", { name: "Changed" }).isVisible(), 6000));
+    ok("what an agent changes is seen", await until(() => shown.getByRole("heading", { name: "Changed" }).isVisible(), 6));
     await page.evaluate(() => delete window.__demo.outside["/tmp/out/next.md"]);
-    ok("one that is gone says so", await until(() => shown.getByRole("alert").isVisible(), 6000), await shown.innerText());
+    ok("one that is gone says so", await until(() => shown.getByRole("alert").isVisible(), 6), await shown.innerText());
   }),
   test("places-document-of-project", { setup: `window.__demo.found = { "README.md": { path: "/Users/me/projects/shop/README.md", inside: "README.md", is_dir: false } }; window.__demo.talk = [{ prompt: "Write it", reply: "See README.md.", at: "2026-09-23T10:10:00Z", from: 0, steps: [], more_steps: 0 }];` }, async (t) => {
     const { page, ok } = t;
@@ -1296,10 +1296,10 @@ await Promise.all([
     await t.row("s3").click();
     ok("nothing to say while it is there", (await notice.count()) === 0);
     await page.evaluate(() => (window.__demo.gone = ["/Users/me/projects/shop"]));
-    ok("is noticed without doing anything", await until(() => notice.isVisible(), 8000));
+    ok("is noticed without doing anything", await until(() => notice.isVisible(), 8));
     ok("in the list too", await shop.getByText("Folder is missing").isVisible());
     ok("says where it was", (await notice.innerText()).includes("/Users/me/projects/shop"));
-    if (pictures) await page.screenshot({ path: join(pictures, "folder-missing.png") });
+    await t.look("notice");
     const before = (await t.calls("spawn_session")).length;
     await shop.getByRole("button", { name: /New task/i }).first().click();
     await page.waitForTimeout(300);
@@ -1330,7 +1330,7 @@ await Promise.all([
     const before = (await t.calls("spawn_session")).length;
     await page.evaluate(() => (window.__demo.gone = ["/Users/me/projects/shop"]));
     await page.keyboard.press("Enter");
-    ok("says so", await until(() => page.locator("[data-folder-missing]").isVisible(), 8000));
+    ok("says so", await until(() => page.locator("[data-folder-missing]").isVisible(), 8));
     ok("nothing is started", (await t.calls("spawn_session")).length === before);
   }),
   // A project begins with a repository that is not on this computer yet.
@@ -3258,7 +3258,7 @@ await Promise.all([
     ok("pointing opens the menu at the side", await until(() => side.isVisible(), 3));
     ok("without taking the cursor from the search", await menu.locator("input").evaluate((e) => e === document.activeElement));
     ok("it leads to the local one", await side.getByRole("menuitem", { name: "Switch to local fix" }).isVisible(), await side.innerText());
-    if (pictures) await page.screenshot({ path: join(pictures, "branch-remote.png") });
+    await t.look("side");
     await row("origin/busy").hover();
     ok("it follows the pointer, and says why it can't switch", await until(async () => /busy is in use in another workspace/.test(await side.innerText()), 3), await side.innerText());
     await row("origin/main").hover();
@@ -3654,6 +3654,68 @@ await Promise.all([
     await page.evaluate(() => window.__demo.failUpdate());
     ok("says when it failed", await until(async () => /Could not update: bad signature/.test(await dialog.innerText())), await dialog.innerText());
     ok("offers the download page", await dialog.getByRole("button", { name: "Download it yourself" }).isVisible());
+  }),
+
+  // Once for each version, where it covers nothing.
+  test("update-notice", { settings: { checkUpdates: true }, setup: "__demo.canUpdate=true" }, async (t) => {
+    const { page, ok } = t, notice = page.locator("[data-update-notice]");
+    await until(() => notice.isVisible(), 5);
+    ok("says which version is out", /99\.0\.0/.test(await notice.innerText()), await notice.innerText());
+    ok("it stands in the list at the left", await notice.evaluate((e) => Boolean(e.closest("aside"))));
+    await t.look("shown");
+    await notice.getByRole("button", { name: "What's new" }).click();
+    ok("shows what changed", await until(async () => /releases\/tag\/v99/.test((await t.calls("plugin:opener|open_url"))[0]?.url ?? ""), 3));
+    await notice.getByRole("button", { name: "Later" }).click();
+    ok("goes when put off", await until(async () => (await notice.count()) === 0, 2));
+    ok("the button at the top stays", await t.button("Update v99.0.0").isVisible());
+    await page.evaluate(() => localStorage.setItem("kept", localStorage.getItem("reynr.updateNoticed.v1")));
+    ok("nothing was downloaded", (await t.calls("install_update")).length === 0);
+    ok("it is remembered for this version", (await page.evaluate(() => localStorage.getItem("kept"))) === '"99.0.0"');
+  }),
+  test("update-notice-start", { settings: { checkUpdates: true }, setup: "__demo.canUpdate=true" }, async (t) => {
+    const notice = t.page.locator("[data-update-notice]");
+    await notice.getByRole("button", { name: "Update", exact: true }).click();
+    t.ok("opens the same question as the button at the top", await until(() => t.page.getByRole("dialog").isVisible(), 3));
+    t.ok("and goes", (await notice.count()) === 0);
+  }),
+  test("update-notice-again", { settings: { checkUpdates: true }, setup: `localStorage.setItem("reynr.updateNoticed.v1", '"99.0.0"')` }, async (t) => {
+    await t.button("Update v99.0.0").waitFor();
+    t.ok("a version that was put off says nothing again", (await t.page.locator("[data-update-notice]").count()) === 0);
+  }),
+
+  // Work can be handed over from where it is explained, and the examples go into the message box.
+  ...["en", "ko"].map((lang) => test(`team-${lang}`, { lang, setup: `localStorage.setItem("reynr.collab.v1", '["p1"]'); window.__demo.guided = ["s1"]` }, async (t) => {
+    const { page, ok } = t, w = (k, e) => (lang === "ko" ? k : e);
+    await t.row("s1").click();
+    await t.button(w("협업", "Team")).click();
+    await page.getByRole("button", { name: w("지금 작업에서 맡기기…", "Hand over from this task…") }).click();
+    ok("the window to hand over opens", await until(() => page.getByRole("dialog", { name: w("다른 작업에 맡기기", "Hand over to another task") }).isVisible(), 3));
+    await page.keyboard.press("Escape");
+    const first = page.locator("[data-team-examples] button").first();
+    await until(() => first.isVisible(), 3);
+    const text = (await first.innerText()).trim();
+    await t.look("examples");
+    const typed = (await t.calls("write_session")).length;
+    await first.click();
+    const box = page.getByRole("textbox", { name: (lang === "ko" ? KO : EN).box }).filter({ visible: true });
+    ok("an example goes into the message box", await until(async () => (await box.inputValue()) === text, 3), [text, await box.inputValue().catch(() => null)]);
+    ok("and is not sent", (await t.calls("prompt_session")).length === 0 && (await t.calls("write_session")).slice(typed).every((c) => !JSON.stringify(c).includes(text.slice(0, 12))));
+  })),
+
+  // The model was read from a file more than once a second while nothing happened.
+  test("rest", {}, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await t.button("Chat").click();
+    await until(async () => (await t.calls("shown_model")).length > 0, 5);
+    ok("the model is read", (await t.calls("shown_model")).length > 0);
+    await page.waitForTimeout(5000);
+    const before = (await t.calls("shown_model")).length;
+    await page.waitForTimeout(5000);
+    ok("hardly again while the screen stands still", (await t.calls("shown_model")).length - before <= 1, (await t.calls("shown_model")).length - before);
+    const still = (await t.calls("shown_model")).length;
+    await page.evaluate(() => window.__demo.out("s3", " "));
+    ok("soon again once it changed", await until(async () => (await t.calls("shown_model")).length > still, 3));
   }),
 
   test("update-by-hand", { settings: { checkUpdates: true } }, async (t) => {

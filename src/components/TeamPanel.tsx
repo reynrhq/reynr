@@ -18,7 +18,27 @@ export interface TeamPanelProps {
   onCollab: (on: boolean) => void;
   onOpenSession: (sessionId: string) => void;
   onRenew: () => void;
+  /** The agent that is looked at, from which work is handed over. */
+  agent: TerminalSession | null;
+  /** An installed CLI to name in the examples. */
+  other: string;
+  onHandOver: (sessionId: string) => void;
+  /** Puts text into the message box of that agent. The user sends it. */
+  onWrite: (sessionId: string, text: string) => void;
 }
+
+const examples = (lang: UiLanguage, other: string): string[] =>
+  lang === "ko"
+    ? [
+        `${other}에게 지금 변경을 검토해 달라고 하고, 답이 오면 고칠 것만 정리해 줘.`,
+        `${other}에게 이 변경의 테스트를 맡기고, 너는 하던 일을 이어서 해 줘.`,
+        `${other}에게 독립 작업 공간에서 다른 방법으로도 만들어 보게 하고, 두 결과를 비교해 줘.`,
+      ]
+    : [
+        `Have ${other} review the current changes, then list only what should be fixed.`,
+        `Have ${other} write the tests for this change while you go on with your work.`,
+        `Have ${other} try another way in an isolated workspace, then compare the two results.`,
+      ];
 
 const STATES: Record<HandedOver["state"], { ko: string; en: string; tone: string }> = {
   queued: { ko: "전달 대기", en: "Waiting", tone: "text-zinc-400" },
@@ -28,7 +48,7 @@ const STATES: Record<HandedOver["state"], { ko: string; en: string; tone: string
 };
 
 /** Who asked whom for what, and what every agent of the project should know. */
-export function TeamPanel({ lang, projectId, sessions, collab, onCollab, onOpenSession, onRenew }: TeamPanelProps) {
+export function TeamPanel({ lang, projectId, sessions, collab, onCollab, onOpenSession, onRenew, agent, other, onHandOver, onWrite }: TeamPanelProps) {
   const isKo = lang === "ko";
   const [board, setBoard] = useState<TeamBoard>({ requests: [], notes: [], guided: [] });
   const [open, setOpen] = useState<number | null>(null);
@@ -138,12 +158,19 @@ export function TeamPanel({ lang, projectId, sessions, collab, onCollab, onOpenS
               ))}
             </ul>
           )}
-          {agents.some((s) => board.guided.includes(s.id)) && (
-            <p className="mt-2 text-zinc-400 leading-relaxed">
-              {isKo
-                ? "이렇게 시켜 보세요: “Codex에게 이 변경의 리뷰를 맡겨줘”"
-                : "Try asking: “Have Codex review this change”"}
-            </p>
+          {agent && board.guided.includes(agent.id) && (
+            <div data-team-examples className="mt-2">
+              <p className="text-zinc-400">{isKo ? "이렇게 시켜 보세요. 누르면 입력칸에 들어갑니다." : "Try one of these. Pressing it puts it into the message box."}</p>
+              <ul className="mt-1 -mx-1.5">
+                {examples(lang, other).map((text) => (
+                  <li key={text}>
+                    <button type="button" onClick={() => onWrite(agent.id, text)} className="w-full px-1.5 py-1.5 rounded-lg text-left text-zinc-200 leading-relaxed hover:bg-zinc-800/60 transition">
+                      {text}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
         </section>
       )}
@@ -160,12 +187,19 @@ export function TeamPanel({ lang, projectId, sessions, collab, onCollab, onOpenS
       )}
 
       <section className="px-3.5 py-3 border-b border-hairline">
-        <h3 className="text-zinc-400">{isKo ? "맡긴 일" : "Handed over"}</h3>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-zinc-400">{isKo ? "맡긴 일" : "Handed over"}</h3>
+          {agent && (
+            <button type="button" onClick={() => onHandOver(agent.id)} title={taskName(lang, agent)} className="reynr-btn-soft reynr-btn-small">
+              {isKo ? "지금 작업에서 맡기기…" : "Hand over from this task…"}
+            </button>
+          )}
+        </div>
         {board.requests.length === 0 ? (
           <p className="mt-2 text-zinc-500 leading-relaxed">
             {isKo
-              ? "아직 없습니다. 터미널 위의 맡기기 버튼으로 시작할 수 있습니다."
-              : "Nothing yet. Start with the hand-over button above a terminal."}
+              ? `아직 없습니다. 다른 AI에게 검토나 다음 일을 맡기면 답변이 이 작업으로 돌아옵니다.${agent ? "" : " 먼저 에이전트 작업을 열어 주세요."}`
+              : `Nothing yet. Hand a review or the next step to another AI and its answer comes back to this task.${agent ? "" : " Open an agent's task first."}`}
           </p>
         ) : (
           <ul className="mt-1 -mx-1.5">

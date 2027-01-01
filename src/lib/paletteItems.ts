@@ -38,6 +38,7 @@ export interface PaletteContext {
   handleShutdownDaemon: () => void;
   updateFirstRun: (next: FirstRun) => void;
   saveCheckpoint: () => Promise<void>;
+  handOver: (sessionId: string) => void;
 }
 
 /** Everything the command list (Cmd+K) offers right now. */
@@ -67,6 +68,7 @@ export function paletteItems({
   handleShutdownDaemon,
   updateFirstRun,
   saveCheckpoint,
+  handOver,
 }: PaletteContext): CommandPaletteItem[] {
   const isKo = lang === "ko";
   const items: CommandPaletteItem[] = [];
@@ -113,6 +115,17 @@ export function paletteItems({
     keywords: "help tutorial welcome first run 도움말 처음",
     onSelect: () => updateFirstRun({ startedAt: Date.now(), ended: false }),
   });
+
+  if (activeProject && activeSession && replyCli(activeSession.command)) {
+    items.push({
+      id: "act-hand-over",
+      group: isKo ? "빠른 실행" : "Quick Actions",
+      label: isKo ? "다른 작업에 맡기기" : "Hand over to another task",
+      detail: taskLabel(lang, activeSession),
+      keywords: "hand over delegate team review agent collaborate 협업 리뷰 오케스트레이션 위임",
+      onSelect: () => handOver(activeSession.id),
+    });
+  }
 
   if (activeSession) {
     for (const [id, side] of [["split", "right"], ["splitDown", "down"]] as const) {

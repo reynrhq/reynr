@@ -755,6 +755,13 @@ export default function App() {
     const session = sessions.find((s) => s.id === sessionId);
     if (session) endTask(session, () => closeSession(sessionId));
   };
+  const startUpdate = () => {
+    if (!updateInfo) return;
+    void canUpdate()
+      .catch(() => false)
+      .then((can) => (can ? setUpdating(true) : openExternalUrl(DOWNLOAD_PAGE)));
+  };
+
   const requestRemoveProject = (projectId: string) => {
     const running = sessions.filter((s) => s.projectId === projectId).length;
     const name = projects.find((p) => p.id === projectId)?.name ?? "";
@@ -1662,6 +1669,7 @@ export default function App() {
         handleShutdownDaemon,
         updateFirstRun,
         saveCheckpoint,
+        handOver: (id) => setSessionDialog({ kind: "handoff", id }),
         run: (id) => actionsRef.current[id](),
         openSession: (session) => {
           setActiveProjectId(session.projectId);
@@ -1712,12 +1720,7 @@ export default function App() {
         previewUrl={activeProjectUrl}
         rightOpen={rightOpen}
         changedCount={changedCount}
-        onUpdate={() => {
-          if (!updateInfo) return;
-          void canUpdate()
-            .catch(() => false)
-            .then((can) => (can ? setUpdating(true) : openExternalUrl(DOWNLOAD_PAGE)));
-        }}
+        onUpdate={startUpdate}
         onPreview={() => {
           if (activeProject && activeProjectUrl) {
             setPreviewUrlByProject((prev) => ({ ...prev, [activeProject.id]: activeProjectUrl }));
@@ -1742,6 +1745,8 @@ export default function App() {
           projects={projects}
           missing={folders.missing}
           onFindFolder={(id) => void findFolder(id)}
+          updateInfo={updateInfo}
+          onUpdate={startUpdate}
           activeProjectId={activeProjectId}
           sessions={sessions}
           interrupted={interrupted}
@@ -2612,6 +2617,14 @@ export default function App() {
                   projectId={activeProject.id}
                   sessions={activeProjectSessions}
                   collab={collabIds.includes(activeProject.id)}
+                  agent={activeSession && replyCli(activeSession.command) ? activeSession : null}
+                  other={(clis.find((c) => c.installed && c.id !== activeSession?.command) ?? clis.find((c) => c.installed))?.name ?? "Codex CLI"}
+                  onHandOver={(id) => setSessionDialog({ kind: "handoff", id })}
+                  onWrite={(id, text) => {
+                    showAnswers(id, true);
+                    showTerminal();
+                    writeMessage(id, text);
+                  }}
                   onCollab={(on) => setProjectCollab(activeProject.id, on)}
                   onOpenSession={(id) => {
                     setActiveSessionByProject((prev) => ({ ...prev, [activeProject.id]: id }));
