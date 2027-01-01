@@ -1709,7 +1709,8 @@ await Promise.all([
     await t.look("menu");
     await page.evaluate(() => (window.__counts = []));
     await fold.click({ timeout: 3000 }).catch(() => {});
-    ok("a press shows the others in the menu", await until(async () => (await rows.count()) === 16 && (await fold.getAttribute("aria-expanded")) === "true", 8), await said());
+    ok("a press shows the others in the menu", await until(async () => (await rows.count()) === 15, 8), await said());
+    ok("and the line is gone from between them", (await fold.count()) === 0 && /Haiku 5\.5\s+Opus 5\.5/.test(await said()), await said());
     ok("the one in use stays marked", await until(async () => /Opus 5\.6/.test(await menu.locator('[aria-current="true"]').innerText({ timeout: 300 }).catch(() => "")), 5), await said());
     ok("the levels too", await levels(), await said());
     await page.waitForTimeout(900);
@@ -1717,11 +1718,6 @@ await Promise.all([
     ok("none went away meanwhile", counts.every((c, i) => i === 0 || c > counts[i - 1]), counts);
     ok("nobody is sent to the terminal", (await page.getByRole("button", { name: /Open (?:the )?terminal/ }).filter({ visible: true }).count()) === 0 && (await button.isVisible()));
     await t.look("open");
-    await fold.click({ timeout: 3000 }).catch(() => {});
-    ok("another press folds them again", await until(async () => (await rows.count()) === 6, 8), await said());
-    await fold.click({ timeout: 3000 }).catch(() => {});
-    await until(async () => (await rows.count()) === 16, 8);
-    await levels();
     await menu.getByRole("button", { name: "Opus 4.7" }).click({ timeout: 3000 }).catch(() => {});
     ok("one of them can be taken", await until(async () => (await set())[0] === "Opus 4.7", 8), await set());
     ok("then the menu closes", await until(async () => !(await menu.isVisible()), 4));
@@ -1731,6 +1727,22 @@ await Promise.all([
     await levels();
     await menu.getByRole("button", { name: "Opus 5.6", exact: false }).last().click({ timeout: 3000 }).catch(() => {});
     ok("back to one of the first", await until(async () => (await set())[0] === "Opus 5.6", 8), await set());
+    await until(async () => !(await menu.isVisible()), 4);
+    await page.waitForTimeout(900);
+    // The same list after the command was typed.
+    const box = page.locator(".reynr-composer textarea").filter({ visible: true }), card = page.locator("[data-list-card]").filter({ visible: true }), choices = card.locator("[data-choice]");
+    await box.fill("/model");
+    await box.press("Enter");
+    if (!(await until(() => card.isVisible(), 3))) await box.press("Enter");
+    await until(async () => (await choices.count()) === 6, 5);
+    // A press right after the card came is not taken, as it can be meant for what was there before.
+    await page.waitForTimeout(600);
+    await card.getByRole("button", { name: "More models" }).click({ timeout: 3000 }).catch(() => {});
+    const numbers = async () => (await choices.allInnerTexts()).map((x) => x.trim().split(/\s+/)[0]);
+    ok("typed, they follow each other too", await until(async () => (await choices.count()) === 8 && !/More models/.test(await card.innerText()), 8), await card.innerText({ timeout: 500 }).catch(() => ""));
+    // The marked one has a tick in place of its number.
+    ok("and no number is left out", (await numbers()).every((n, i) => n === String(i + 1) || !/^\d+$/.test(n)), await numbers());
+    await t.look("typed");
   })),
   // Codex as most have it: no line about permissions at its start, a model that is not in its list, numbers for
   // nine only, and a screen that comes in two pieces, with the signals for its begin and end.

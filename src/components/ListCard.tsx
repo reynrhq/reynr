@@ -392,7 +392,7 @@ export function ListCard({
     }
     return false;
   };
-  /** The mark of the keyboard stays on that line, as in the terminal. */
+  /** The line itself goes, as nothing is left to do with it, and the keyboard goes on with the first of them. */
   const [turnedFold, setTurnedFold] = useState(false);
   const turnFold = (i: number) =>
     act(async () => {
@@ -405,6 +405,7 @@ export function ListCard({
       setTried(false);
       setPage(null);
       setTurnedFold(true);
+      turnedAt.current = Date.now();
       const now = read();
       for (let n = 0; now && n < 20 && labels(listRef.current) !== labels(now); n++) await sleep(50);
       return true;
@@ -492,7 +493,7 @@ export function ListCard({
   // Where the choice is saved by a button, a press on it only marks it.
   // Not every model of Copilot has levels, and the button to save must not come and go with the mark.
   const marks = list.keys.session || list.adjust !== null || (cli === "copilot" && list.title === "Select model");
-  const order = view.items.map((_, i) => i).slice(start9, view.whole ? undefined : start9 + PAGE);
+  const order = view.items.map((_, i) => i).slice(start9, view.whole ? undefined : start9 + PAGE).filter((i) => foldOf(view.items[i]) !== "open");
   // The answer that goes on comes first.
   if (start) order.sort((a, b) => Number(/^Yes\b|^Trust\b/.test(list.items[b].label)) - Number(/^Yes\b|^Trust\b/.test(list.items[a].label)));
   const choose = (i: number) => !justTurned() && foldOf(view.items[i]) ? turnFold(i) : !justTurned() && act(() => (marks ? markItem(list, i, terminal) : takeItem(list, i, terminal)), !marks);
@@ -501,7 +502,7 @@ export function ListCard({
   const keyboard = useChoiceKeys({
     card: cardRef,
     items: order.map((id, shown) => ({ id, number: shown < PAGE ? shown + 1 : null })),
-    from: turnedFold && view.items.some((i) => foldOf(i)) ? view.items.findIndex((i) => foldOf(i)) : view.whole ? (usedAt >= 0 ? usedAt : view.current) : kept ? view.current : (placed?.mark ?? list.current),
+    from: turnedFold && view.items.some((i) => foldOf(i) === "open") ? view.items.findIndex((i) => foldOf(i) === "open") + 1 : view.whole ? (usedAt >= 0 ? usedAt : view.current) : kept ? view.current : (placed?.mark ?? list.current),
     same: `${view.kind}\n${view.title}\n${start9}\n${labels(view)}`,
     asks: start,
     // As in the terminal, Enter on a choice also saves it where there is a button for that.
@@ -541,7 +542,7 @@ export function ListCard({
   const trust = folder !== null;
   const label = (i: number): string => {
     const text = view.items[i].label;
-    if (foldOf(view.items[i])) return text === "▸ More models" || text === "▾ More models" ? tr(lang, "모델 더 보기", "More models") : text.slice(2);
+    if (foldOf(view.items[i])) return text === "▸ More models" ? tr(lang, "모델 더 보기", "More models") : text.slice(2);
     if (!trust || lang !== "ko") return text;
     if (cli === "copilot") return /remember/.test(text) ? "네, 앞으로도 믿습니다" : /^Yes\b/.test(text) ? "네, 이번에만 믿습니다" : "아니요";
     return /^Yes\b|^Trust\b/.test(text) ? "네, 믿는 폴더입니다" : /exit/i.test(text) ? "아니요, 끝내기" : "아니요, 돌아가기";
@@ -621,7 +622,7 @@ export function ListCard({
                   key={`${i} ${item.label}`}
                   type="button"
                   disabled={busy}
-                  aria-expanded={fold ? fold === "open" : undefined}
+                  aria-expanded={fold ? false : undefined}
                   aria-current={item.used || undefined}
                   data-choice={i}
                   title={item.note || undefined}
@@ -629,7 +630,7 @@ export function ListCard({
                   onClick={() => void take(i)}
                   className={`${row} ${keyboard.marked === i ? "bg-zinc-800 text-zinc-50" : ""}`}
                 >
-                  {fold ? <ChevronIcon open={fold === "open"} className="w-3.5 h-3.5 text-zinc-400" /> : tick(picked?.label !== undefined ? picked.label === item.label : item.used)}
+                  {fold ? <ChevronIcon className="w-3.5 h-3.5 text-zinc-400" /> : tick(picked?.label !== undefined ? picked.label === item.label : item.used)}
                   <span className="min-w-0 flex-1 break-words">{fold ? label(i) : /^Select Reasoning/.test(view.title) ? known : item.label}</span>
                   {note && <span className="shrink-0 text-xs text-zinc-500">{note}</span>}
                 </button>
@@ -755,7 +756,7 @@ export function ListCard({
                     className={`w-full min-h-9 px-2.5 py-1.5 rounded-[10px] flex items-start gap-2.5 text-left text-[13px] leading-6 text-zinc-200 hover:bg-zinc-700 hover:text-zinc-50 transition ${keyboard.marked === i ? "bg-zinc-700 text-zinc-50" : ""}`}
                   >
                     <span className={`shrink-0 w-6 h-6 rounded-md text-xs tabular-nums flex items-center justify-center ${on ? "bg-blue-500 text-zinc-950" : "bg-zinc-900 text-zinc-400"}`}>
-                      {foldOf(item) ? <ChevronIcon open={foldOf(item) === "open"} /> : on ? <LineIcon name="check" className="w-3.5 h-3.5" /> : shown + 1}
+                      {foldOf(item) ? <ChevronIcon /> : on ? <LineIcon name="check" className="w-3.5 h-3.5" /> : shown + 1}
                     </span>
                     <span className="min-w-0 flex-1 break-words">
                       {label(i)}
