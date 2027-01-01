@@ -108,14 +108,14 @@ async function press(name, options, run) {
       errors.length = 0;
       await page.goto(url);
     });
-    await t.row("p1").waitFor({ timeout: 12000 }).catch(async () => {
-      if (dropped) {
-        console.log(`${name}: a file of the page was not loaded, loading it again`);
-        errors.length = 0;
-        await page.goto(url);
-      }
-      await t.row("p1").waitFor();
-    });
+    const empty = await t.row("p1").waitFor({ timeout: 12000 }).then(() => false, () => true);
+    // Without its style sheet the page has all its parts too.
+    if (dropped) {
+      console.log(`${name}: a file of the page was not loaded, loading it again`);
+      errors.length = 0;
+      await page.goto(url);
+    }
+    if (dropped || empty) await t.row("p1").waitFor();
     // The list to review appears above a moment later and pushes the tasks down. A press would hit the wrong one.
     const places = () => page.evaluate(() => [...document.querySelectorAll("aside [data-order]")].map((e) => Math.round(e.getBoundingClientRect().top)).join());
     for (let was = "", still = 0; still < 4; ) {
