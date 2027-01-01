@@ -1740,7 +1740,9 @@ await Promise.all([
     await levels();
     await t.look("menu");
     await page.evaluate(() => (window.__counts = []));
-    await fold.click({ timeout: 3000 }).catch(() => {});
+    // Told apart from a press that the app does not take.
+    const missed = await fold.click({ timeout: 3000 }).then(() => "", (e) => String(e).slice(0, 400));
+    ok("the line can be pressed", missed === "", missed);
     ok("a press shows the others in the menu", await until(async () => (await rows.count()) === 15, 8), await said());
     ok("and the line is gone from between them", (await fold.count()) === 0 && /Haiku 5\.5\s+Opus 5\.5/.test(await said()), await said());
     ok("the one in use stays marked", await until(async () => /Opus 5\.6/.test(await menu.locator('[aria-current="true"]').innerText({ timeout: 300 }).catch(() => "")), 5), await said());
