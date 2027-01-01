@@ -536,7 +536,7 @@ await Promise.all([
     await rows.first().waitFor();
   }),
   // The list of a shorter word is still shown while the files of the whole word are looked for.
-  ...["before", "after"].map((when) => test(`chat-mention-slow-${when}`, { setup: `window.__demo.names = ["src/cart/cart.ts", "src/lib/discard.ts", "src/my cart.md"]; const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "search_project_files" && a.query === "cart.") { await new Promise((d) => setTimeout(d, 900)); window.__came = true; } return quick(c, a, ...r); };` }, async (t) => {
+  ...["before", "after"].map((when) => test(`chat-mention-slow-${when}`, { setup: `window.__demo.names = ["src/cart/cart.ts", "src/lib/discard.ts", "src/my cart.md"]; const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "search_project_files" && a.query === "cart.") await new Promise((d) => { window.__give = d; }); return quick(c, a, ...r); };` }, async (t) => {
     await chat(t, EN);
     const pane = t.page.locator('[data-session-pane="s3"]'), box = pane.getByLabel(EN.box);
     const rows = pane.getByRole("listbox", { name: "Files" }).getByRole("option");
@@ -545,9 +545,10 @@ await Promise.all([
     await t.page.waitForTimeout(300);
     await box.pressSequentially(".");
     await box.press("ArrowDown");
-    t.ok("the files are not there yet", !(await t.page.evaluate(() => window.__came)));
+    // They come when the test says so, as a slow computer needs longer for the keys than any fixed time.
     if (when === "after") {
-      await until(() => t.page.evaluate(() => window.__came), 4);
+      t.ok("the files of the whole word are asked for", await until(() => t.page.evaluate(() => !!window.__give), 4));
+      await t.page.evaluate(() => window.__give?.());
       await t.page.waitForTimeout(200);
       t.ok("the one that was chosen stays marked", (await rows.nth(1).getAttribute("aria-selected")) === "true");
     }
