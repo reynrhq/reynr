@@ -410,6 +410,8 @@ export async function restoreGitCheckpoint(
 
 export interface GitWorktreeInfo {
   path: string;
+  /** The place of the project in it. */
+  folder: string;
   branch: string;
   name: string;
   copied_env_files?: string[];
@@ -424,12 +426,24 @@ export async function createGitWorktree(
     const slug = (taskName || "task").replace(/\s+/g, "-").toLowerCase();
     return {
       path: `${projectDir}/.reynr-worktrees/${slug}`,
+      folder: `${projectDir}/.reynr-worktrees/${slug}`,
       branch: `reynr/${slug}`,
       name: slug,
       copied_env_files: copyEnv ? [".env.local"] : [],
     };
   }
   return invoke<GitWorktreeInfo>("git_create_worktree", { projectDir, taskName, copyEnv });
+}
+
+/** Whether a workspace can be made: the folder is in a repository and in its last commit. */
+export async function canHaveWorktree(projectDir: string): Promise<boolean> {
+  return isTauriRuntime() && invoke<boolean>("git_can_have_worktree", { projectDir });
+}
+
+/** What would be lost with a workspace: work that was not merged, and files that no backup has. */
+export async function gitWorktreeLeft(projectDir: string, worktreePath: string): Promise<{ unmerged: boolean; ignored: string[] }> {
+  if (!isTauriRuntime()) return { unmerged: false, ignored: [] };
+  return invoke("git_worktree_left", { projectDir, worktreePath });
 }
 
 export async function mergeGitWorktree(

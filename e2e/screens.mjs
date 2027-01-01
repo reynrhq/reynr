@@ -2665,6 +2665,159 @@ await Promise.all([
     ok("both are back", await until(async () => (await shown()) === "s1,s2"), await shown());
   }),
 
+  // An agent works on its own copy, unless the user says otherwise. What the copy lacks is said before it starts.
+  test("own-copy", { width: 1400, setup: `window.__demo.own = () => true; window.__demo.files = [];` }, async (t) => {
+    const { page, ok } = t;
+    const dialog = page.locator(".reynr-overlay .reynr-dialog");
+    const open = () => page.locator("aside").first().getByRole("button", { name: /^shop: / }).click();
+    const own = dialog.getByRole("checkbox", { name: /isolated workspace/ });
+    const made = () => t.calls("git_create_worktree");
+    const alert = page.getByRole("alertdialog");
+    const close = async () => page.locator("[data-session-pane]").filter({ visible: true }).getByRole("button", { name: /^Close Claude Code/ }).click();
+    await open();
+    ok("an agent starts in its own", await until(() => own.isChecked()));
+    ok("nothing is said without changes", (await dialog.getByRole("status").count()) === 0);
+    await dialog.getByRole("radio", { name: /Terminal/ }).click();
+    ok("a terminal does not", !(await own.isChecked()));
+    await dialog.getByRole("radio", { name: /Claude Code/ }).click();
+    await dialog.getByRole("button", { name: "Start Task" }).click();
+    ok("the copy is made", await until(async () => (await made()).length === 1), await made());
+    const spawned = async () => (await t.calls("spawn_session")).at(-1);
+    ok("and the agent runs in it", await until(async () => JSON.stringify(await spawned()).includes('"/w/task-7"')), await spawned());
+    // Nothing to keep: it goes without a question.
+    await close();
+    ok("an unused one goes with its task", await until(async () => (await t.calls("git_remove_worktree")).length === 1));
+    ok("without a question", (await alert.count()) === 0);
+
+    await page.evaluate(() => { window.__demo.files = undefined; window.__demo.left = { unmerged: true, ignored: ["app.db"] }; });
+    await open();
+    ok("what it will not see is said", await until(() => dialog.getByRole("status").filter({ hasText: "Uncommitted changes (files: 6)" }).isVisible()), await dialog.innerText());
+    await t.look("says");
+    await dialog.getByRole("button", { name: "Start Task" }).click();
+    await until(async () => (await made()).length === 2);
+    await until(() => page.getByRole("button", { name: "Merge", exact: true }).isVisible());
+    await close();
+    ok("closing asks when work would be left", await until(() => alert.filter({ hasText: "unmerged changes" }).filter({ hasText: "app.db" }).isVisible()));
+    await t.look("asks");
+    await alert.getByRole("button", { name: "Cancel" }).click();
+    ok("cancel keeps it", (await t.calls("git_remove_worktree")).length === 1 && (await page.getByRole("button", { name: "Merge", exact: true }).isVisible()));
+    await close();
+    await alert.getByRole("button", { name: "Back up and close" }).click();
+    ok("and the other closes it", await until(async () => (await t.calls("git_remove_worktree")).length === 2));
+    ok("with word of the backup", await until(() => page.getByText("backed up in History").first().isVisible()));
+
+    await open();
+    await until(() => own.isChecked());
+    await own.uncheck();
+    ok("turned off, nothing is said", (await dialog.getByRole("status").count()) === 0);
+    await dialog.getByRole("button", { name: "Start Task" }).click();
+    ok("it runs in the project", await until(async () => JSON.stringify(await spawned()).includes('"/Users/me/projects/shop"')), await spawned());
+    ok("without a copy", (await made()).length === 2);
+  }),
+  // The same from an empty pane, which has no window of its own.
+  test("own-copy-pane", { width: 1500, setup: `window.__demo.own = () => true;` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s1").click();
+    await page.locator('[data-session-pane="s1"]').getByRole("button", { name: "Split", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Split into 4" }).click();
+    const last = page.locator('[data-empty-pane="3"]');
+    await last.getByRole("button", { name: "Codex CLI" }).click();
+    const dialog = page.locator(".reynr-overlay .reynr-dialog");
+    ok("with changes the window opens, with that agent", await until(() => dialog.getByRole("radio", { name: /Codex CLI/, checked: true }).isVisible()));
+    await until(() => dialog.getByRole("status").isVisible());
+    await dialog.getByRole("button", { name: "Start Task" }).click();
+    ok("and the task comes into the pane that was pressed", await until(async () => (await page.locator('[data-empty-pane="3"]').count()) === 0 && (await page.locator('[data-empty-pane="1"]').count()) === 1));
+    await page.evaluate(() => { window.__demo.files = []; });
+    await page.locator('[data-empty-pane="1"]').getByRole("button", { name: "Claude Code" }).click();
+    ok("without changes it starts at once, in its own copy", await until(async () => (await t.calls("git_create_worktree")).length === 2 && (await page.locator('[data-empty-pane="1"]').count()) === 0));
+    ok("no window", (await dialog.count()) === 0);
+    await t.look("panes");
+    const title = page.locator("[data-session-pane][data-front] button[aria-haspopup=menu]").first();
+    ok("the name can be read", (await title.innerText()).includes("Claude Code") && (await title.locator("span").first().evaluate((e) => e.scrollWidth <= e.clientWidth)), await title.innerText());
+  }),
+  // Tasks of several projects next to each other, and what goes with the one that is used.
+  test("panes-four", { width: 1500, setup: `window.__demo.metas.push({ ...window.__demo.metas[0], session_id: "s9", project_id: "p2", title: "Elsewhere", cwd: "/Users/me/projects/docs" });` }, async (t) => {
+    const { page, ok } = t;
+    const shown = () => page.evaluate(() => [...document.querySelectorAll("[data-session-pane], [data-empty-pane]")].filter((e) => e.checkVisibility() && e.getBoundingClientRect().width > 0).map((e) => { const r = e.getBoundingClientRect(); return { id: e.dataset.sessionPane ?? "?", x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), front: "front" in e.dataset }; }).sort((a, b) => a.y - b.y || a.x - b.x));
+    const names = async () => (await shown()).map((p) => p.id).join();
+    const front = async () => (await shown()).filter((p) => p.front).map((p) => p.id).join();
+    const project = () => page.locator("header").first().innerText();
+    const pane = (id) => page.locator(`[data-session-pane="${id}"]`);
+    await t.row("s1").click();
+    await pane("s1").getByRole("button", { name: "Split", exact: true }).click();
+    ok("eight are not offered with little room", (await page.getByRole("menuitem", { name: "Split into 8" }).count()) === 0);
+    await page.getByRole("menuitem", { name: "Split into 4" }).click();
+    ok("four panes, three of them ask", await until(async () => (await names()) === "s1,?,?,?"), await names());
+    await t.look("asks");
+    const size = await shown();
+    ok("all are of the same size", new Set(size.map((p) => `${Math.round(p.w / 4)}x${Math.round(p.h / 4)}`)).size <= 2 && size[0].y === size[1].y && size[0].x === size[2].x, size);
+    await page.locator('[data-empty-pane="3"]').getByRole("button", { name: /docs · Elsewhere/ }).click();
+    ok("the one that was pressed shows the task of another project", await until(async () => (await names()) === "s1,?,?,s9"), await names());
+    ok("which is in front", (await front()) === "s9" && /docs/.test(await project()), [await front(), await project()]);
+    await t.row("s2").click();
+    ok("one from the list fills an empty one", await until(async () => (await names()) === "s1,s2,?,s9"), await names());
+    await page.locator("[data-empty-pane]").getByRole("button", { name: /shop · Fix checkout error/ }).click();
+    ok("all four are taken", await until(async () => (await names()) === "s1,s2,s3,s9"), await names());
+    await t.look("full");
+    await pane("s9").locator(".xterm").click();
+    ok("a press in a pane brings its project", await until(async () => (await front()) === "s9" && /docs/.test(await project())), [await front(), await project()]);
+    ok("and moves none of them", (await names()) === "s1,s2,s3,s9", await names());
+    ok("the keyboard is in the one that was pressed", await until(() => page.evaluate(() => document.activeElement?.closest("[data-session-pane]")?.dataset.sessionPane === "s9")));
+    await pane("s1").locator('button[aria-haspopup="menu"]').first().click();
+    await page.getByRole("menuitem", { name: /docs · Elsewhere/ }).click();
+    ok("one that is shown already changes places", await until(async () => (await names()) === "s9,s2,s3,s1"), await names());
+    const line = page.locator('.reynr-divider-grid[aria-orientation="horizontal"]');
+    const at = await line.boundingBox();
+    const before = await shown();
+    await page.mouse.move(at.x + 60, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 60, at.y + 90, { steps: 4 });
+    await page.mouse.up();
+    ok("the rows can be resized", await until(async () => (await shown())[0].h > before[0].h + 60), [before, await shown()]);
+    await t.row("s2").click();
+    await pane("s2").getByRole("button", { name: /^Close Rewrite pricing/ }).click();
+    const sure = page.getByRole("button", { name: "End task", exact: true });
+    if (await sure.isVisible().catch(() => false)) await sure.click();
+    ok("closing one leaves the others", await until(async () => (await names()) === "s9,s3,s1"), await names());
+    ok("and the next one is in front", (await front()) === "s3", await front());
+    const three = await shown();
+    ok("the last one has the whole row", three[2].w > three[0].w + 100, three);
+    await pane("s3").getByRole("button", { name: "Split", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Close split" }).click();
+    ok("closing the split leaves the one in front", await until(async () => (await names()) === "s3"), await names());
+  }),
+  test("panes-eight", { width: 2300 }, async (t) => {
+    const { page, ok } = t;
+    await page.setViewportSize({ width: 2300, height: 1180 });
+    await t.row("s1").click();
+    await page.locator('[data-session-pane="s1"]').getByRole("button", { name: "Split", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Split into 8" }).click();
+    const boxes = () => page.evaluate(() => [...document.querySelectorAll("[data-session-pane], [data-empty-pane]")].filter((e) => e.checkVisibility() && e.getBoundingClientRect().width > 0).map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.y)]; }));
+    ok("there are eight in two rows", await until(async () => { const b = await boxes(); return b.length === 8 && new Set(b.map((x) => x[1])).size === 2; }), await boxes());
+    ok("each can be read", (await boxes()).every(([w]) => w >= 360), await boxes());
+    await t.look("eight");
+    await page.locator("[data-empty-pane]").first().getByRole("button", { name: "Remove this pane" }).click();
+    ok("an empty one can be taken away", await until(async () => (await boxes()).length === 7), await boxes());
+  }),
+  // What is marked in the chat of another pane stays marked: the press must not move the keyboard away.
+  test("panes-mark", { width: 1500 }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    await t.row("s1").click();
+    await t.row("s3").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Open on the right" }).click();
+    const words = page.locator('[data-session-pane="s3"] .reynr-chat article').last().locator("p").filter({ hasText: "All tests pass" }).first();
+    await words.waitFor();
+    const box = await words.boundingBox();
+    await page.mouse.move(box.x + 3, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 90, box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(500);
+    ok("what was marked is still marked", (await page.evaluate(() => String(getSelection()))).length > 3, await page.evaluate(() => String(getSelection())));
+    ok("and its pane is in front", (await page.locator('[data-session-pane="s3"][data-front]').count()) === 1);
+  }),
+
   // Next to another task the chat is narrow. What the agent suggests must stay readable.
   test("narrow-suggestion", { width: 900, setup: `window.__demo.screens.s3 += '${"─".repeat(40)}\\r\\n❯ \\x1b[7mr\\x1b[27m\\x1b[2mun the tests\\x1b[0m\\r\\n${"─".repeat(40)}\\r\\n  auto mode on\\r\\n';` }, async (t) => {
     const { page, ok } = t;

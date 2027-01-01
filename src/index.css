@@ -291,6 +291,11 @@ body:has(.reynr-overlay) .reynr-notices {
   inset: -4px 0;
 }
 
+.reynr-divider-grid {
+  position: absolute;
+  background: none;
+}
+
 .reynr-divider:hover::after,
 .reynr-divider[data-dragging]::after {
   background: color-mix(in srgb, var(--color-blue-500) 50%, transparent);

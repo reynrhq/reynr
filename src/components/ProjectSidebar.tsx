@@ -36,7 +36,8 @@ export interface ProjectSidebarProps {
   interrupted: SessionMeta[];
   nextWaitingShortcut: string;
   activeSessionId: string | null;
-  secondarySessionId: string | null;
+  /** The ids of all tasks on screen, one in each line. */
+  shownIds: string;
   clis: DetectedCli[];
   newTaskShortcut: string;
   notificationsEnabled: boolean;
@@ -87,7 +88,7 @@ export function ProjectSidebar({
   interrupted,
   nextWaitingShortcut,
   activeSessionId,
-  secondarySessionId,
+  shownIds,
   clis,
   newTaskShortcut,
   notificationsEnabled,
@@ -245,7 +246,7 @@ export function ProjectSidebar({
         className={`group relative select-none rounded-lg transition ${drag?.id === s.id ? "opacity-40" : ""} ${
           s.id === activeSessionId
             ? "bg-raised"
-            : s.id === secondarySessionId
+            : shownIds.split("\n").includes(s.id)
               ? "bg-raised/50"
               : "hover:bg-raised/50"
         }`}

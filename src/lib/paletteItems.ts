@@ -21,6 +21,9 @@ export interface PaletteContext {
   activeSession: TerminalSession | null;
   activeSessionId: string | null;
   split: SplitSide | null;
+  /** How many panes there is room for. */
+  mostPanes: number;
+  growTo: (count: number) => void;
   rightOpen: boolean;
   rightTab: RightTab;
   nextQueued: TerminalSession | null;
@@ -52,6 +55,8 @@ export function paletteItems({
   activeSession,
   activeSessionId,
   split,
+  mostPanes,
+  growTo,
   rightOpen,
   rightTab,
   nextQueued,
@@ -137,6 +142,18 @@ export function paletteItems({
         shortcut: shortcutText(id),
         keywords: "split pane two 2분할 화면 나누기 분할",
         onSelect: () => run(id),
+      });
+    }
+  }
+
+  if (activeSession) {
+    for (const count of [4, 8].slice(0, mostPanes === 8 ? 2 : 1)) {
+      items.push({
+        id: `act-split-${count}`,
+        group: isKo ? "빠른 실행" : "Quick Actions",
+        label: isKo ? `${count}칸으로 나누기` : `Split into ${count}`,
+        keywords: `split pane grid ${count}분할 화면 나누기 분할`,
+        onSelect: () => growTo(count),
       });
     }
   }
