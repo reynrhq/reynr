@@ -843,7 +843,6 @@ export function Composer({
             </button>
           )}
           <TaskPlace lang={lang} cwd={cwd} project={project} known={git} status={status} front={inFront} />
-          <span className="flex-1" />
           <TaskMeter lang={lang} sessionId={sessionId} cli={cli} cwd={cwd} conversation={conversation} status={status} front={inFront} />
           {suggestion && (
             <button

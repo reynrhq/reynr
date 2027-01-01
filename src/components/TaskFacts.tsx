@@ -51,23 +51,26 @@ export function TaskPlace({ lang, cwd, project, known, status, front }: {
     [cwd, status]
   );
   const { branch, changed } = known ?? read ?? { branch: null, changed: 0 };
-  if (!project && !branch) return null;
+  if (!project && !branch) return <span className="flex-1" />;
   const changes = tr(lang, `바뀐 파일 ${changed}개`, `${changed} changed file${changed === 1 ? "" : "s"}`);
   const title = [cwd, branch && tr(lang, `브랜치: ${branch}`, `Branch: ${branch}`), branch && changes].filter(Boolean).join("\n");
   return (
-    <span data-place title={title} className="min-w-0 flex items-center @max-[440px]:hidden">
-      <span className="mx-1 h-3.5 w-px shrink-0 bg-zinc-700" />
-      {project && (
-        <span className={`${CHIP} max-w-36 shrink-0 @max-[620px]:hidden`}>
-          <LineIcon name="folder" className="w-3 h-3 shrink-0" />
-          <span className="truncate">{project}</span>
-        </span>
-      )}
+    // Takes the room that is left. What does not fit goes to a second line that is not seen: first the
+    // project, then the branch, which gets shorter before. So the order here is from right to left.
+    <span data-place title={title} className="flex-1 basis-0 min-w-0 h-7 flex flex-row-reverse flex-wrap justify-end overflow-hidden">
+      <span className="w-0 h-7" />
       {branch && (
-        <span className={`${CHIP} min-w-0`}>
+        <span data-branch className={`${CHIP} h-7 flex-[1_1_72px] min-w-0 max-w-max`}>
           <LineIcon name="branch" className="w-3 h-3 shrink-0" />
           <span className="truncate">{branch}</span>
           {changed > 0 && <span className="text-amber-300 tabular-nums" aria-label={changes}>+{changed}</span>}
+        </span>
+      )}
+      {project && (
+        <span data-project className={`${CHIP} h-7 max-w-36 shrink-0`}>
+          <span className="mr-1 h-3.5 w-px shrink-0 bg-zinc-700" />
+          <LineIcon name="folder" className="w-3 h-3 shrink-0" />
+          <span className="truncate">{project}</span>
         </span>
       )}
     </span>
@@ -112,7 +115,7 @@ export function TaskMeter({ lang, sessionId, cli, cwd, conversation, status, fro
           <span className={`tabular-nums ${percent >= 80 ? "text-amber-300" : ""}`}>{percent}%</span>
         </span>
       )}
-      {usd && <span className={`${CHIP} tabular-nums ${percent === null ? "" : "@max-[520px]:hidden"}`}>{usd}</span>}
+      {usd && <span className={`${CHIP} tabular-nums ${percent === null ? "" : "@max-[580px]:hidden"}`}>{usd}</span>}
     </span>
   );
 }

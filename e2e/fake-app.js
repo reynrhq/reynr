@@ -52,7 +52,7 @@ D.large=[];const chat=[{prompt:'Fix the coupon.',reply:'Fixed. **All tests pass.
 const H={
  get_default_cwd:()=>P,is_directory:a=>!(window.__demo.gone??[]).includes(a.path),git_repair_worktrees:()=>null,git_can_have_worktree:a=>D.own?.(a.projectDir)??false,git_worktree_left:()=>D.left??{unmerged:false,ignored:[]},git_remove_worktree:()=>Boolean(D.left?.unmerged),git_merge_worktree:()=>null,git_create_worktree:a=>{const n=(a.taskName??'task')+'-7';return{path:'/w/'+n,folder:'/w/'+n,branch:'reynr/'+n,name:a.taskName??'task',copied_env_files:[]}},'plugin:dialog|open':()=>D.pick??null,npm_available:()=>true,
  detect_clis:()=>[['claude','Claude Code'],['codex','Codex CLI'],['copilot','Copilot CLI'],['omp','omp']].map(([id,name])=>({id,name,command:id,installed:true,path:'/usr/local/bin/'+id})),
- git_status:a=>a.projectDir===P?{is_repo:true,branch:'main',files:changed(),large:D.large}:{is_repo:true,branch:'main',files:[]},
+ git_status:a=>a.projectDir===P?{is_repo:true,branch:D.branch??'main',files:changed(),large:D.large}:{is_repo:true,branch:'main',files:[]},
  git_list_checkpoints:()=>D.turns.map(({files,...t})=>t),
  git_look:()=>D.look?.()??null,
  git_act:a=>D.gitAct?.(a.action)??{doing:null,undo:{of:a.action.kind}},git_act_preview:a=>D.gitPreview?.(a.action)??{commits:['Show the price with tax'],count:1,files:2,conflicts:[],pushed:false,dirty:false},git_act_undo:()=>null,

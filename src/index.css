@@ -520,6 +520,11 @@ input[type="checkbox"] {
   visibility: hidden;
 }
 
+/* The line under the terminal keeps its place, so that the terminal does not change size. In the chat it is
+   not shown, and the chat reaches down over it. */
+:has(> .reynr-activity-hidden) [data-chat] {
+  bottom: -34px;
+}
 .reynr-composer {
   border: 1px solid var(--color-zinc-800);
   border-radius: 18px;

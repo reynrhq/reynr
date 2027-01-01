@@ -2239,6 +2239,41 @@ await Promise.all([
       await t.look("box");
     })
   ),
+  // The line of what the agent does is not shown in the chat. It took its room all the same, and its cards even more.
+  ...["idle", "helpers"].map((kind) =>
+    test(`box-low-${kind}`, { lang: "ko", settings: { showActivity: true }, width: 1440, setup: `window.__demo.model = "Opus 5.6 · high"; window.__demo.meter = { claude: { percent: 62, usd: 589.08 } };${kind === "helpers" ? ` window.__demo.metas[2].status.status = "working"; const at = new Date().toISOString(); window.__demo.talk = [{ prompt: "Where is it?", reply: "", at, ended: null, from: 0, tools: 1, steps: [{ kind: "agent", label: "Look around", detail: null, at, ended: at, failed: false }], helpers: [{ id: "h1", name: "Look around", role: "Explore", model: null, tools: 2, done: true, at, ended: at, steps: [] }] }];` : ""}` }, async (t) => {
+      await chat(t, KO, kind === "helpers" ? "working" : undefined);
+      await t.page.waitForTimeout(1800);
+      const box = t.page.locator('[data-session-pane="s3"] .reynr-composer');
+      const size = await box.evaluate((e) => {
+        const bar = [...document.querySelectorAll("button")].find((b) => /빠른 지시/.test(b.textContent));
+        return { below: bar.getBoundingClientRect().top - e.getBoundingClientRect().bottom, terminal: e.closest("[data-session-pane]").querySelector(".xterm").getBoundingClientRect().height };
+      });
+      t.ok("the box stands right above the quick requests", size.below > 0 && size.below <= 24, size);
+      await t.look("box");
+    })
+  ),
+  // As in the user's picture: a long branch, a mode and a suggestion in one line. The model was cut to "Opus 5.6 · …".
+  ...[1440, 1240, 1000].map((width) =>
+    test(`box-full-${width}`, { lang: "ko", width, setup: `window.__demo.model = "Opus 5.6 · high"; window.__demo.meter = { claude: { percent: 62, usd: 589.08 } }; window.__demo.branch = "docs/remove-the-old-name-everywhere"; window.__demo.screens.s3 += '${"─".repeat(40)}\\r\\n❯ \x1b[7mr\x1b[27m\x1b[2mun the tests\x1b[0m\\r\\n${"─".repeat(40)}\\r\\n  ⏵⏵ auto mode on (shift+tab to cycle)\\r\\n';` }, async (t) => {
+      await chat(t, KO);
+      const pane = t.page.locator('[data-session-pane="s3"]');
+      await pane.getByRole("button", { name: "Tab으로 채우기" }).waitFor();
+      await pane.locator("[data-meter]").waitFor();
+      await t.page.waitForTimeout(300);
+      const names = await pane.locator(".reynr-composer .reynr-icon-btn .truncate").evaluateAll((all) => all.map((e) => ({ text: e.textContent, cut: e.scrollWidth - e.clientWidth })));
+      // What is on the first line, which is the one that is seen.
+      const seen = await pane.locator("[data-place]").evaluate((e) => [...e.querySelectorAll("[data-branch], [data-project]")].filter((c) => c.getBoundingClientRect().top < e.getBoundingClientRect().bottom - 4).map((c) => Object.keys(c.dataset)[0]));
+      if (width === 1440) t.ok("the branch is there, shorter", seen.includes("branch"), seen);
+      if (width > 1000) t.ok("the model and the mode are not cut", names.length === 2 && names.every((n) => n.cut <= 0), names);
+      const row = await pane.locator(".reynr-composer .reynr-btn-primary").last().locator("..").evaluate((e) => {
+        const all = [...e.children].map((c) => c.getBoundingClientRect()).filter((r) => r.width > 0);
+        return { out: e.scrollWidth - e.clientWidth, over: all.slice(1).filter((r, i) => r.left < all[i].right - 1).length, high: Math.max(...all.map((r) => r.height)) };
+      });
+      t.ok("nothing in the line lies over another", row.out <= 0 && row.over === 0 && row.high <= 33, row);
+      await t.look("box");
+    })
+  ),
   // Codex gives no amount, and the box must not make one up.
   test("box-facts-unknown", { lang: "ko" }, async (t) => {
     await chat(t, KO);
