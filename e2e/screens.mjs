@@ -140,6 +140,21 @@ async function press(name, options, run) {
   await context.close();
 }
 
+/** Claude Code with its list of models: what the keys do in it. */
+const MODEL_MENU = `const rule = "▔".repeat(60); const names = ["Default (recommended)", "Opus", "Haiku"]; const levels = ["Low", "Medium", "High", "Max"]; let at = 0, level = 1, open = false, set = [0, 1], typed = "";
+      const mode = ["manual mode", "accept edits", "plan mode"]; let m = 0;
+      const box = () => "❯ go\\r\\n⏺ Done\\r\\n" + "─".repeat(40) + "\\r\\n❯ \\r\\n" + "─".repeat(40) + "\\r\\n  ⏵⏵ " + mode[m] + " on (shift+tab to cycle)\\r\\n";
+      const list = () => "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + (n + (i === set[0] ? " ✔" : "")).padEnd(25) + "  Opus 5.6 · For work").join("\\r\\n") + "\\r\\n\\r\\n  ◐ " + levels[level] + " effort ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel";
+      const draw = () => window.__demo.out("s3", "\\x1b[2J\\x1b[3J\\x1b[H" + (open ? list() : box())); window.__demo.screens.s3 = box(); window.__set = () => [names[set[0]], levels[set[1]], window.__how];
+      const invoke = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { const r = await invoke(cmd, args);
+        if (cmd === "prompt_session" && args.sessionId === "s3" && JSON.stringify(args).includes("/model")) { open = true; at = set[0]; level = set[1]; setTimeout(draw, 60); }
+        if (cmd === "shown_model") return names[set[0]] + " · " + levels[set[1]].toLowerCase();
+        if (cmd === "write_session" && args.sessionId === "s3") { const d = args.data;
+          if (open) { if (/\\x1b[\\[O]A/.test(d)) at = Math.max(0, at - 1); else if (/\\x1b[\\[O]B/.test(d)) at = Math.min(2, at + 1); else if (/\\x1b[\\[O]C/.test(d)) level = Math.min(3, level + 1); else if (/\\x1b[\\[O]D/.test(d)) level = Math.max(0, level - 1);
+            else if (d === "\\r" || d === "s") { set = [at, level]; window.__how = d; open = false; } else if (d === "\\x1b") { if (window.__late) setTimeout(() => { open = false; draw(); }, window.__late); else open = false; } }
+          else if (d === "\\x1b[Z") m = (m + 1) % 3;
+          setTimeout(draw, 20); } return r; };`;
+
 const chat = async (t, names, status) => {
   await t.row("s3").click();
   const pane = t.page.locator('[data-session-pane="s3"]');
@@ -1897,19 +1912,23 @@ await Promise.all([
     const pressed = await menu.locator("[data-choice]").nth(2).click({ timeout: 2000 }).then(() => "pressed", (err) => String(err).slice(0, 1500));
     ok("and takes a model", await until(async () => (await page.evaluate(() => window.__set()))[0] === "Haiku", 5), [await page.evaluate(() => window.__set()), pressed]);
   }),
-  test("model-menu", { width: 1500, setup: `const rule = "▔".repeat(60); const names = ["Default (recommended)", "Opus", "Haiku"]; const levels = ["Low", "Medium", "High", "Max"]; let at = 0, level = 1, open = false, set = [0, 1], typed = "";
-      const mode = ["manual mode", "accept edits", "plan mode"]; let m = 0;
-      const box = () => "❯ go\\r\\n⏺ Done\\r\\n" + "─".repeat(40) + "\\r\\n❯ \\r\\n" + "─".repeat(40) + "\\r\\n  ⏵⏵ " + mode[m] + " on (shift+tab to cycle)\\r\\n";
-      const list = () => "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + (n + (i === set[0] ? " ✔" : "")).padEnd(25) + "  Opus 5.6 · For work").join("\\r\\n") + "\\r\\n\\r\\n  ◐ " + levels[level] + " effort ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel";
-      const draw = () => window.__demo.out("s3", "\\x1b[2J\\x1b[3J\\x1b[H" + (open ? list() : box())); window.__demo.screens.s3 = box(); window.__set = () => [names[set[0]], levels[set[1]], window.__how];
-      const invoke = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { const r = await invoke(cmd, args);
-        if (cmd === "prompt_session" && args.sessionId === "s3" && JSON.stringify(args).includes("/model")) { open = true; at = set[0]; level = set[1]; setTimeout(draw, 60); }
-        if (cmd === "shown_model") return names[set[0]] + " · " + levels[set[1]].toLowerCase();
-        if (cmd === "write_session" && args.sessionId === "s3") { const d = args.data;
-          if (open) { if (/\\x1b[\\[O]A/.test(d)) at = Math.max(0, at - 1); else if (/\\x1b[\\[O]B/.test(d)) at = Math.min(2, at + 1); else if (/\\x1b[\\[O]C/.test(d)) level = Math.min(3, level + 1); else if (/\\x1b[\\[O]D/.test(d)) level = Math.max(0, level - 1);
-            else if (d === "\\r" || d === "s") { set = [at, level]; window.__how = d; open = false; } else if (d === "\\x1b") open = false; }
-          else if (d === "\\x1b[Z") m = (m + 1) % 3;
-          setTimeout(draw, 20); } return r; };` }, async (t) => {
+  // Closed while it looked for the levels, it went on with ←, and Claude Code went to its list of sessions.
+  test("model-menu-left-early", { width: 1500, setup: MODEL_MENU + `; window.__keys = []; window.__late = 150;
+      const early = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = (cmd, args) => { if (cmd === "write_session" && args.sessionId === "s3") window.__keys.push(args.data); return early(cmd, args); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const button = page.locator(".reynr-composer").filter({ visible: true }).locator('button[title^="Model:"]');
+    await button.click();
+    await page.waitForFunction(() => window.__keys.some((k) => /\x1b[\[O][CD]/.test(k)), null, { polling: 5 });
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(1500);
+    const keys = await page.evaluate(() => window.__keys);
+    ok("no key follows Esc", keys.includes("\x1b") && keys.at(-1) === "\x1b", keys);
+    await button.click();
+    const menu = page.locator("[data-model-menu]").filter({ visible: true });
+    ok("the levels are found the next time", await until(async () => (await menu.locator("[data-levels] button").allInnerTexts()).join() === "Low,Medium,High,Max", 6), await menu.innerText().catch(() => "no menu"));
+  }),
+  test("model-menu", { width: 1500, setup: MODEL_MENU }, async (t) => {
     const { page, ok } = t;
     await chat(t, EN);
     const box = page.locator(".reynr-composer").filter({ visible: true });
@@ -1929,6 +1948,19 @@ await Promise.all([
     await until(async () => !(await menu.isVisible()), 4);
     ok("Esc changes nothing", (await now()).slice(0, 2).join() === "Default (recommended),Medium", await now());
     ok("and the cursor is in the box", await until(() => page.evaluate(() => document.activeElement?.tagName === "TEXTAREA" && !!document.activeElement.closest(".reynr-composer")), 4));
+    // Right after it was closed the terminal still shows the list. The press was lost then.
+    for (const late of [250, 120]) {
+      await page.evaluate((ms) => { window.__late = ms; }, late);
+      await open();
+      await page.keyboard.press("Escape");
+      await until(async () => !(await menu.isVisible()), 4);
+      await button.click();
+      ok(`it opens again at once, with the list still there for ${late} ms`, await until(async () => (await menu.locator("[data-choice]").count()) === 3, 5), await page.locator(".reynr-composer").filter({ visible: true }).innerText());
+      await page.waitForTimeout(600);
+      await page.keyboard.press("Escape");
+      await until(async () => !(await menu.isVisible()), 4); await page.waitForTimeout(900);
+    }
+    await page.evaluate(() => { window.__late = 0; });
     await open();
     await menu.locator("[data-choice]").nth(2).click();
     ok("a press takes a model", await until(async () => (await now()).join() === "Haiku,Medium,\r", 5), await now());
