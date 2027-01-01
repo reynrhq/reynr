@@ -76,7 +76,7 @@ const GROUPS = [
       body: () =>
         clip("run", "화면을 나눠 두 AI에게 함께 일을 시키는 모습", "Splitting the screen and running two agents") +
         h("start", "시작하기", "Start") +
-        steps(["왼쪽 <b>프로젝트</b> 옆의 폴더 버튼을 눌러 작업할 폴더를 고릅니다.", "Press the folder button next to <b>Projects</b> and choose your folder."],
+        steps(["왼쪽 <b>프로젝트</b> 옆의 폴더 버튼을 누르고 <b>폴더 열기</b>로 작업할 폴더를 고릅니다. 아직 이 컴퓨터에 없으면 <b>GitHub에서 받기</b>를 누르고 저장소 주소를 붙여넣습니다.", "Press the folder button next to <b>Projects</b> and choose <b>Open a folder</b>. If it is not on this computer yet, choose <b>Get from GitHub</b> and paste the address of the repository."],
           ["프로젝트 이름 옆의 <b>+</b>를 누르고 쓸 AI를 고릅니다.", "Press <b>+</b> next to the project name and pick an AI."],
           ["<b>작업 시작</b>을 누르고, 열린 채팅에 하고 싶은 일을 적습니다. 로그인이나 폴더 확인이 필요하면 터미널이 대신 보입니다.", "Press <b>Start Task</b> and write what you want in the chat. If the AI asks you to sign in or confirm the folder, the terminal is shown instead."]) +
         note("Git 저장소가 아닌 폴더라면 오른쪽 <b>변경</b> 탭에서 <b>Git 시작하기</b>를 먼저 누르세요. 기록과 되돌리기에 필요합니다.", "If the folder is not a Git repository, first press <b>Initialize Git</b> in the <b>Changes</b> tab. History and undo need it.") +

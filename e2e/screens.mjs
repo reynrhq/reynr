@@ -1232,6 +1232,53 @@ await Promise.all([
     if (pictures) await page.screenshot({ path: join(pictures, "places-quick.png") });
   }),
 
+  // A project begins with a repository that is not on this computer yet.
+  test("clone", {}, async (t) => {
+    const { page, ok } = t;
+    const openDialog = async () => {
+      await page.getByRole("button", { name: "Add project folder", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Get from GitHub…" }).click();
+    };
+    const dialog = page.getByRole("dialog", { name: "Get from GitHub" });
+    const address = dialog.getByLabel("Repository address"), name = dialog.getByLabel("Folder name");
+    const get = dialog.getByRole("button", { name: "Get", exact: true });
+    await openDialog();
+    ok("the keyboard is in the address", await address.evaluate((e) => e === document.activeElement));
+    ok("it goes beside the open project", (await dialog.locator("[data-clone-into]").innerText()) === "/Users/me/projects");
+    ok("nothing to get yet", await get.isDisabled());
+    await address.fill("my app");
+    ok("says what is no address", (await dialog.getByText("not the address of a repository").isVisible()) && (await get.isDisabled()));
+    await address.fill("https://github.com/acme/tools/tree/main/docs");
+    ok("names the folder", (await name.inputValue()) === "tools");
+    if (pictures) await page.screenshot({ path: join(pictures, "clone.png") });
+    await address.press("Enter");
+    ok("shows how far it is", await until(() => dialog.getByText("Receiving 45%").isVisible()));
+    const [call] = await t.calls("clone_repository");
+    ok("gets what was entered", call.url === "https://github.com/acme/tools" && call.parent === "/Users/me/projects" && call.name === "tools", call);
+    await page.keyboard.press("Escape");
+    await page.mouse.click(5, 400);
+    ok("does not close while it works", await dialog.isVisible());
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    ok("can be stopped, and tried again", await until(async () => (await get.isEnabled()) && (await dialog.getByRole("alert").count()) === 0));
+    await get.click();
+    await dialog.getByText("Receiving 45%").waitFor();
+    await page.evaluate(() => window.__demo.endClone("reynr:clone-no-access"));
+    ok("says why it failed", await until(() => dialog.getByRole("alert").filter({ hasText: "gh auth login" }).isVisible()));
+    if (pictures) await page.screenshot({ path: join(pictures, "clone-failed.png") });
+    await name.fill("my tools");
+    ok("the reason goes once something changes", (await dialog.getByRole("alert").count()) === 0);
+    await get.click();
+    await dialog.getByText("Receiving 45%").waitFor();
+    await page.evaluate(() => window.__demo.endClone(null));
+    ok("closes when it is there", await until(async () => (await dialog.count()) === 0));
+    ok("is a project now", await until(() => page.evaluate(() => JSON.parse(localStorage.getItem("reynr.projects.v1")).some((p) => p.name === "my tools" && p.path === "/Users/me/projects/my tools"))));
+    ok("and a task can be started in it", await until(() => page.locator(".reynr-overlay").filter({ hasText: "my tools" }).isVisible()), await page.locator(".reynr-overlay").allInnerTexts());
+    await page.keyboard.press("Escape");
+    await openDialog();
+    await page.keyboard.press("Escape");
+    ok("Esc closes it", await until(async () => (await dialog.count()) === 0));
+  }),
+
   // A busy computer stops the page for a moment. That is not the end of the list.
   test("slash-stalls", { setup: `const line = "─".repeat(60), all = Array.from({ length: 30 }, (_, i) => "cmd-" + (i + 1)).concat("model", "compact"); let text = "", at = 0;
     const draw = () => { const q = text.slice(1), list = text.startsWith("/") ? all.filter((c) => c.startsWith(q)) : []; at = Math.min(at, Math.max(0, list.length - 1)); const from = Math.max(0, Math.min(at - 4, list.length - 8)); const left = list.length - from - 8;

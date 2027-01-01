@@ -33,6 +33,7 @@ Run Claude Code, Codex, Copilot and omp side by side, in their real terminals or
 - **Split right or down.** Watch two tasks at once and drag the line between them to resize. Right-click almost anything for more.
 - **Work goes on when you close the window.** After a reboot, reopen interrupted tasks in the same folders.
 - **Subscription usage.** See how much of each plan you have used, as Claude Code, Codex, Copilot and omp report it.
+- **Get a project from GitHub.** Paste the address of a repository and start working in it, with the Git login you already have.
 - **Isolated workspaces.** Give a task its own branch and folder, with your `.env` files copied in.
 - **Preview.** See your `localhost` page beside the agent and point at what to change.
 

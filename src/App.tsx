@@ -28,6 +28,8 @@ import { ProjectSidebar } from "./components/ProjectSidebar";
 import { QuickPromptsBar } from "./components/QuickPromptsBar";
 import { ConfirmDialog, type Confirmation } from "./components/ConfirmDialog";
 import { ReportDialog } from "./components/ReportDialog";
+import { folderAbove } from "./lib/cloneAddress";
+import { CloneDialog } from "./components/CloneDialog";
 import { UpdateDialog } from "./components/UpdateDialog";
 import { RemoteDialog } from "./components/RemoteDialog";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
@@ -245,6 +247,8 @@ export default function App() {
   const [jump, setJump] = useState<{ sessionId: string; direction: -1 | 1; seq: number } | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updating, setUpdating] = useState(false);
+  /** The folder a repository goes into, while the popup for it is open. */
+  const [cloneInto, setCloneInto] = useState<string | null>(null);
   const [reporting, setReporting] = useState(false);
   const [modalProjectId, setModalProjectId] = useState<string | null>(null);
 
@@ -483,19 +487,16 @@ export default function App() {
     });
   }, [projects.length, refreshProjectGit]);
 
-  /** Ask for a folder and list it as a project. Returns its id, and whether it is a new one. */
-  const pickProject = useCallback(async () => {
-    const picked = await pickProjectDirectory(langRef.current);
-    if (!picked) return null;
-
-    const key = normalizePathKey(picked);
+  /** List a folder as a project. Returns its id, and whether it is a new one. */
+  const listProject = useCallback((path: string) => {
+    const key = normalizePathKey(path);
     const existing = projects.find((p) => normalizePathKey(p.path) === key);
     if (existing) return { id: existing.id, added: false };
 
     const newProject: Project = {
       id: `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name: folderNameFromPath(picked),
-      path: picked,
+      name: folderNameFromPath(path),
+      path,
       branch: null,
       isGitRepo: false,
     };
@@ -505,11 +506,26 @@ export default function App() {
     return { id: newProject.id, added: true };
   }, [projects, refreshProjectGit]);
 
+  /** Ask for a folder and list it as a project. Returns its id, and whether it is a new one. */
+  const pickProject = useCallback(async () => {
+    const picked = await pickProjectDirectory(langRef.current);
+    return picked ? listProject(picked) : null;
+  }, [listProject]);
+
+  /** Beside the project that is open, where the others of the user most likely are. */
+  const startClone = useCallback(async () => {
+    const beside = projects.find((p) => p.id === activeProjectId) ?? projects[projects.length - 1];
+    setCloneInto(beside ? folderAbove(beside.path) : await getDefaultCwd().catch(() => ""));
+  }, [projects, activeProjectId]);
+
+  const openAdded = (added: { id: string; added: boolean }) => {
+    setActiveProjectId(added.id);
+    if (added.added) setModalProjectId(added.id);
+  };
+
   const handleAddProject = useCallback(async () => {
     const picked = await pickProject();
-    if (!picked) return;
-    setActiveProjectId(picked.id);
-    if (picked.added) setModalProjectId(picked.id);
+    if (picked) openAdded(picked);
   }, [pickProject]);
 
   const handleRemoveProject = useCallback(
@@ -1103,7 +1119,7 @@ export default function App() {
   }, []);
 
   const dialogOpen =
-    installDialog !== null || renewing || updating || reporting || settingsTab !== null || paletteOpen || modalProjectId !== null || sessionDialog !== null || confirmation !== null;
+    cloneInto !== null || installDialog !== null || renewing || updating || reporting || settingsTab !== null || paletteOpen || modalProjectId !== null || sessionDialog !== null || confirmation !== null;
 
   const git = useGitStatus(inspectedPath, gitRefreshTick, (path, isGitRepo, branch) => {
     // An isolated workspace has its own branch; the sidebar shows the project's.
@@ -1597,6 +1613,7 @@ export default function App() {
         setSettingsTab,
         setActiveProjectId,
         handleAddProject,
+        cloneProject: () => void startClone(),
         handleShutdownDaemon,
         updateFirstRun,
         saveCheckpoint,
@@ -1607,7 +1624,7 @@ export default function App() {
           showTerminal();
         },
       }),
-    [settings.language, activeProject, activeSessionId, ownShortcuts, activeSession, split, rightOpen, rightTab, projects, sessions, nextQueued, handleAddProject, handleShutdownDaemon]
+    [settings.language, activeProject, activeSessionId, ownShortcuts, activeSession, split, rightOpen, rightTab, projects, sessions, nextQueued, handleAddProject, startClone, handleShutdownDaemon]
   );
 
   const resolvedTheme = resolveTheme(settings.theme);
@@ -1710,6 +1727,7 @@ export default function App() {
           outdated={outdated && sessions.length > 0}
           onRenew={() => setRenewing(true)}
           onAddProject={() => void handleAddProject()}
+          onCloneProject={() => void startClone()}
           onRemoveProject={requestRemoveProject}
           onPlaceProject={(id, before) => setProjects((prev) => placeBefore(prev, id, before))}
           onPlaceSession={(id, before) =>
@@ -1845,6 +1863,9 @@ export default function App() {
                     {settings.language === "ko"
                       ? "+ 첫 프로젝트 폴더 선택"
                       : "+ Add your first project folder"}
+                  </button>
+                  <button type="button" onClick={() => void startClone()} className="reynr-btn">
+                    {tr(settings.language, "GitHub에서 받기", "Get from GitHub")}
                   </button>
                   {clis.find((c) => c.installed) && (
                     <button
@@ -2787,6 +2808,17 @@ export default function App() {
             ).then((sessionId) => sessionId && setInstalling((prev) => [...prev.filter((i) => i.cli !== cli), { cli, sessionId }]));
           }}
           onClose={() => setInstallDialog(null)}
+        />
+      )}
+      {cloneInto !== null && (
+        <CloneDialog
+          lang={settings.language}
+          into={cloneInto}
+          onDone={(path) => {
+            setCloneInto(null);
+            openAdded(listProject(path));
+          }}
+          onClose={() => setCloneInto(null)}
         />
       )}
       {updating && updateInfo && (

@@ -42,6 +42,25 @@ export const BACKEND_MESSAGES: Record<string, Record<UiLanguage, string>> = {
   "git-nothing-open": { ko: "마무리하거나 그만둘 것이 없습니다.", en: "There is nothing to finish or give up." },
   "git-target-gone": { ko: "그 브랜치나 커밋을 찾을 수 없습니다. 새로 고친 뒤 다시 해 주세요.", en: "The branch or commit was not found. Refresh and try again." },
   "git-unfinished": { ko: "충돌로 멈춘 작업이 있습니다. 먼저 마무리하거나 그만둬 주세요.", en: "Something stopped at conflicts. Finish it or give it up first." },
+  "clone-already-running": { ko: "다른 저장소를 받고 있습니다.", en: "Another repository is being received." },
+  "clone-bad-address": { ko: "받을 수 없는 주소입니다. https:// 또는 git@ 으로 시작하는 저장소 주소를 넣어 주세요.", en: "This address can't be used. Enter a repository address that starts with https:// or git@." },
+  "clone-bad-name": { ko: "쓸 수 없는 폴더 이름입니다.", en: "This folder name can't be used." },
+  "clone-failed": { ko: "받지 못했습니다", en: "Could not get it" },
+  "clone-folder-exists": { ko: "같은 이름의 폴더가 이미 있습니다. 폴더 이름이나 위치를 바꿔 주세요.", en: "A folder with this name is already there. Change the name or the place." },
+  "clone-no-access": {
+    ko: "저장소를 찾지 못했거나 볼 권한이 없습니다. 주소를 확인해 주세요. 비공개 저장소라면 터미널에서 먼저 Git에 로그인해야 합니다. GitHub는 gh auth login 명령으로 할 수 있습니다.",
+    en: "The repository was not found, or you have no access to it. Check the address. For a private one, sign in to Git in a terminal first. For GitHub, the command gh auth login does that.",
+  },
+  "clone-no-git": { ko: "Git이 설치되어 있지 않습니다.", en: "Git is not installed." },
+  "clone-secret-in-address": {
+    ko: "주소에 암호나 토큰이 들어 있습니다. 프로젝트 파일에 그대로 남게 되므로 빼고 넣어 주세요.",
+    en: "The address contains a password or token, which would stay in the files of the project. Enter it without that.",
+  },
+  "clone-stopped": { ko: "받기를 멈췄습니다.", en: "Stopped." },
+  "clone-unknown-host": {
+    ko: "처음 접속하는 서버라 확인이 필요합니다. 터미널에서 그 서버에 한 번 접속하거나, https:// 주소를 써 주세요.",
+    en: "This server has to be confirmed first. Connect to it once in a terminal, or use the https:// address.",
+  },
   "ignore-failed": { ko: ".gitignore에 넣지 못했습니다", en: "Could not add it to .gitignore" },
   "ignore-tracked": {
     ko: "이미 커밋된 파일이라 .gitignore로 뺄 수 없습니다.",

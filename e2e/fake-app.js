@@ -71,6 +71,7 @@ const H={
  cli_models:()=>[],daemon_outdated:()=>false,probe_local_port:()=>false,read_replies:a=>{const all=D.talk??chat,from=D.tail?all.length-D.tail:0;return a.command?.includes('claude')||(D.talk&&a.command==='omp')?{id:'c1',turns:all.slice(from),more:from>0,end:1e6}:null},
  read_earlier_replies:a=>{const t=D.talk.filter(x=>x.from<a.before),p=t.slice(-3);return{id:a.id,turns:p,more:t.length>3,end:a.before}},
  prompt_session:()=>null,can_update:()=>D.canUpdate??false,
+ clone_repository:async a=>{let i=0;const send=(phase,percent)=>cbs.get(a.onProgress.id)({index:i++,message:{phase,percent}});send('receiving',45);const end=await new Promise(r=>D.endClone=r);if(end)throw end;return a.parent+'/'+a.name},stop_clone:()=>D.endClone?.('reynr:clone-stopped'),
  install_update:async a=>{const send=(m,i)=>cbs.get(a.onProgress.id)({index:i,message:m});send({received:50,total:100},0);await new Promise(r=>D.failUpdate=r);throw 'reynr:update-failed: bad signature'},
  git_ignore_file:a=>{D.large=D.large.filter(f=>f.path!==a.filePath);return null},
  report_info:()=>({os:'macOS 27.2 (aarch64)',git:'git version 2.50.1',clis:[['claude','2.1.355 (Claude Code)']]}),read_usage:()=>window.__demo.usage??[],show_copilot_usage:()=>null,
