@@ -15,6 +15,7 @@ use std::time::SystemTime;
 /// Only the end of a long conversation is read.
 const MAX_TAIL_BYTES: u64 = 6 * 1024 * 1024;
 const MAX_TURNS: usize = 20;
+const READ_STEP: u64 = 1024 * 1024;
 /// Looking for earlier turns stops here once there is something to show.
 const MAX_EARLIER_BYTES: u64 = 48 * 1024 * 1024;
 /// Newest conversations of a folder that are read each time. Older ones only when their end is on the screen.
@@ -545,9 +546,53 @@ fn omp_entries(line: &Value) -> Vec<Entry> {
 /// Part of a file, with the place of each line in it.
 #[derive(Default)]
 struct Part {
-    lines: Vec<(u64, Value)>,
+    bytes: Vec<u8>,
     start: u64,
     end: u64,
+}
+
+impl Part {
+    /// Each whole line with its place. Read one at a time: together they take many times the room of the text.
+    fn lines(&self) -> impl Iterator<Item = (u64, Value)> + '_ {
+        let mut next = self.start;
+        self.bytes.split(|&b| b == b'\n').enumerate().filter_map(move |(i, line)| {
+            let at = next;
+            next += line.len() as u64 + 1;
+            // The first line is incomplete after a cut, and the last one while it is being written.
+            if i == 0 && self.start > 0 {
+                return None;
+            }
+            Some((at, serde_json::from_slice(line).ok()?))
+        })
+    }
+}
+
+/// What was read from a file, for as long as nothing is written to it.
+struct Kept<T>(Mutex<Vec<(PathBuf, (u64, SystemTime), T)>>);
+/// More conversations than that are not looked at again and again.
+const MAX_KEPT: usize = 24;
+
+impl<T: Clone> Kept<T> {
+    const fn new() -> Self {
+        Kept(Mutex::new(Vec::new()))
+    }
+
+    fn get(&self, path: &Path, read: impl FnOnce() -> T) -> T {
+        // Before it is read: what is written meanwhile makes it another one.
+        let Some(now) = fs::metadata(path).ok().and_then(|m| Some((m.len(), m.modified().ok()?))) else { return read() };
+        let lock = || self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, kept)) = lock().iter().find(|(p, at, _)| p == path && *at == now) {
+            return kept.clone();
+        }
+        let fresh = read();
+        let mut all = lock();
+        all.retain(|(p, ..)| p != path);
+        if all.len() >= MAX_KEPT {
+            all.remove(0);
+        }
+        all.push((path.to_path_buf(), now, fresh.clone()));
+        fresh
+    }
 }
 
 /// The beginning of a conversation that Codex keeps in other files: of each one, how much belongs to it.
@@ -598,7 +643,8 @@ fn read_part(path: &Path, before: Option<u64>, size: u64) -> Part {
     let len = files.iter().map(|(_, len)| len).sum();
     let stop = before.unwrap_or(len).min(len);
     let start = stop.saturating_sub(size);
-    let mut bytes = Vec::new();
+    // Room in whole steps and never grown: every other size is a block that the system keeps after use.
+    let mut bytes = Vec::with_capacity((((stop - start) / READ_STEP + 1) * READ_STEP) as usize);
     let mut begins = 0;
     for (file, len) in files {
         let (from, to) = (start.max(begins), stop.min(begins + len));
@@ -613,24 +659,13 @@ fn read_part(path: &Path, before: Option<u64>, size: u64) -> Part {
         }
         begins += len;
     }
-    // The first line is incomplete after a cut, and the last one while it is being written.
-    let mut lines = Vec::new();
-    let mut at = start;
-    for (i, line) in bytes.split(|&b| b == b'\n').enumerate() {
-        if i > 0 || start == 0 {
-            if let Ok(value) = serde_json::from_slice(line) {
-                lines.push((at, value));
-            }
-        }
-        at += line.len() as u64 + 1;
-    }
     let whole = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i as u64 + 1);
-    Part { lines, start, end: start + whole }
+    Part { bytes, start, end: start + whole }
 }
 
 /// The lines at the end of a file.
 fn read_lines(path: &Path) -> Vec<Value> {
-    read_part(path, None, MAX_TAIL_BYTES).lines.into_iter().map(|(_, line)| line).collect()
+    read_part(path, None, MAX_TAIL_BYTES).lines().map(|(_, line)| line).collect()
 }
 
 #[derive(Default)]
@@ -817,15 +852,20 @@ impl Reader {
 
 /// The turns in a part of the file, and whether there may be earlier ones.
 fn turns_in(part: &Part, mut reader: Reader, parse: fn(&Value) -> Vec<Entry>) -> (Vec<ReplyTurn>, bool) {
-    for (from, line) in &part.lines {
-        reader.from = *from;
-        reader.add(line, parse);
+    for (from, line) in part.lines() {
+        reader.from = from;
+        reader.add(&line, parse);
     }
     let more = part.start > 0 || reader.turns.len() > MAX_TURNS;
     (reader.finish(), more)
 }
 
 fn read_replies_in(id: String, path: &Path, parse: fn(&Value) -> Vec<Entry>) -> Replies {
+    static KEPT: Kept<Replies> = Kept::new();
+    Replies { id, ..KEPT.get(path, || read_end(path, parse)) }
+}
+
+fn read_end(path: &Path, parse: fn(&Value) -> Vec<Entry>) -> Replies {
     let part = read_part(path, None, MAX_TAIL_BYTES);
     let mut reader = Reader::default();
     if part.start > 0 {
@@ -836,7 +876,7 @@ fn read_replies_in(id: String, path: &Path, parse: fn(&Value) -> Vec<Entry>) -> 
     if part.start > 0 && turns.len() > 1 && turns[0].prompt.is_empty() {
         turns.remove(0);
     }
-    Replies { id, turns, more, end: part.end }
+    Replies { id: String::new(), turns, more, end: part.end }
 }
 
 /// The turns just before a place in the file. Pictures make some of them very large, so it looks
@@ -1666,6 +1706,30 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let text: Vec<String> = lines.iter().map(Value::to_string).collect();
         fs::write(path, text.join("\n") + "\n{\"type\":\"assis").unwrap();
+    }
+
+    #[test]
+    fn reads_a_conversation_again_only_after_something_was_written() {
+        let dir = std::env::temp_dir().join(format!("reynr-kept-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("one.jsonl");
+        let kept: Kept<usize> = Kept::new();
+        let reads = std::cell::Cell::new(0);
+        let look = || {
+            kept.get(&path, || {
+                reads.set(reads.get() + 1);
+                read_end(&path, claude_entries).turns.len()
+            })
+        };
+        write(&path, &[claude_user(json!("first"))]);
+        assert_eq!((look(), look(), reads.get()), (1, 1, 1));
+        write(&path, &[claude_user(json!("first")), claude_user(json!("second"))]);
+        assert_eq!((look(), look(), reads.get()), (2, 2, 2));
+        // Written over with as many letters.
+        write(&path, &[claude_user(json!("first")), claude_user(json!("socend"))]);
+        assert_eq!((look(), reads.get()), (2, 3));
+        fs::remove_file(&path).unwrap();
+        assert_eq!((look(), reads.get()), (0, 4));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     fn claude_user(content: Value) -> Value {

@@ -171,14 +171,18 @@ fn git_status_sync(project_dir: String) -> Result<GitStatusSummary, String> {
         return Err(format!("Project directory does not exist: {project_dir}"));
     }
 
-    if !is_git_repo(dir) {
+    // Asked every few seconds, so as few programs as possible are started. Status paths are relative to the
+    // repository root; the project may be a folder inside it.
+    let place = run_git(dir, &["rev-parse", "--is-inside-work-tree", "--show-prefix"]).ok().filter(|o| o.status.success());
+    let place = place.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let Some(prefix) = place.strip_prefix("true").map(|rest| rest.trim_matches(['\r', '\n']).to_string()) else {
         return Ok(GitStatusSummary {
             is_repo: false,
             branch: None,
             files: Vec::new(),
             large: Vec::new(),
         });
-    }
+    };
 
     let branch = run_git(dir, &["symbolic-ref", "--short", "HEAD"])
         .ok()
@@ -187,13 +191,11 @@ fn git_status_sync(project_dir: String) -> Result<GitStatusSummary, String> {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let (numstat, against_head) = parse_numstat(dir);
-    // Status paths are relative to the repository root; the project may be a folder inside it.
-    let prefix = run_git(dir, &["rev-parse", "--show-prefix"])
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim_end_matches(['\r', '\n']).to_string())
-        .unwrap_or_default();
     // Use default `-unormal` (not `-uall`) so large untracked directories do not stall git.
     let status_out = run_git(dir, &["status", "--porcelain", "-z", "--no-renames", "--", "."])?;
+    // New files have no lines to compare.
+    let followed = nul_fields(&status_out.stdout).iter().any(|entry| !entry.starts_with("??"));
+    let (numstat, against_head) = if followed { parse_numstat(dir) } else { (HashMap::new(), true) };
 
     let mut files = Vec::new();
     let mut large = Vec::new();
