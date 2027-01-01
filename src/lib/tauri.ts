@@ -208,6 +208,11 @@ export async function isDirectory(path: string): Promise<boolean> {
   return isTauriRuntime() ? invoke<boolean>("is_directory", { path }) : true;
 }
 
+/** Workspaces know where their project is, and have to be told when it was moved. */
+export async function repairWorktrees(projectDir: string): Promise<void> {
+  if (isTauriRuntime()) await invoke("git_repair_worktrees", { projectDir });
+}
+
 /** The folder Quick Chat starts in. */
 export function pickQuickDirectory(lang: UiLanguage): Promise<string | null> {
   return pickDirectory(tr(lang, "빠른 질문을 시작할 폴더 선택", "Choose the folder Quick Chat starts in"));

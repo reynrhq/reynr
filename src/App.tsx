@@ -30,6 +30,7 @@ import { ConfirmDialog, type Confirmation } from "./components/ConfirmDialog";
 import { ReportDialog } from "./components/ReportDialog";
 import { folderAbove } from "./lib/cloneAddress";
 import { CloneDialog } from "./components/CloneDialog";
+import { FolderMissing } from "./components/FolderMissing";
 import { UpdateDialog } from "./components/UpdateDialog";
 import { RemoteDialog } from "./components/RemoteDialog";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
@@ -57,6 +58,7 @@ import { plainError } from "./lib/failure";
 import { loadFirstRun, saveFirstRun, type FirstRun } from "./lib/firstRun";
 import { t, tr } from "./lib/i18n";
 import { closeMenu, openMenu, openMenuBelow, type MenuEntry } from "./lib/contextMenu";
+import { useMissingFolders } from "./lib/useMissingFolders";
 import { clampRatio, loadRatio, saveRatio, type SplitSide } from "./lib/split";
 import { useStackedSplit } from "./lib/useStackedSplit";
 import { saveTaskName, taskLabel, taskName, folderLabel, shortPath } from "./lib/taskNames";
@@ -111,6 +113,7 @@ import {
   openProjectWindow,
   pickProjectDirectory,
   removeGitWorktree,
+  repairWorktrees,
   sendOsNotification,
   shutdownDaemon,
   submitPrompt,
@@ -519,6 +522,37 @@ export default function App() {
     setCloneInto(beside ? folderAbove(beside.path) : await getDefaultCwd().catch(() => ""));
   }, [projects, activeProjectId]);
 
+  const folders = useMissingFolders(projects, activeProjectId);
+  // Nothing can start there: the notice in the project comes instead of the window for a new task.
+  useEffect(() => {
+    if (modalProjectId === null || !folders.missing.has(modalProjectId)) return;
+    setActiveProjectId(modalProjectId);
+    setModalProjectId(null);
+  }, [modalProjectId, folders.missing]);
+  /** Its tasks, names and settings stay with the project. What is open already goes on where it was started. */
+  const findFolder = async (projectId: string) => {
+    const project = projectsRef.current.find((p) => p.id === projectId);
+    const picked = project && (await pickProjectDirectory(langRef.current));
+    if (!picked) return;
+    const other = projectsRef.current.find((p) => p.id !== projectId && normalizePathKey(p.path) === normalizePathKey(picked));
+    if (other) {
+      addToast({
+        projectId: other.id,
+        sessionId: "",
+        title: tr(langRef.current, "이미 목록에 있는 폴더입니다", "This folder is in the list already"),
+        body: other.name,
+        kind: "error",
+      });
+      return;
+    }
+    await repairWorktrees(picked).catch(() => {});
+    setProjects((prev) =>
+      prev.map((p) => (p.id === projectId ? { ...p, path: picked, name: p.name === folderNameFromPath(p.path) ? folderNameFromPath(picked) : p.name } : p))
+    );
+    refreshProjectGit(projectId, picked);
+    setActiveProjectId(projectId);
+  };
+
   const openAdded = (added: { id: string; added: boolean }) => {
     setActiveProjectId(added.id);
     if (added.added) setModalProjectId(added.id);
@@ -570,6 +604,8 @@ export default function App() {
     ) => {
       const proj = projects.find((p) => p.id === projectId);
       if (!proj) return;
+      // The notice in the project says what to do.
+      if (!(await folders.check(proj))) return setActiveProjectId(projectId);
 
       let cwd = proj.path;
       let worktreePath: string | undefined;
@@ -634,9 +670,10 @@ export default function App() {
   );
 
   const launchPreset = useCallback(
-    (projectId: string, preset: PresetLaunchSpec) => {
+    async (projectId: string, preset: PresetLaunchSpec) => {
       const proj = projects.find((p) => p.id === projectId);
       if (!proj) return;
+      if (!(await folders.check(proj))) return setActiveProjectId(projectId);
 
       const now = Date.now();
       const primaryId = `sess-${now}-p-${Math.random().toString(36).slice(2, 5)}`;
@@ -1703,6 +1740,8 @@ export default function App() {
           lang={settings.language}
           width={leftWidth}
           projects={projects}
+          missing={folders.missing}
+          onFindFolder={(id) => void findFolder(id)}
           activeProjectId={activeProjectId}
           sessions={sessions}
           interrupted={interrupted}
@@ -1822,6 +1861,14 @@ export default function App() {
               onShowTerminal={showTerminal}
               onActivate={fileTabs.activate}
               onClose={fileTabs.close}
+            />
+          )}
+          {activeProject && folders.missing.has(activeProject.id) && (
+            <FolderMissing
+              lang={settings.language}
+              project={activeProject}
+              onFind={() => void findFolder(activeProject.id)}
+              onRemove={() => requestRemoveProject(activeProject.id)}
             />
           )}
           <main ref={splitAreaRef} className={`flex-1 flex min-w-0 min-h-0 relative ${split === "down" ? "flex-col" : split ? "@max-[560px]:flex-col" : ""}`}>

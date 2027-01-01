@@ -308,6 +308,7 @@ pub fn run() {
             replies::read_earlier_replies,
             pty::get_default_cwd,
             pty::is_directory,
+            git::git_repair_worktrees,
             daemon_client::list_sessions,
             daemon_client::list_interrupted_sessions,
             daemon_client::take_interrupted_sessions,

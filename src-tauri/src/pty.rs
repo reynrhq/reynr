@@ -68,8 +68,9 @@ pub fn drain_valid_utf8(pending: &mut Vec<u8>) -> String {
 }
 
 #[tauri::command]
-pub fn is_directory(path: String) -> bool {
-    std::path::Path::new(&path).is_dir()
+pub async fn is_directory(path: String) -> bool {
+    // A folder on a network drive that is gone can take long to answer.
+    tauri::async_runtime::spawn_blocking(move || std::path::Path::new(&path).is_dir()).await.unwrap_or(false)
 }
 
 #[tauri::command]

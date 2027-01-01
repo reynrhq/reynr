@@ -24,6 +24,9 @@ export interface ProjectSidebarProps {
   lang?: UiLanguage;
   width?: number;
   projects: Project[];
+  /** Those whose folder is gone. */
+  missing: ReadonlySet<string>;
+  onFindFolder: (projectId: string) => void;
   activeProjectId: string | null;
   sessions: TerminalSession[];
   interrupted: SessionMeta[];
@@ -71,6 +74,8 @@ export function ProjectSidebar({
   lang = "ko",
   width = 256,
   projects,
+  missing,
+  onFindFolder,
   activeProjectId,
   sessions,
   interrupted,
@@ -189,7 +194,8 @@ export function ProjectSidebar({
   ];
 
   const projectMenu = (p: Project): MenuEntry[] => [
-    { label: isKo ? "새 작업" : "New task", keys: p.id === activeProjectId ? newTaskShortcut : undefined, onSelect: () => onOpenNewSession(p.id) },
+    ...(missing.has(p.id) ? ([{ label: tr(lang, "폴더 다시 찾기…", "Find the folder…"), onSelect: () => onFindFolder(p.id) }, "line"] satisfies MenuEntry[]) : []),
+    { label: isKo ? "새 작업" : "New task", disabled: missing.has(p.id), keys: p.id === activeProjectId ? newTaskShortcut : undefined, onSelect: () => onOpenNewSession(p.id) },
     { label: isKo ? "새 창으로 열기" : "Open in new window", onSelect: () => onOpenProjectWindow(p.id, p.name) },
     "line",
     { label: revealLabel(lang), onSelect: () => void revealPath(p.path).catch(() => {}) },
@@ -540,7 +546,9 @@ export function ProjectSidebar({
                       </button>
                       <div className="min-w-0 flex flex-col">
                         <span className="text-[13px] font-medium truncate">{proj.name}</span>
-                        {proj.branch && (
+                        {missing.has(proj.id) ? (
+                          <span className="text-[11px] text-amber-300 leading-tight">{tr(lang, "폴더를 찾을 수 없음", "Folder is missing")}</span>
+                        ) : proj.branch && (
                           <span
                             className="text-[11px] text-zinc-500 break-all leading-tight"
                             title={proj.branch}

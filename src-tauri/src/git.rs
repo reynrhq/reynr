@@ -1163,6 +1163,23 @@ pub async fn git_merge_worktree(
     .map_err(|e| format!("Task join error: {e}"))?
 }
 
+/// Each workspace has the path of its project written down, which is wrong once that was moved.
+fn git_repair_worktrees_sync(project_dir: String) -> Result<(), String> {
+    let dir = Path::new(&project_dir);
+    if !is_git_repo(dir) {
+        return Ok(());
+    }
+    let out = run_git(dir, &["worktree", "repair"])?;
+    if out.status.success() { Ok(()) } else { Err(git_error(&out)) }
+}
+
+#[tauri::command]
+pub async fn git_repair_worktrees(project_dir: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || git_repair_worktrees_sync(project_dir))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
+}
+
 #[tauri::command]
 pub async fn git_remove_worktree(
     project_dir: String,
@@ -1745,6 +1762,32 @@ mod tests {
         assert!(!is_app_branch("main"));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_workspace_works_again_after_its_project_was_moved() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("reynr-moved-test-{nanos}"));
+        let repo = root.join("shop");
+        fs::create_dir_all(&repo).unwrap();
+        git_init_repo_sync(repo.to_string_lossy().into_owned()).unwrap();
+        fs::write(repo.join("a.txt"), "a\n").unwrap();
+        run_git(&repo, &["add", "-A"]).unwrap();
+        let who = ["-c", "user.name=Test", "-c", "user.email=test@reynr.local"];
+        assert!(run_git(&repo, &[&who[..], &["commit", "-m", "first"]].concat()).unwrap().status.success());
+        let wt = git_create_worktree_sync(repo.to_string_lossy().into_owned(), None, false).unwrap();
+        let works = || run_git(Path::new(&wt.path), &["status"]).unwrap().status.success();
+        assert!(works());
+
+        let moved = root.join("store");
+        fs::rename(&repo, &moved).unwrap();
+        assert!(!works(), "the workspace has lost its project");
+        git_repair_worktrees_sync(moved.to_string_lossy().into_owned()).unwrap();
+        assert!(works());
+
+        // A folder without Git has nothing to repair.
+        git_repair_worktrees_sync(root.to_string_lossy().into_owned()).unwrap();
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

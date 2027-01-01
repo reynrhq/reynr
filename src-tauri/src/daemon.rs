@@ -741,6 +741,10 @@ pub(crate) fn spawn_in_daemon(
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
+    // A program would start in the home folder instead, and an agent would work on what is there.
+    if !Path::new(&req.cwd).is_dir() {
+        return Err("reynr:project-not-found".to_string());
+    }
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize {
@@ -1648,6 +1652,28 @@ mod tests {
         let names: Vec<String> = programs_below(&list, 1).into_iter().map(|(_, name)| name).collect();
         assert_eq!(names, ["node.exe", "codex.exe"]);
         assert!(programs_below(&list, 3).is_empty());
+    }
+
+    /// Without this the program runs in the home folder, where an agent would change what it finds.
+    #[test]
+    fn nothing_starts_in_a_folder_that_is_gone() {
+        let state = Arc::new(Mutex::new(DaemonState::default()));
+        let meta = SessionMeta {
+            session_id: "s".into(),
+            project_id: "p".into(),
+            title: "Shell".into(),
+            cwd: std::env::temp_dir().join(format!("reynr-gone-{}", Uuid::new_v4())).to_string_lossy().into_owned(),
+            command: None,
+            worktree_path: None,
+            worktree_branch: None,
+            detected_url: None,
+            status: None,
+            model_args: Vec::new(),
+            folder: None,
+        };
+        let started = spawn_in_daemon(Arc::clone(&state), meta, &[], None, 80, 24);
+        assert_eq!(started, Err("reynr:project-not-found".to_string()));
+        assert!(state.lock().unwrap().sessions.is_empty());
     }
 
     /// `claude` typed into a plain terminal, ended, and typed again.

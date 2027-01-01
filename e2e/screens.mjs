@@ -1288,6 +1288,51 @@ await Promise.all([
     ok("opens in the project's own tab", await until(async () => (await t.calls("read_project_file")).some((a) => a.relPath === "README.md")));
     ok("where it can be edited", await until(() => page.getByRole("button", { name: "Edit", exact: true }).filter({ visible: true }).isVisible()));
   }),
+  // A project folder that was moved: an agent must not start in the home folder instead.
+  test("folder-missing", { setup: `window.__demo.gone = []` }, async (t) => {
+    const { page, ok } = t;
+    const notice = page.locator("[data-folder-missing]");
+    const shop = page.locator('[data-project="p1"]');
+    await t.row("s3").click();
+    ok("nothing to say while it is there", (await notice.count()) === 0);
+    await page.evaluate(() => (window.__demo.gone = ["/Users/me/projects/shop"]));
+    ok("is noticed without doing anything", await until(() => notice.isVisible(), 8000));
+    ok("in the list too", await shop.getByText("Folder is missing").isVisible());
+    ok("says where it was", (await notice.innerText()).includes("/Users/me/projects/shop"));
+    if (pictures) await page.screenshot({ path: join(pictures, "folder-missing.png") });
+    const before = (await t.calls("spawn_session")).length;
+    await shop.getByRole("button", { name: /New task/i }).first().click();
+    await page.waitForTimeout(300);
+    ok("no window for a new task", (await page.locator(".reynr-overlay").count()) === 0);
+    ok("nothing is started", (await t.calls("spawn_session")).length === before);
+    const find = notice.getByRole("button", { name: "Find the folder…" });
+    await find.click();
+    await page.waitForTimeout(200);
+    ok("choosing nothing changes nothing", await notice.isVisible());
+    await page.evaluate(() => (window.__demo.pick = "/Users/me/projects/docs"));
+    await find.click();
+    ok("a folder that is listed is not taken", await until(() => page.getByText("This folder is in the list already").isVisible()));
+    await page.evaluate(() => (window.__demo.pick = "/Users/me/work/store"));
+    await find.click();
+    ok("goes once it was found", await until(async () => (await notice.count()) === 0));
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("reynr.projects.v1")).find((p) => p.id === "p1"));
+    ok("is the same project in the new place", saved.path === "/Users/me/work/store" && saved.name === "store", saved);
+    ok("its tasks are still there", await t.row("s3").isVisible());
+    ok("its workspaces are told", (await t.calls("git_repair_worktrees"))[0]?.projectDir === "/Users/me/work/store");
+  }),
+  // It may go between two looks, just before a task is started.
+  test("folder-missing-start", { setup: `window.__demo.gone = []` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await page.locator('[data-project="p1"]').getByRole("button", { name: /New task/i }).first().click();
+    const overlay = page.locator(".reynr-overlay");
+    await overlay.waitFor();
+    const before = (await t.calls("spawn_session")).length;
+    await page.evaluate(() => (window.__demo.gone = ["/Users/me/projects/shop"]));
+    await page.keyboard.press("Enter");
+    ok("says so", await until(() => page.locator("[data-folder-missing]").isVisible(), 8000));
+    ok("nothing is started", (await t.calls("spawn_session")).length === before);
+  }),
   // A project begins with a repository that is not on this computer yet.
   test("clone", {}, async (t) => {
     const { page, ok } = t;
