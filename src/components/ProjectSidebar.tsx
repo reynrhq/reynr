@@ -46,6 +46,7 @@ export interface ProjectSidebarProps {
   /** Changes when a task finished, which is when the figures move. */
   usageRefresh: number;
   onOpenSettings: () => void;
+  onOpenUsage: () => void;
   /** The tasks still run in the version from before an update. */
   outdated: boolean;
   onRenew: () => void;
@@ -95,6 +96,7 @@ export function ProjectSidebar({
   onToggleNotifications,
   showUsage,
   usageRefresh,
+  onOpenUsage,
   onOpenSettings,
   outdated,
   onRenew,
@@ -645,7 +647,7 @@ export function ProjectSidebar({
       ) : (
         updateInfo && <UpdateNotice lang={lang} info={updateInfo} onUpdate={onUpdate} />
       )}
-      {showUsage && <UsageMeter lang={lang} refresh={usageRefresh} copilots={sessions.filter((s) => replyCli(s.command) === "copilot").map((s) => s.id)} />}
+      {showUsage && <UsageMeter lang={lang} refresh={usageRefresh} onOpen={onOpenUsage} copilots={sessions.filter((s) => replyCli(s.command) === "copilot").map((s) => s.id)} />}
       <div className="px-1.5 py-1 flex items-center gap-0.5 shrink-0">
         <button type="button" onClick={onOpenSettings} className="reynr-icon-btn flex-1 !justify-start">
           <LineIcon name="sliders" />

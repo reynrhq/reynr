@@ -2191,6 +2191,62 @@ await Promise.all([
     await t.look("usage");
   }),
   // A company often has a plan without a limit. Copilot then writes no figure.
+  ...["ko", "en"].map((lang) => {
+    const ko = lang === "ko";
+    return test(`usage-window-${lang}`, { lang, settings: { showUsage: true }, setup: `const now = Date.now(), at = Math.floor(now / 1000), day = 86400000; const l = (minutes, used_percent, ends) => ({ minutes, used_percent, resets_at: at + ends });
+      window.__demo.usage = [{ cli: "claude", at: at - 60, limits: [l(300, 92, 4320), l(10080, 61, 266400)] }, { cli: "codex", at: at - 60, limits: [l(300, 24, 13200), l(10080, 38, 439200)] }];
+      window.__demo.work = { since: now - 80 * day, hours: Array.from({ length: 80 }, (_, i) => ({ at: now - i * day, cli: ["claude", "codex", "omp"][i % 3], turns: (i * 7) % 11, usd: i % 3 === 1 ? 0 : 1.5 })) };` }, async (t) => {
+      await t.page.getByRole("button", { name: ko ? "사용량 자세히 보기" : "Show usage in detail" }).click();
+      const box = t.page.getByRole("dialog");
+      await box.waitFor();
+      t.ok("the amount is of all CLIs in Reynr", await until(async () => /Reynr/.test(await box.innerText()) && (await box.innerText()).includes("$30.00")), await box.innerText());
+      t.ok("it says which CLI gives no amount", (await box.innerText()).includes(ko ? "빠진 CLI: Codex CLI." : "no amount was reported: Codex CLI."), await box.innerText());
+      t.ok("the limit that is nearest comes first", /92%/.test((await box.innerText()).split(ko ? "구독 한도" : "Subscription limits")[0]));
+      t.ok("each limit has its line", (await box.getByRole("meter").count()) === 4);
+      const days = await box.locator("[data-level]").evaluateAll((all) => all.map((e) => ({ level: Number(e.dataset.level), width: e.getBoundingClientRect().width, height: e.getBoundingClientRect().height })));
+      t.ok("the year has a square for each day", days.length > 364 && days.length <= 371 && days.every((d) => d.width > 6 && Math.abs(d.width - d.height) < 1), [days.length, days[0]]);
+      t.ok("only days with work are filled", days.slice(0, 280).every((d) => d.level === 0) && days.slice(-80).filter((d) => d.level > 0).length > 60);
+      const inside = await box.evaluate((e) => [e.scrollWidth - e.clientWidth, e.scrollHeight - e.clientHeight]);
+      t.ok("all of it fits", inside[0] <= 0 && inside[1] <= 0, inside);
+      await t.page.waitForTimeout(300);
+      await t.look("open");
+      await t.page.keyboard.press("Escape");
+      t.ok("Esc closes it", await until(async () => (await box.count()) === 0));
+    });
+  }),
+  // A new user has no limits and no work yet.
+  test("usage-window-empty", { lang: "ko" }, async (t) => {
+    await t.page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+    await t.page.getByRole("dialog").locator("input").fill("사용량");
+    await t.page.keyboard.press("Enter");
+    const box = t.page.getByRole("dialog");
+    t.ok("it says that there is nothing yet", await until(async () => /한도가 아직 없습니다/.test(await box.innerText()) && /다음 지시부터 기록합니다/.test(await box.innerText())), await box.innerText().catch(() => ""));
+    await t.look("open");
+  }),
+  ...[["wide", 1440], ["narrow", 1000]].map(([size, width]) =>
+    test(`box-facts-${size}`, { lang: "ko", width, setup: `window.__demo.model = "Opus 5.6 · high"; window.__demo.meter = { claude: { percent: 42.4, usd: 1.84 } };` }, async (t) => {
+      await chat(t, KO);
+      const pane = t.page.locator('[data-session-pane="s3"]');
+      const meter = pane.locator("[data-meter]"), place = pane.locator("[data-place]");
+      await meter.waitFor();
+      t.ok("it says how full the conversation is", (await meter.innerText()).includes("42%"), await meter.innerText());
+      t.ok("what does not fit is still said at the mouse", /\$1\.84/.test(await meter.getAttribute("title")) && /구독/.test(await meter.getAttribute("title")));
+      if (size === "wide") t.ok("the branch and the changed files are there", await until(async () => /main\s*\+\d/.test(await place.innerText())), await place.innerText());
+      const row = pane.locator(".reynr-composer .reynr-btn-primary").last().locator("..");
+      const edges = await row.evaluate((e) => [e.scrollWidth - e.clientWidth, Math.max(...[...e.children].map((c) => c.getBoundingClientRect().height))]);
+      t.ok("the row stays one line", edges[0] <= 0 && edges[1] <= 33, edges);
+      if (size === "wide") t.ok("folder and cost are shown", (await place.innerText()).includes("shop") && (await meter.innerText()).includes("$1.84"));
+      await t.look("box");
+    })
+  ),
+  // Codex gives no amount, and the box must not make one up.
+  test("box-facts-unknown", { lang: "ko" }, async (t) => {
+    await chat(t, KO);
+    const pane = t.page.locator('[data-session-pane="s3"]');
+    await pane.locator("[data-place]").waitFor();
+    await t.page.waitForTimeout(600);
+    t.ok("nothing is shown that the CLI does not say", (await pane.locator("[data-meter]").count()) === 0);
+  }),
   test("usage-no-limit", { settings: { showUsage: true }, setup: `localStorage.setItem("reynr.copilotPlan.v1", JSON.stringify({ used: "no limit", at: Date.now() / 1000 })); localStorage.setItem("reynr.copilotUsageShown.v1", JSON.stringify({ asked: true })); window.__demo.usage = []; window.__demo.metas[2].command = "copilot";` }, async (t) => {
     const { page, ok } = t;
     ok("it says that there is no limit", await until(() => page.getByText("No limit", { exact: true }).isVisible()));

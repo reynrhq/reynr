@@ -75,7 +75,7 @@ const H={
  clone_repository:async a=>{let i=0;const send=(phase,percent)=>cbs.get(a.onProgress.id)({index:i++,message:{phase,percent}});send('receiving',45);const end=await new Promise(r=>D.endClone=r);if(end)throw end;return a.parent+'/'+a.name},stop_clone:()=>D.endClone?.('reynr:clone-stopped'),
  install_update:async a=>{const send=(m,i)=>cbs.get(a.onProgress.id)({index:i,message:m});send({received:50,total:100},0);await new Promise(r=>D.failUpdate=r);throw 'reynr:update-failed: bad signature'},
  git_ignore_file:a=>{D.large=D.large.filter(f=>f.path!==a.filePath);return null},
- report_info:()=>({os:'macOS 27.2 (aarch64)',git:'git version 2.50.1',clis:[['claude','2.1.355 (Claude Code)']]}),read_usage:()=>window.__demo.usage??[],show_copilot_usage:()=>null,
+ report_info:()=>({os:'macOS 27.2 (aarch64)',git:'git version 2.50.1',clis:[['claude','2.1.355 (Claude Code)']]}),read_usage:()=>window.__demo.usage??[],read_activity:()=>D.work??{since:0,hours:[]},conversation_meter:a=>D.meter?.[a.command]??{percent:null,usd:null},show_copilot_usage:()=>null,
  gh_pr_status:()=>({installed:false,authenticated:false,pr:null}),
  team_board:()=>({requests:[],notes:[],guided:D.guided??[]}),
 };

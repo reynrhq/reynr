@@ -28,6 +28,7 @@ import { ProjectSidebar } from "./components/ProjectSidebar";
 import { QuickPromptsBar } from "./components/QuickPromptsBar";
 import { ConfirmDialog, type Confirmation } from "./components/ConfirmDialog";
 import { ReportDialog } from "./components/ReportDialog";
+import { UsageWindow } from "./components/UsageWindow";
 import { folderAbove } from "./lib/cloneAddress";
 import { CloneDialog } from "./components/CloneDialog";
 import { FolderMissing } from "./components/FolderMissing";
@@ -257,6 +258,7 @@ export default function App() {
   /** The folder a repository goes into, while the popup for it is open. */
   const [cloneInto, setCloneInto] = useState<string | null>(null);
   const [reporting, setReporting] = useState(false);
+  const [usageOpen, setUsageOpen] = useState(false);
   /** What the window for a new task starts with, and the pane it was opened from. */
   const [modalStart, setModalStart] = useState<{ tool: string | null; pane: number } | null>(null);
   const [modalProjectId, setModalProjectId] = useState<string | null>(null);
@@ -1246,7 +1248,7 @@ export default function App() {
   }, []);
 
   const dialogOpen =
-    cloneInto !== null || installDialog !== null || renewing || updating || reporting || settingsTab !== null || paletteOpen || modalProjectId !== null || sessionDialog !== null || confirmation !== null;
+    cloneInto !== null || installDialog !== null || renewing || updating || reporting || usageOpen || settingsTab !== null || paletteOpen || modalProjectId !== null || sessionDialog !== null || confirmation !== null;
 
   const git = useGitStatus(inspectedPath, gitRefreshTick, (path, isGitRepo, branch) => {
     // An isolated workspace has its own branch; the sidebar shows the project's.
@@ -1838,6 +1840,7 @@ export default function App() {
         setRightTab,
         setModalProjectId,
         setReporting,
+        openUsage: () => setUsageOpen(true),
         setSettingsTab,
         setActiveProjectId,
         handleAddProject,
@@ -1947,6 +1950,7 @@ export default function App() {
           onInstallCli={setInstallDialog}
           showUsage={settings.showUsage}
           usageRefresh={sessions.filter((s) => s.status === "working").length}
+          onOpenUsage={() => setUsageOpen(true)}
           onOpenSettings={() => setSettingsTab(outdated ? "general" : "look")}
           outdated={outdated && sessions.length > 0}
           onRenew={() => setRenewing(true)}
@@ -2443,6 +2447,8 @@ export default function App() {
                       sessionId={s.id}
                       cli={cli}
                       cwd={s.cwd}
+                      project={projects.find((p) => p.id === s.projectId)?.name ?? null}
+                      git={git.path === s.cwd ? { branch: git.isRepo ? git.branch : null, changed: git.files.length } : null}
                       status={s.status}
                       statusMessage={s.statusMessage ?? undefined}
                       agentBusy={isFolderBusy(s.cwd)}
@@ -3089,6 +3095,14 @@ export default function App() {
       )}
       {updating && updateInfo && (
         <UpdateDialog lang={settings.language} info={updateInfo} sessions={sessions} onClose={() => setUpdating(false)} />
+      )}
+      {usageOpen && (
+        <UsageWindow
+          lang={settings.language}
+          refresh={sessions.filter((s) => s.status === "working").length}
+          copilots={sessions.filter((s) => replyCli(s.command) === "copilot").map((s) => s.id)}
+          onClose={() => setUsageOpen(false)}
+        />
       )}
       {reporting && <ReportDialog lang={settings.language} onClose={() => setReporting(false)} />}
       {renewing && (

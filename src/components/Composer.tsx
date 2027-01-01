@@ -2,6 +2,7 @@ import { focusChoices } from "../lib/useChoiceKeys";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronIcon, LineIcon } from "./Icons";
 import { PictureView } from "./PictureView";
+import { TaskMeter, TaskPlace, type FolderState } from "./TaskFacts";
 import { insertPaths, pathInMessage, takePaths, writeInMessage } from "../lib/drop";
 import { openMenuAbove } from "../lib/contextMenu";
 import { bestFiles, mentionAt, type Mention } from "../lib/mention";
@@ -60,6 +61,11 @@ export interface ComposerProps {
   cli: ReplyCli;
   /** Where the agent works. */
   cwd: string;
+  /** The name of the project it belongs to. */
+  project: string | null;
+  git: FolderState | null;
+  /** The conversation that the chat shows. */
+  conversation: string | null;
   /** What was sent before in this conversation, the last one first. */
   earlier: string[];
   status: AgentStatus;
@@ -100,6 +106,9 @@ export function Composer({
   sessionId,
   cli,
   cwd,
+  project,
+  git,
+  conversation,
   earlier,
   status,
   asked,
@@ -833,7 +842,9 @@ export function Composer({
               <ChevronIcon open className="w-2.5 h-2.5 shrink-0" />
             </button>
           )}
+          <TaskPlace lang={lang} cwd={cwd} project={project} known={git} status={status} front={inFront} />
           <span className="flex-1" />
+          <TaskMeter lang={lang} sessionId={sessionId} cli={cli} cwd={cwd} conversation={conversation} status={status} front={inFront} />
           {suggestion && (
             <button
               type="button"

@@ -241,7 +241,7 @@ fn shown_file(task: &str) -> Option<PathBuf> {
     is_plain_id(task).then(|| endpoint_file_path().with_file_name("shown").join(task))
 }
 
-fn is_plain_id(id: &str) -> bool {
+pub fn is_plain_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
@@ -315,6 +315,7 @@ pub fn forget_shown(task: Option<&str>) {
     let _ = match task {
         Some(task) => {
             let _ = model_file(task).map(fs::remove_file);
+            crate::spending::forget_meter(task);
             shown_file(task).map(fs::remove_file)
         }
         None => Some(fs::remove_dir_all(endpoint_file_path().with_file_name("shown"))),
@@ -346,6 +347,10 @@ pub fn run_usage_command() -> i32 {
     if let Ok(task) = std::env::var("REYNR_TASK") {
         note_shown(&task, &status);
         note_model(&task, &status);
+        crate::spending::note_meter(&task, &crate::spending::claude_meter(&status));
+        if let (Some(id), Some(usd)) = (status["session_id"].as_str(), status["cost"]["total_cost_usd"].as_f64()) {
+            crate::spending::note_claude(id, usd);
+        }
     }
     let limits = claude_limits(&status);
     if !limits.is_empty() {

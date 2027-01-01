@@ -9,6 +9,7 @@ import { promptSession } from "../lib/tauri";
 import { endPictures, smallPicture } from "../lib/pictures";
 import { ChatFind } from "./ChatFind";
 import { PictureView } from "./PictureView";
+import type { FolderState } from "./TaskFacts";
 import { isFindKey } from "../lib/shortcuts";
 import { CopyButton, Markdown } from "./Markdown";
 import { cliName } from "../lib/clis";
@@ -58,6 +59,8 @@ export interface ChatPaneProps {
   sessionId: string;
   cli: ReplyCli;
   cwd: string;
+  project: string | null;
+  git: FolderState | null;
   status: AgentStatus;
   statusMessage?: string;
   /** An agent is changing this folder. */
@@ -104,6 +107,8 @@ export default function ChatPane({
   sessionId,
   cli,
   cwd,
+  project,
+  git,
   status,
   statusMessage,
   agentBusy,
@@ -823,6 +828,9 @@ export default function ChatPane({
         sessionId={sessionId}
         cli={cli}
         cwd={cwd}
+        project={project}
+        git={git}
+        conversation={replies?.id ?? null}
         earlier={earlier}
         status={status}
         asked={[...pending.map((m) => m.text), ...(latest ? [latest.prompt] : [])]}

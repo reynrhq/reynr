@@ -1611,6 +1611,28 @@ fn began_elsewhere(command: &str, root: &Path, id: &str) -> Option<PathBuf> {
     files.into_iter().find(|p| conversation_id(p).as_deref() == Some(id) && p.is_file())
 }
 
+/// The conversations of this folder that were written since then, in ms, with the file of each.
+pub fn written_since(command: &str, folder: &Path, since: u64) -> Vec<(String, PathBuf)> {
+    let since = SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(since);
+    let Some((_, files, _)) = conversations(command, &folder.to_string_lossy(), None) else { return Vec::new() };
+    let written = |p: &PathBuf| fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|at| at >= since);
+    files.into_iter().filter(written).filter_map(|p| Some((conversation_id(&p)?, p))).collect()
+}
+
+pub fn file_of(command: &str, cwd: &str, id: &str) -> Option<PathBuf> {
+    let (_, files, _) = conversations(command, cwd, Some(id))?;
+    files.into_iter().find(|p| conversation_id(p).as_deref() == Some(id))
+}
+
+pub fn end_of_file(path: &Path, size: u64) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(size))).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn add_helpers(command: &str, root: &Path, path: &Path, replies: &mut Replies) {
     let Some(turn) = replies.turns.last_mut() else { return };
     let since = turn.at.clone().unwrap_or_default();

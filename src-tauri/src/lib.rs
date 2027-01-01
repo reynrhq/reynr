@@ -22,6 +22,7 @@ mod osc;
 mod pty;
 mod replies;
 mod report;
+mod spending;
 mod symbols;
 mod update;
 mod usage;
@@ -328,6 +329,8 @@ pub fn run() {
             daemon_client::team_board,
             usage::read_usage,
             usage::shown_model,
+            spending::read_activity,
+            spending::conversation_meter,
             usage::show_copilot_usage,
             daemon_client::shutdown_daemon,
             daemon_client::daemon_outdated,

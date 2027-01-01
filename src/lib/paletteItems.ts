@@ -33,6 +33,7 @@ export interface PaletteContext {
   setRightTab: (tab: RightTab) => void;
   setModalProjectId: (id: string) => void;
   setReporting: (on: boolean) => void;
+  openUsage: () => void;
   setSettingsTab: (tab: "look") => void;
   setActiveProjectId: (id: string) => void;
   openSession: (session: TerminalSession) => void;
@@ -65,6 +66,7 @@ export function paletteItems({
   setRightTab,
   setModalProjectId,
   setReporting,
+  openUsage,
   setSettingsTab,
   setActiveProjectId,
   openSession,
@@ -103,6 +105,14 @@ export function paletteItems({
     label: isKo ? "GitHub에서 받기" : "Get from GitHub",
     keywords: "git clone repository github gitlab download project 저장소 클론",
     onSelect: cloneProject,
+  });
+
+  items.push({
+    id: "act-usage",
+    group: isKo ? "빠른 실행" : "Quick Actions",
+    label: isKo ? "사용량 보기" : "Show usage",
+    keywords: "usage limit cost spending activity subscription 한도 금액 비용 활동",
+    onSelect: openUsage,
   });
 
   items.push({
