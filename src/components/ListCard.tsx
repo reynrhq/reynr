@@ -97,6 +97,8 @@ export function ListCard({
   /** A press that was meant for what stood here must not take what came in its place. */
   const justTurned = () => Date.now() - turnedAt.current < TURNED_MS;
   const cardRef = useRef<HTMLElement | null>(null);
+  /** What still goes through the list when it is closed must not press another key: in its empty box Claude Code leaves the conversation at ←. */
+  const openings = useRef(0);
   const start = isStartQuestion(list);
   const titleBefore = useRef(list.title);
   useEffect(() => {
@@ -208,10 +210,12 @@ export function ListCard({
     if (!menu) countFromSeen();
   }, [standing]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const opening = openings.current;
   const terminal = {
     read,
-    press: (key: ListKey, times = 1) =>
-      writeSession(
+    press: async (key: ListKey, times = 1) => {
+      if (opening !== openings.current) throw new Error("closed");
+      await writeSession(
         sessionId,
         (key === "up" || key === "down"
           ? arrowKey(sessionId, key)
@@ -219,7 +223,8 @@ export function ListCard({
             ? arrowKey(sessionId, "up").replace("A", key === "right" ? "C" : "D")
             : { enter: "\r", session: "s", pageUp: "\x1b[5~", pageDown: "\x1b[6~" }[key]
         ).repeat(times)
-      ),
+      );
+    },
     // Copilot draws its list anew for each step. No two models have the same name, as conversations can.
     strides: cli === "copilot" && list.title === "Select model",
   };
@@ -268,6 +273,7 @@ export function ListCard({
     if (closed) return;
     // Esc now would come between the command and its Enter.
     if (!early) {
+      openings.current++;
       closeList(sessionId, cli);
       if (cli === "omp") void leave();
     }
