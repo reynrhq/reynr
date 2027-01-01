@@ -10,8 +10,8 @@ import { useDialog } from "../lib/useDialog";
 /** So many of each kind are drawn. The search finds the others. */
 const SHOWN = 60;
 const DONE_MS = 15_000;
-/** On the way to the menu at the side the pointer passes other branches. */
-const POINT_MS = 120;
+/** On the way to the menu at the side the pointer passes other branches. Only then they wait. */
+const PASSING_MS = 120;
 const WIDTH = 300;
 const SIDE_WIDTH = 230;
 
@@ -188,6 +188,7 @@ function Panel({ lang, at, data, failed, look, why, stopped, changedCount, onClo
   const [picked, setPicked] = useState<{ branch: GitBranch; top: number } | null>(null);
   useEffect(() => setPicked(null), [query]);
   const pointing = useRef<{ row: Element | null; timer: number }>({ row: null, timer: 0 });
+  const pointer = useRef({ x: 0, y: 0 });
   const stopPointing = () => {
     window.clearTimeout(pointing.current.timer);
     pointing.current = { row: null, timer: 0 };
@@ -243,15 +244,21 @@ function Panel({ lang, at, data, failed, look, why, stopped, changedCount, onClo
   /** Only when the pointer moves: rows also come under it by typing or scrolling. */
   const point = (e: React.PointerEvent) => {
     if (e.pointerType === "touch") return;
+    const right = e.clientX - pointer.current.x, down = Math.abs(e.clientY - pointer.current.y);
+    pointer.current = { x: e.clientX, y: e.clientY };
     const row = (e.target as Element).closest<HTMLElement>("button");
-    if (!row || row === pointing.current.row) return;
+    const toTheSide = picked !== null && right > 0 && right * 2 > down;
+    // Still on its way: it has not stopped at this one.
+    if (!row || (row === pointing.current.row && !(toTheSide && pointing.current.timer))) return;
     stopPointing();
     const open = () => {
+      pointing.current.timer = 0;
       const b = data?.branches.find((x) => x.name === row.dataset.branch && x.kind === row.dataset.kind);
       if (b) openSide(b, row, false);
       else setPicked(null);
     };
-    pointing.current = { row, timer: window.setTimeout(open, POINT_MS) };
+    pointing.current = { row, timer: toTheSide ? window.setTimeout(open, PASSING_MS) : 0 };
+    if (!toTheSide) open();
   };
   const isPicked = (b: GitBranch) => picked?.branch.name === b.name && picked.branch.kind === b.kind;
   const note = picked && data ? branchNote(picked.branch, data, lang) : null;
@@ -376,7 +383,7 @@ function Panel({ lang, at, data, failed, look, why, stopped, changedCount, onClo
           aria-label={picked.branch.name}
           data-branch-side
           style={{ left: sideLeft, top: sideTop, width: SIDE_WIDTH, minWidth: 0 }}
-          className="reynr-popover reynr-menu"
+          className="reynr-popover reynr-menu animate-none!"
           onKeyDown={(e) => {
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();

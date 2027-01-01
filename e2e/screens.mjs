@@ -1993,7 +1993,7 @@ await Promise.all([
           if (open) { if (/\\x1b[\\[O]A/.test(d)) at = Math.max(0, at - 1); else if (/\\x1b[\\[O]B/.test(d)) at = Math.min(2, at + 1); else if (/\\x1b[\\[O]C/.test(d)) level = Math.min(3, level + 1); else if (/\\x1b[\\[O]D/.test(d)) level = Math.max(0, level - 1);
             else if (d === "\\r" || d === "s") { set = [at, level]; window.__how = d; open = false; } else if (d === "\\x1b") open = false; }
           else if (d === "\\x1b[Z") m = (m + 1) % 3;
-          setTimeout(draw, 20); } return r; };` }, async (t) => {
+          setTimeout(draw, d === "\\x1b" && window.__late || 20); } return r; };` }, async (t) => {
     const { page, ok } = t;
     await chat(t, EN);
     const box = page.locator(".reynr-composer").filter({ visible: true });
@@ -2013,6 +2013,19 @@ await Promise.all([
     await until(async () => !(await menu.isVisible()), 4);
     ok("Esc changes nothing", (await now()).slice(0, 2).join() === "Default (recommended),Medium", await now());
     ok("and the cursor is in the box", await until(() => page.evaluate(() => document.activeElement?.tagName === "TEXTAREA" && !!document.activeElement.closest(".reynr-composer")), 4));
+    // Right after it was closed the terminal still shows the list. The press was lost then.
+    for (const late of [250, 120]) {
+      await page.evaluate((ms) => { window.__late = ms; }, late);
+      await open();
+      await page.keyboard.press("Escape");
+      await until(async () => !(await menu.isVisible()), 4);
+      await button.click();
+      ok(`it opens again at once, with the list still there for ${late} ms`, await until(async () => (await menu.locator("[data-choice]").count()) === 3, 5), await page.locator(".reynr-composer").filter({ visible: true }).innerText());
+      await page.waitForTimeout(600);
+      await page.keyboard.press("Escape");
+      await until(async () => !(await menu.isVisible()), 4); await page.waitForTimeout(900);
+    }
+    await page.evaluate(() => { window.__late = 0; });
     await open();
     await menu.locator("[data-choice]").nth(2).click();
     ok("a press takes a model", await until(async () => (await now()).join() === "Haiku,Medium,\r", 5), await now());
@@ -3560,6 +3573,39 @@ await Promise.all([
     await top.click();
     await row("main").waitFor();
     ok("the remote is not asked again at once", (await t.calls("git_look")).length === 1);
+  }),
+  // The rows did nothing for a quarter of a second, and nothing at all while the pointer moved on.
+  test("branch-menu-quick", { setup: `const id = (x) => x.repeat(40), sync = { remote: true, upstream: "origin/main", ahead: 0, behind: 0 };
+      __demo.look = () => Promise.resolve(null);
+      __demo.branches = () => ({ root: __demo.P, head: id("b"), doing: null, sync, folders: [{ root: __demo.P, head: id("b"), branch: "main" }],
+        branches: ["branch", "remote"].flatMap((kind) => Array.from({ length: 200 }, (_, i) => ({ name: (kind === "remote" ? "origin/" : "") + (i ? "feature/" + i : "main"), kind, id: id("b"), mine: false }))) });` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s1").click();
+    await page.locator("[data-branch-button]").click();
+    const menu = page.getByRole("menu", { name: "Branches and Git actions" }), side = page.locator("[data-branch-side]");
+    await menu.locator('[data-branch="feature/8"]').waitFor();
+    await page.waitForTimeout(400);
+    await page.evaluate(() => {
+      window.__took = [];
+      document.addEventListener("pointermove", (e) => {
+        const row = e.target.closest?.("[data-branch]"), t0 = performance.now();
+        if (!row || row === window.__row) return;
+        window.__row = row;
+        const look = () => (document.querySelector("[data-branch-side]")?.getAttribute("aria-label") === row.dataset.branch ? window.__took.push(Math.round(performance.now() - t0)) : performance.now() - t0 < 1000 && requestAnimationFrame(look));
+        requestAnimationFrame(look);
+      }, true);
+    });
+    const at = async (n) => { const b = await menu.locator(`[data-branch="${n}"]`).boundingBox(); return [b.x + 60, b.y + b.height / 2]; };
+    for (const n of [1, 2, 3, 4, 5, 6]) await page.mouse.move(...(await at(`feature/${n}`)));
+    await page.waitForTimeout(300);
+    const took = await page.evaluate(() => window.__took);
+    ok("each branch opens at once, also while the pointer goes on", took.length === 6 && Math.max(...took) <= 90, took);
+    const lit = await menu.locator('[data-branch="feature/6"]').evaluate((e) => getComputedStyle(e).backgroundColor);
+    ok("the row is marked", lit !== "rgba(0, 0, 0, 0)", lit);
+    // To the last entry at the side, over the branches below.
+    const from = await at("feature/6"), to = await side.getByRole("menuitem").last().boundingBox();
+    await page.mouse.move(to.x + 30, to.y + 10, { steps: 12 });
+    ok("the way to the side does not change it", (await side.getAttribute("aria-label")) === "feature/6", [from, await side.getAttribute("aria-label")]);
   }),
   test("branch-menu-offline", { setup: `const sync = { remote: true, upstream: "origin/main", ahead: 0, behind: 0 };
       __demo.look = () => Promise.reject("fatal: unable to access");

@@ -337,6 +337,7 @@ body:has(.reynr-overlay) .reynr-notices {
   outline: none;
 }
 
+.reynr-menu button:enabled:hover,
 .reynr-menu button:focus {
   background: var(--color-zinc-800);
   color: var(--color-zinc-50);
