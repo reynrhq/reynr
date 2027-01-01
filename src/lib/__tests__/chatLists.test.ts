@@ -9,8 +9,8 @@ const HERE = /\/model|\/effort|\/resume|effort|models|roles|levels|trust|auto$|n
 
 describe("what is chosen in the chat", () => {
   it("is the model, how much it thinks and earlier conversations", () => {
-    for (const c of ["/model", "/models", "/model opus", "/effort", "/effort high", "/resume", "/continue"]) expect(opensInChat(c), c).toBe(true);
-    for (const c of ["/config", "/switch", "/plugin", "/theme", "/memory", "/models-x", "/rename", "/login", "!ls", ""]) expect(opensInChat(c), c).toBe(false);
+    for (const c of ["/model", "/models", "/model opus", "/effort", "/effort high", "/resume", "/continue", "/remote-control"]) expect(opensInChat(c), c).toBe(true);
+    for (const c of ["/config", "/switch", "/plugin", "/theme", "/memory", "/models-x", "/rename", "/login", "/remote", "!ls", ""]) expect(opensInChat(c), c).toBe(false);
   });
   for (const name of Object.keys(screens)) {
     const list = read(name);

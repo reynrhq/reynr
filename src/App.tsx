@@ -2829,7 +2829,7 @@ export default function App() {
         />
       )}
       {dialogSession && sessionDialog?.kind === "remote" && (
-        <RemoteDialog lang={settings.language} session={dialogSession} onClose={closeSessionDialog} onFailed={(err) => showNotice(tr(settings.language, "보내지 못했습니다", "Not sent"), err, "error")} />
+        <RemoteDialog lang={settings.language} session={dialogSession} works={() => sessionsRef.current.find((s) => s.id === dialogSession.id)?.status === "working"} onClose={closeSessionDialog} onFailed={(err) => showNotice(tr(settings.language, "보내지 못했습니다", "Not sent"), err, "error")} />
       )}
 
       {/* Command Palette (⌘K / Ctrl+K) */}

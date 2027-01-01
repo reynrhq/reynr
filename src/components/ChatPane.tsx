@@ -4,7 +4,7 @@ import { Composer, writeMessage } from "./Composer";
 import { LineIcon, StatusMark } from "./Icons";
 import { canTakeBack, takeWaiting } from "../lib/waitingMessages";
 import { forkArgs } from "../lib/forkAt";
-import type { OpenFile } from "../lib/places";
+import { openPlaceMenu, urlMenu, type OpenFile } from "../lib/places";
 import { promptSession } from "../lib/tauri";
 import { endPictures, smallPicture } from "../lib/pictures";
 import { ChatFind } from "./ChatFind";
@@ -27,7 +27,7 @@ import { readQuestion } from "../lib/cliQuestion";
 import { isStartQuestion, useCliList } from "../lib/useCliList";
 import { forgetPlace, keepPlace, wayBack } from "../lib/chatPlace";
 import { sendNow } from "../lib/sendNow";
-import { awayConversation, isSaid, placed, resultText, stoppedText, useCommandNotes, watchCommand, type CommandNote } from "../lib/commandNotes";
+import { awayConversation, isSaid, placed, remoteAddress, resultText, stoppedText, useCommandNotes, watchCommand, type CommandNote } from "../lib/commandNotes";
 import { isEmpty } from "../lib/renew";
 import { noteTakenBack, withoutTakenBack } from "../lib/takenBack";
 import { whyStopped } from "../lib/failure";
@@ -1044,6 +1044,11 @@ function CommandNotes({ lang, cli, notes, onShowTerminal, onBring }: { lang: UiL
           : n.silent
             ? tr(lang, "명령을 보냈습니다. 결과는 터미널에서 볼 수 있습니다.", "Sent. The result is in the terminal.")
             : resultText(lang, n)}
+        {remoteAddress(n.result) && (
+          <button type="button" data-remote-address onClick={(e) => openPlaceMenu(e, remoteAddress(n.result)!, urlMenu(lang, remoteAddress(n.result)!))} className="ml-1.5 text-left text-zinc-200 underline underline-offset-2 break-all">
+            {remoteAddress(n.result)}
+          </button>
+        )}
         {n.silent && (
           <button type="button" onClick={onShowTerminal} className="ml-2 text-zinc-200 hover:underline">
             {tr(lang, "터미널 보기", "Show the terminal")}

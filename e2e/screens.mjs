@@ -2102,6 +2102,43 @@ await Promise.all([
     if (process.env.TIMES) console.log(`     page-sent took ${Date.now() - from} ms`);
     ok("Close closes it, also when that takes two keys, and presses no more", gone && (await page.evaluate(() => window.__keys.filter((k) => k === "\x1b").length)) === 2, { took: Date.now() - from, open: await said.count(), keys: await page.evaluate(() => window.__keys) });
   }),
+  // As Claude Code draws it with a subscription: on, its menu, and off.
+  ...[["remote-en", EN], ["remote-ko", KO]].map(([name, names]) => test(name, { lang: names === KO ? "ko" : undefined, setup: `const quick = window.__TAURI_INTERNALS__.invoke; const rule = "─".repeat(60), url = "https://claude.ai/code/session_01TEST"; window.__keys = [];
+    let said = [], page = null, at = 2; const choices = ["Disconnect this session", "Show QR code   Scan with your phone to open this session", "Continue"];
+    const draw = () => window.__demo.out("s3", "\\x1b[2J\\x1b[H" + [...said, ...(page === "menu" ? ["▔".repeat(60), "  Remote Control", "", "  This session is available in the Claude mobile app and at", "  " + url + ".", "", ...choices.map((c, i) => (i === at ? "  ❯ " : "    ") + c), "", "  ↑/↓ to navigate · enter to select · esc to close"] : page === "code" ? ["▔".repeat(60), "  Remote Control", "", "  ██ ▄▄▄ █▀█ ██", "  ██ █ █ ▄▀▄ ██", "", "  ❯ Back", "", "  enter to select · esc to close"] : [rule, "❯ ", rule])].join("\\r\\n"));
+    window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => {
+      if (c === "prompt_session") { said.push("❯ " + a.text, ""); setTimeout(() => { if (said.some((l) => l.includes("is active"))) { page = "menu"; at = 2; } else said.push("  /remote-control is active · Continue here, on your phone, or at", "  " + url, ""); draw(); }, 900); draw(); return null; }
+      if (c === "write_session" && a.sessionId === "s3" && !a.data.startsWith("\\x1b[?")) { window.__keys.push(a.data); if (/^\\x1b.A$/.test(a.data)) at = Math.max(0, at - 1); if (/^\\x1b.B$/.test(a.data)) at = Math.min(2, at + 1); if (a.data === "\\x1b") page = null; if (a.data === "\\r" && page === "menu") { if (at === 0) { said[said.length - 1] = "  ⎿  Remote Control disconnected."; said.push(""); } page = at === 1 ? "code" : null; } setTimeout(draw, 20); return null; }
+      return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t, ko = names === KO;
+    await chat(t, names);
+    const box = page.getByRole("textbox", { name: names.box }).filter({ visible: true });
+    const send = async () => { await box.fill("/remote-control "); await box.press("Enter"); };
+    const text = () => page.locator(".reynr-chat").filter({ visible: true }).innerText();
+    await send();
+    const address = page.locator("[data-remote-address]").filter({ visible: true });
+    ok("the chat says that it is on", await until(async () => (ko ? /원격 연결을 켰습니다/ : /Remote control is on/).test(await text()) && (await address.count()) === 1, 8), (await text()).slice(-300));
+    ok("and does not lead to the terminal for it", !(ko ? /터미널 보기/ : /Show the terminal/).test(await text()));
+    await address.click();
+    ok("the address opens in the browser or is copied", await until(() => page.getByRole("menuitem", { name: ko ? "브라우저에서 열기" : "Open in browser" }).isVisible(), 3));
+    await t.look("on");
+    await page.keyboard.press("Escape");
+    await send();
+    const card = page.locator("[data-list-card]");
+    ok("pressed again its menu is in the chat", await until(async () => (await card.locator("li").count()) === 3, 6), await text());
+    await t.look("menu");
+    await page.waitForTimeout(600);
+    await card.getByRole("button", { name: ko ? /QR 코드 보기/ : /Show QR code/ }).click();
+    ok("its code is left to the terminal", await until(async () => (await page.locator("[data-open-in-terminal]").filter({ visible: true }).count()) === 1 && (await card.count()) === 0, 6));
+    await page.locator("[data-open-in-terminal]").filter({ visible: true }).getByRole("button", { name: ko ? "닫기" : "Close", exact: true }).click();
+    await until(async () => (await page.locator("[data-open-in-terminal]").count()) === 0, 10);
+    await page.waitForTimeout(1200);
+    await send();
+    await until(async () => (await card.locator("li").count()) === 3, 6);
+    await page.waitForTimeout(600);
+    await card.getByRole("button", { name: ko ? /연결 끊기/ : /Disconnect/ }).click();
+    ok("and that it is off", await until(async () => (ko ? /원격 연결을 끊었습니다/ : /Remote Control disconnected/).test(await text()), 8), [(await text()).slice(-300), await page.evaluate(() => window.__keys)]);
+  })),
   // A page that the chat does not show is only named, with a button to the terminal.
   test("page", { setup: `let open = true, tab = 0, at = 0; const tabs = ["Status", "Config"]; const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + "▔".repeat(60) + "\\r\\n  Settings  " + tabs.map((n, i) => (i === tab ? "\\x1b[7m " + n + " \\x1b[27m" : " " + n + " ")).join(" ") + "\\r\\n\\r\\n" + ["Show tips", "Verbose"].map((n, i) => (at === i + 1 ? "  ❯ " : "    ") + n.padEnd(24) + "on").join("\\r\\n") + "\\r\\n\\r\\n  " + (at ? "↑/↓ to navigate · space to toggle" : "↓ to navigate · ←/→ to switch") + " · esc to close" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60)); window.__demo.screens.s3 = draw(); window.__open = () => { open = true; at = 0; window.__demo.out("s3", draw()); };
     const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { if (a.data === "\\x1b") open = false; else if (/^\\x1b.C$/.test(a.data)) tab = 1; else if (/^\\x1b.B$/.test(a.data)) at++; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {

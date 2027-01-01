@@ -1,19 +1,23 @@
 import { remoteCommand } from "../lib/clis";
+import { watchCommand } from "../lib/commandNotes";
 import type { TerminalSession } from "../lib/sessions";
 import type { UiLanguage } from "../lib/settings";
 import { submitPrompt } from "../lib/tauri";
-import { replyCli } from "../lib/terminalText";
+import { replyCli, screenLines } from "../lib/terminalText";
 import { useDialog } from "../lib/useDialog";
 
 /** Turns on the CLI's own remote access. Reynr opens no port and sees none of the traffic. */
 export function RemoteDialog({
   lang,
   session,
+  works,
   onClose,
   onFailed,
 }: {
   lang: UiLanguage;
   session: TerminalSession;
+  /** Whether the agent works now. */
+  works: () => boolean;
   onClose: () => void;
   onFailed: (error: string) => void;
 }) {
@@ -64,8 +68,8 @@ export function RemoteDialog({
         </ul>
         <p className="text-xs text-zinc-400 leading-relaxed">
           {isKo
-            ? `터미널에 ${remote.command}를 입력합니다. 연결 주소와 확인 질문은 터미널에 나옵니다.${claude ? " claude.ai 구독 로그인이 필요합니다." : ""}`
-            : `This types ${remote.command} into the terminal, where the link and any question appear.${claude ? " It needs a claude.ai subscription login." : ""}`}
+            ? `터미널에 ${remote.command}를 입력합니다. ${claude ? "연결 주소는 채팅에도 나옵니다." : "연결 주소와 확인 질문은 터미널에 나옵니다."}${claude ? " claude.ai 구독 로그인이 필요합니다." : ""}`
+            : `This types ${remote.command} into the terminal${claude ? ". The chat shows the link too." : ", where the link and any question appear."}${claude ? " It needs a claude.ai subscription login." : ""}`}
         </p>
         <div className="flex items-center justify-end gap-2">
           {busy && (
@@ -85,7 +89,13 @@ export function RemoteDialog({
             autoFocus
             disabled={busy}
             onClick={() => {
-              submitPrompt(session.id, remote.command).catch((err) => onFailed(String(err)));
+              const cli = replyCli(session.command)!;
+              const before = screenLines(session.id);
+              submitPrompt(session.id, remote.command).then(
+                // The chat says what became of it, as of one that was written there.
+                () => void watchCommand(session.id, cli, remote.command, null, before, works, false, false, "", Date.now()),
+                (err) => onFailed(String(err))
+              );
               onClose();
             }}
             className="reynr-btn-primary"
