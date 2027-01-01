@@ -47,6 +47,8 @@ export interface HistoryPanelProps {
   onOpen: (path: string, checkpoint: CheckpointCompare) => void;
   /** Opens a file that changed since the last commit. */
   onOpenNow: (path: string) => void;
+  /** Opens the place where a commit is made. */
+  onCommit: () => void;
   onSaved: (cp: GitCheckpoint) => void;
   onNotice: (title: string, body: string) => void;
   /** Agents that can still be told about an undo. */
@@ -66,6 +68,7 @@ export function HistoryPanel({
   active,
   onOpen,
   onOpenNow,
+  onCommit,
   onSaved,
   onNotice,
   agents,
@@ -147,7 +150,7 @@ export function HistoryPanel({
     setBusy(false);
   };
 
-  const gitActions = useGitActions({ lang, root, graph: view === "graph" ? graph : null, busy, agentBusy, act, agent: agents[0] ?? null, onWritten, onOpenNow });
+  const gitActions = useGitActions({ lang, root, graph: view === "graph" ? graph : null, busy, agentBusy, act, agent: agents[0] ?? null, onWritten, onOpenNow, changed: git.files.length, onCommit });
 
   const backedUp = isKo ? "직전 상태는 체크포인트로 저장했습니다." : "The previous state was saved as a checkpoint.";
   const nameOf = (cp: GitCheckpoint) => (cp.turn ? turnTitle(cp.turn, isKo) : displayCheckpointLabel(lang, cp.label));
@@ -280,7 +283,7 @@ export function HistoryPanel({
             focus={focus}
             onMissing={() => entries?.some((e) => e.ref_name === focus?.refName) && setView("list")}
             onMore={() => setLimit((n) => n + MORE_COMMITS)}
-            onOpenNow={onOpenNow}
+            onCommit={onCommit}
             menu={gitActions.menu}
           />
         )

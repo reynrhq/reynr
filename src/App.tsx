@@ -1130,6 +1130,12 @@ export default function App() {
     );
   });
   const changedCount = git.files.length;
+  /** Where a commit is made, with the cursor in its message. */
+  const openCommit = () => {
+    setRightTab("git");
+    setRightOpen(true);
+    focusWhenShown("[data-commit-message]");
+  };
   /** Counts the times that the graph was asked for, whichever view of the history was used last. */
   const [graphRequest, setGraphRequest] = useState(0);
 
@@ -1654,11 +1660,7 @@ export default function App() {
               changedCount={changedCount}
               agentBusy={isFolderBusy(inspectedProject.path)}
               onChanged={() => setGitRefreshTick((n) => n + 1)}
-              onCommit={() => {
-                setRightTab("git");
-                setRightOpen(true);
-                focusWhenShown("[data-commit-message]");
-              }}
+              onCommit={openCommit}
               onConflict={() => {
                 setGraphRequest((n) => n + 1);
                 setRightTab("history");
@@ -2619,6 +2621,7 @@ export default function App() {
                   }
                   onOpen={(path, checkpoint) => fileTabs.open(path, "diff", undefined, checkpoint)}
                   onOpenNow={(path) => fileTabs.open(path, "diff")}
+                  onCommit={openCommit}
                   onSaved={(cp) => setHistoryFocus({ refName: cp.ref_name })}
                   onNotice={showNotice}
                   agents={sessions

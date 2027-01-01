@@ -509,6 +509,17 @@ await Promise.all([
     await box.press("ArrowDown");
     await box.press("Enter");
     t.ok("the path is written, in quotes when it has a space", (await box.inputValue()) === 'look at "src/my cart.md" ', await box.inputValue());
+    // All of it is selected before the next frame: the cursor was put back then, and Delete deleted nothing.
+    await box.fill("");
+    await box.pressSequentially("look at @cart.");
+    await until(async () => (await rows.count()) === 2);
+    const kept = await box.evaluate(async (e) => {
+      e.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      e.select();
+      for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+      return [e.value, e.selectionStart, e.selectionEnd];
+    });
+    t.ok("what is selected right after that stays selected", kept[0].includes("cart") && kept[1] === 0 && kept[2] === kept[0].length, kept);
     // Enter comes before the files of the whole word are there.
     await box.fill("");
     await box.pressSequentially("look at @");
@@ -3147,7 +3158,7 @@ await Promise.all([
     // The WebKit of the Mac on GitHub ends each with a line break.
     const items = async () => (await menu.getByRole("menuitem").allInnerTexts()).map((x) => x.trim());
     const openRow = async (x) => { await row(x).click({ button: "right" }); await until(() => menu.isVisible(), 3); };
-    ok("says where it is and what waits on both sides", /main/.test(await bar.innerText()) && /Pull 1/.test(await bar.innerText()) && /Push 2/.test(await bar.innerText()), await bar.innerText());
+    ok("says where it is and what waits on both sides", /main/.test(await bar.innerText()) && /Update 1/.test(await bar.innerText()) && /Push 2/.test(await bar.innerText()), await bar.innerText());
     await openRow("Show the price with tax");
     const other = await items();
     ok("a commit of another branch can be joined in every way", ["Switch to feature/pay", "New branch from here…", "Cherry-pick this commit into main…", "Merge feature/pay into main…", "Rebase main onto feature/pay…", "Rename feature/pay…", "Delete feature/pay…"].every((x) => other.includes(x)), other);
@@ -3193,6 +3204,56 @@ await Promise.all([
     await clash.getByRole("button", { name: "Give up" }).click();
     ok("it can be given up", await until(async () => (await last())?.kind === "abort" && !(await clash.isVisible()), 4), await last());
     ok("nothing is wider than the panel", await graph.evaluate((e) => e.scrollWidth <= e.clientWidth));
+  }),
+  // Uncommitted changes were shown here, but nothing said where to commit, or why Push was off.
+  test("graph-commit", {
+    setup: `const at = Math.floor(Date.now()/1000) - 2500; window.__sync = { remote: true, upstream: "origin/main", ahead: 0, behind: 0 };
+      __demo.graph = () => ({ more: false, doing: null, sync: window.__sync, commits: [{ id: "b".repeat(40), parents: [], time: at, title: "Initial commit", author: "Minsu", mine: true, refs: [{ name: "main", kind: "branch" }], turns: [] }], folders: [{ root: __demo.P, head: "b".repeat(40), branch: "main" }], running: [] });`,
+  }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s1").click();
+    const bar = page.locator("[data-git-bar]"), message = page.locator("[data-commit-message]"), note = page.locator("[data-push-note]");
+    const commit = bar.getByRole("button", { name: /^Commit/ }), push = bar.getByRole("button", { name: /^Push/ });
+    const typing = () => until(() => message.evaluate((e) => e === document.activeElement).catch(() => false), 3);
+    await t.button("History").click();
+    await bar.waitFor();
+    ok("says how many files can be committed", await until(async () => /^Commit [1-9]/.test((await commit.innerText()).trim()), 3), await commit.innerText());
+    ok("Commit is left of Push", (await commit.boundingBox()).x < (await push.boundingBox()).x);
+    ok("says why nothing can be pushed", (await push.isDisabled()) && (await note.innerText()).trim() === "Commit first, then push.", await note.allInnerTexts());
+    ok("nothing of the bar is cut off", await bar.evaluate((e) => e.scrollWidth <= e.clientWidth));
+    await t.look("bar");
+    await commit.click();
+    ok("Commit opens the message, with the cursor in it", await typing());
+    await t.button("History").click();
+    await page.locator("[data-graph]").getByText("Uncommitted changes").click();
+    ok("so does a press on the changes", await typing());
+    await message.fill("push test");
+    await page.getByRole("button", { name: "Commit", exact: true }).click();
+    ok("and it is committed there", await until(async () => (await t.calls("git_commit_and_push")).length === 1, 3));
+    await page.evaluate(() => (window.__sync = { ...window.__sync, ahead: 1 }));
+    await t.button("History").click();
+    ok("then it can be pushed", (await until(async () => /^Push 1/.test((await push.innerText()).trim()) && !(await push.isDisabled()), 8)) && (await note.count()) === 0);
+    // The same name and the same thing as in the menu of the branch.
+    await page.evaluate(() => { window.__sync = { ...window.__sync, ahead: 0 }; window.__demo.branches = () => ({ root: window.__demo.P, head: "b".repeat(40), folders: [{ root: window.__demo.P, head: "b".repeat(40), branch: "main" }], branches: [], doing: null, sync: { ...window.__sync, behind: 1 } }); });
+    const before = (await t.calls("git_act")).length;
+    await bar.getByRole("button", { name: /^Update/ }).click();
+    ok("Update looks for new commits and gets them", await until(async () => (await t.calls("git_act")).slice(before).map((c) => c.action.kind).join() === "fetch,pull", 4), (await t.calls("git_act")).map((c) => c.action.kind));
+  }),
+  test("graph-commit-nothing", {
+    setup: `window.__sync = { remote: true, upstream: "origin/main", ahead: 0, behind: 0 };
+      __demo.graph = () => ({ more: false, doing: null, sync: window.__sync, commits: [{ id: "b".repeat(40), parents: [], time: 1700000000, title: "Initial commit", author: "Minsu", mine: true, refs: [], turns: [] }], folders: [{ root: __demo.P, head: "b".repeat(40), branch: "main" }], running: [] });
+      const ask = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (name, ...rest) => name === "git_status" ? { is_repo: true, branch: "main", files: [] } : ask(name, ...rest);`,
+  }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s1").click();
+    await t.button("History").click();
+    const bar = page.locator("[data-git-bar]"), note = page.locator("[data-push-note]");
+    await bar.waitFor();
+    ok("without changes there is nothing to commit", await until(() => bar.getByRole("button", { name: /^Commit/ }).isDisabled(), 3));
+    ok("nor to push, and it says so", (await note.innerText()).trim() === "There is no commit to push.", await note.allInnerTexts());
+    await page.evaluate(() => (window.__sync = { remote: false, upstream: null, ahead: 0, behind: 0 }));
+    ok("without a remote nothing is said of pushing", await until(async () => (await note.count()) === 0 && (await bar.getByRole("button", { name: /^Push/ }).count()) === 0, 8));
+    ok("but committing stays", await bar.getByRole("button", { name: /^Commit/ }).isVisible());
   }),
   test("graphics-lost", {
     setup: `window.__gl = []; const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (type, ...rest) { const c = get.call(this, type, ...rest); if (/webgl/.test(type) && c) window.__gl.push(c); return c; };`,

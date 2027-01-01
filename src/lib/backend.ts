@@ -107,7 +107,7 @@ export const BACKEND_MESSAGES: Record<string, Record<UiLanguage, string>> = {
     ko: "내 커밋과 원격의 새 커밋이 갈라져 있어 받지 않았습니다. 그래프에서 원격 브랜치를 병합하거나 그 위로 rebase해 주세요.",
     en: "Not pulled, because your commits and the new ones on the remote went apart. Merge the remote branch from the graph, or rebase onto it.",
   },
-  "push-behind": { ko: "원격에 새 커밋이 있어 푸시하지 않았습니다. 먼저 받아 주세요.", en: "Not pushed, because the remote has new commits. Pull them first." },
+  "push-behind": { ko: "원격에 새 커밋이 있어 푸시하지 않았습니다. 먼저 업데이트를 눌러 주세요.", en: "Not pushed, because the remote has new commits. Press Update first." },
   "push-failed-after-commit": { ko: "커밋은 완료되었으나 푸시에 실패했습니다", en: "Committed, but the push failed" },
   "record-not-found": { ko: "작업 기록을 찾을 수 없습니다.", en: "Task record not found." },
   "remove-backup-failed": { ko: "백업하지 못해 지우지 않았습니다", en: "Not deleted, because the backup failed" },

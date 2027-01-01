@@ -83,6 +83,8 @@ export function useGitActions({
   agent,
   onWritten,
   onOpenNow,
+  changed,
+  onCommit,
 }: {
   lang: UiLanguage;
   root: string;
@@ -96,6 +98,9 @@ export function useGitActions({
   agent: string | null;
   onWritten: (sessionId: string) => void;
   onOpenNow: (path: string) => void;
+  /** How many files are not committed. */
+  changed: number;
+  onCommit: () => void;
 }): { menu: CommitMenu; bar: ReactNode; dialog: ReactNode } {
   const { asked, setAsked, last, setLast, run, update, takeBack, answer } = useGitRun({ lang, root, act });
   const doing = graph?.doing ?? null;
@@ -121,6 +126,7 @@ export function useGitActions({
 
   const sync = graph?.sync;
   const branch = graph?.folders.find((f) => f.root === graph.root)?.branch;
+  const nothingToPush = !!sync?.upstream && sync.ahead === 0;
   const bar = graph && (
     <div className="px-2.5 pt-2 space-y-2">
       <div className="flex items-center gap-1.5 text-xs" data-git-bar>
@@ -129,25 +135,35 @@ export function useGitActions({
           {branch ?? tr(lang, "브랜치 없음", "No branch")}
         </span>
         {sync?.remote && (
-          <>
-            <button type="button" disabled={busy} onClick={() => void run({ kind: "fetch" })} title={tr(lang, "원격 저장소에 새 커밋이 있는지 확인합니다. 파일은 바뀌지 않습니다.", "Looks for new commits on the remote. No file is changed.")} className="reynr-btn reynr-btn-small">
-              {tr(lang, "새로 확인", "Fetch")}
-            </button>
-            {sync.upstream && (
-              <button type="button" disabled={still || !!doing || sync.behind === 0} onClick={() => void update()} title={agentBusy ? wait : undefined} className="reynr-btn-soft reynr-btn-small">
-                {tr(lang, "받기", "Pull")}
-                {sync.behind > 0 && ` ${sync.behind}`}
-              </button>
-            )}
-            {branch && (
-              <button type="button" disabled={busy || !!doing || (!!sync.upstream && sync.ahead === 0)} onClick={() => void run({ kind: "push" })} className="reynr-btn-soft reynr-btn-small">
-                {tr(lang, "푸시", "Push")}
-                {sync.ahead > 0 && ` ${sync.ahead}`}
-              </button>
-            )}
-          </>
+          <button
+            type="button"
+            disabled={still || !!doing}
+            // Without a branch to follow there is only to look what the remote has.
+            onClick={() => void (sync.upstream ? update() : run({ kind: "fetch" }))}
+            title={why ?? tr(lang, "원격의 새 커밋을 확인하고 받습니다", "Looks for new commits on the remote and pulls them")}
+            className="reynr-btn-soft reynr-btn-small"
+          >
+            {tr(lang, "업데이트", "Update")}
+            {sync.behind > 0 && ` ${sync.behind}`}
+          </button>
+        )}
+        <button type="button" disabled={changed === 0} onClick={onCommit} title={changed === 0 ? tr(lang, "바뀐 파일이 없습니다", "No file has changed") : undefined} className="reynr-btn-soft reynr-btn-small">
+          {tr(lang, "커밋", "Commit")}
+          {changed > 0 && ` ${changed}`}
+        </button>
+        {sync?.remote && branch && (
+          <button type="button" disabled={busy || !!doing || nothingToPush} onClick={() => void run({ kind: "push" })} className="reynr-btn-soft reynr-btn-small">
+            {tr(lang, "푸시", "Push")}
+            {sync.ahead > 0 && ` ${sync.ahead}`}
+          </button>
         )}
       </div>
+
+      {sync?.remote && branch && !doing && nothingToPush && (
+        <p className="text-right text-xs text-zinc-500" data-push-note>
+          {changed > 0 ? tr(lang, "푸시하려면 먼저 커밋해 주세요.", "Commit first, then push.") : tr(lang, "푸시할 커밋이 없습니다.", "There is no commit to push.")}
+        </p>
+      )}
 
       {doing && (
         <section aria-label={tr(lang, "충돌", "Conflicts")} className="p-2.5 rounded-lg bg-zinc-800/50 text-xs space-y-2">

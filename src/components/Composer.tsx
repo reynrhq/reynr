@@ -200,8 +200,8 @@ export function Composer({
         // deletes it again: the box would stay high and the text could come back.
         box.dispatchEvent(new Event("input", { bubbles: true }));
         const written = box.value;
-    // What was typed meanwhile has moved it on already.
-    requestAnimationFrame(() => box.value === written && box.setSelectionRange(caret, caret));
+    // What was typed or selected meanwhile has moved it on already.
+    requestAnimationFrame(() => box.value === written && box.selectionStart === box.selectionEnd && box.setSelectionRange(caret, caret));
       };
       return takePaths(sessionId, insert, (paths) => void showFiles(paths, insert));
     },
@@ -284,8 +284,8 @@ export function Composer({
     const caret = box.selectionStart;
     box.dispatchEvent(new Event("input", { bubbles: true }));
     const written = box.value;
-    // What was typed meanwhile has moved it on already.
-    requestAnimationFrame(() => box.value === written && box.setSelectionRange(caret, caret));
+    // What was typed or selected meanwhile has moved it on already.
+    requestAnimationFrame(() => box.value === written && box.selectionStart === box.selectionEnd && box.setSelectionRange(caret, caret));
     setMention(null);
   };
   const attach = async (folders: boolean) => {
