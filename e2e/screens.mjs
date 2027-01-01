@@ -693,7 +693,8 @@ await Promise.all([
       await page.locator(".reynr-chat").hover();
       await page.waitForTimeout(ms);
       await page.mouse.wheel(0, 99999);
-      if (!(await until(async () => (await at()) < 3, 2))) lost.push([ms, away, await at(), await page.evaluate(() => window.__seen.slice(-14))]);
+      // A lost one never gets there. On the Mac of GitHub one came three seconds late, and did.
+      if (!(await until(async () => (await at()) < 3, 12))) lost.push([ms, away, await at(), await page.evaluate(() => window.__seen.slice(-14))]);
       await page.mouse.wheel(0, 99999);
       await page.waitForTimeout(300);
     }
