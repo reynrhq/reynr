@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 const HOUR_MS: u64 = 3_600_000;
 const KEEP_HOURS: u64 = 400 * 24;
@@ -134,30 +135,69 @@ fn cost_of(cli: &str, line: &Value) -> Option<Cost> {
     }
 }
 
+/// The amounts of a conversation as far as it was read. Conversations grow to hundreds of megabytes and
+/// are asked for every few seconds, so only what was added since is read.
+#[derive(Clone, Default)]
+struct Costs {
+    /// Up to here it was read: always the end of a line.
+    read: u64,
+    /// The sum after each amount, and when it was written.
+    sums: Vec<(u64, f64)>,
+}
+
+/// More conversations than that are not looked at again and again.
+const MAX_KEPT: usize = 24;
+
+fn read_costs(cli: &str, word: &str, path: &Path, costs: &mut Costs) -> Option<()> {
+    let mut file = fs::File::open(path).ok()?;
+    // Written anew, as when it is taken back to an earlier message.
+    if file.metadata().ok()?.len() < costs.read {
+        *costs = Costs::default();
+    }
+    file.seek(SeekFrom::Start(costs.read)).ok()?;
+    let mut lines = BufReader::with_capacity(256 * 1024, file);
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        let size = lines.read_until(b'\n', &mut raw).ok()?;
+        // The last line may still be written.
+        if size == 0 || raw.last() != Some(&b'\n') {
+            return Some(());
+        }
+        costs.read += size as u64;
+        let Some(text) = std::str::from_utf8(&raw).ok().filter(|l| l.contains(word)) else { continue };
+        let Ok(line) = serde_json::from_str::<Value>(text) else { continue };
+        let Some(cost) = cost_of(cli, &line) else { continue };
+        let so_far = costs.sums.last().map_or(0.0, |(_, sum)| *sum);
+        let sum = match cost {
+            Cost::One(usd) => so_far + usd,
+            Cost::Total(usd) => so_far.max(usd),
+        };
+        let at = line["timestamp"].as_str().and_then(crate::replies::millis_of).and_then(|ms| u64::try_from(ms).ok());
+        costs.sums.push((at.unwrap_or(u64::MAX), sum));
+    }
+}
+
 /// What a conversation has cost until `before`, and until now. None when the CLI writes no amounts.
 pub fn cost_in(cli: &str, path: &Path, before: u64) -> Option<(f64, f64)> {
+    static KEPT: Mutex<Vec<(PathBuf, Costs)>> = Mutex::new(Vec::new());
     let word = match cli {
         "omp" => "\"cost\"",
         "copilot" => "\"totalNanoAiu\"",
         _ => return None,
     };
-    let mut until = 0.0;
-    let mut all = 0.0;
-    let mut said = false;
-    for line in BufReader::new(fs::File::open(path).ok()?).lines().map_while(Result::ok).filter(|l| l.contains(word)) {
-        let Ok(line) = serde_json::from_str::<Value>(&line) else { continue };
-        let Some(cost) = cost_of(cli, &line) else { continue };
-        said = true;
-        all = match cost {
-            Cost::One(usd) => all + usd,
-            Cost::Total(usd) => all.max(usd),
-        };
-        let at = line["timestamp"].as_str().and_then(crate::replies::millis_of).and_then(|ms| u64::try_from(ms).ok());
-        if at.is_some_and(|at| at < before) {
-            until = all;
-        }
+    let lock = || KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut costs = lock().iter().find(|(p, _)| p == path).map(|(_, c)| c.clone()).unwrap_or_default();
+    read_costs(cli, word, path, &mut costs)?;
+    let until = costs.sums.iter().rev().find(|(at, _)| *at < before).map_or(0.0, |(_, sum)| *sum);
+    let all = costs.sums.last().map(|(_, sum)| *sum);
+    let mut kept = lock();
+    kept.retain(|(p, _)| p != path);
+    if kept.len() >= MAX_KEPT {
+        kept.remove(0);
     }
-    said.then_some((until, all))
+    kept.push((path.to_path_buf(), costs));
+    Some((until, all?))
 }
 
 /// The CLI writes to its conversation before the background process hears that it works. Seen with Copilot:
@@ -278,6 +318,7 @@ pub async fn conversation_meter(task: String, command: String, cwd: String, conv
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::io::Write;
 
     const NOW: u64 = 1_798_822_344_000;
     fn spent(l: &Ledger, cli: &str) -> f64 {
@@ -334,7 +375,12 @@ mod tests {
     #[test]
     fn reads_the_amounts_the_clis_write() {
         let path = std::env::temp_dir().join(format!("reynr-costs-{}.jsonl", std::process::id()));
-        let write = |lines: &[Value]| fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let write = |lines: &[Value]| {
+            // Seen empty first, as it is another conversation each time.
+            fs::write(&path, "").unwrap();
+            cost_in("omp", &path, 0);
+            fs::write(&path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        };
         let before = crate::replies::millis_of("2027-01-01T12:00:00.000Z").unwrap() as u64;
         let omp = |at: &str, usd: f64| json!({ "type": "message", "timestamp": at, "message": { "role": "assistant", "usage": { "cost": { "total": usd } } } });
         let side = json!({ "type": "model_usage", "timestamp": "2027-01-01T13:00:00.000Z", "usage": { "cost": { "total": 0.25 } } });
@@ -372,5 +418,47 @@ mod tests {
         fs::write(&path, format!("{line}\n")).unwrap();
         assert_eq!(cost_in("copilot", &path, began(heard)), Some((0.0, 0.025)));
         fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn reads_only_what_was_added_to_a_conversation() {
+        let path = std::env::temp_dir().join(format!("reynr-added-{}.jsonl", std::process::id()));
+        let line = |usd: f64| format!("{}\n", json!({ "type": "message", "timestamp": "2027-01-01T12:00:00.000Z", "message": { "usage": { "cost": { "total": usd } } } }));
+        let add = |text: &str| fs::OpenOptions::new().append(true).create(true).open(&path).and_then(|mut f| f.write_all(text.as_bytes())).unwrap();
+        add(&line(1.0));
+        assert_eq!(cost_in("omp", &path, 0), Some((0.0, 1.0)));
+        // Half a line is taken when the rest has come.
+        let next = line(0.5);
+        add(&next[..40]);
+        assert_eq!(cost_in("omp", &path, 0), Some((0.0, 1.0)));
+        add(&next[40..]);
+        assert_eq!(cost_in("omp", &path, 0), Some((0.0, 1.5)));
+        // What was read is not read again: its first line is gone without a difference.
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, text.replacen("1.0", "9.0", 1)).unwrap();
+        assert_eq!(cost_in("omp", &path, 0), Some((0.0, 1.5)));
+        // A shorter file is another one.
+        fs::write(&path, line(0.25)).unwrap();
+        assert_eq!(cost_in("omp", &path, 0), Some((0.0, 0.25)));
+        fs::remove_file(path).unwrap();
+    }
+
+    /// cargo test --release how_long_a_large -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn how_long_a_large_conversation_takes() {
+        let path = std::env::temp_dir().join("reynr-large.jsonl");
+        let mut file = std::io::BufWriter::new(fs::File::create(&path).unwrap());
+        let filler = "x".repeat(4000);
+        for _ in 0..50_000 {
+            writeln!(file, "{}", json!({ "type": "message", "timestamp": "2027-01-01T12:00:00.000Z", "text": filler, "message": { "usage": { "cost": { "total": 0.01 } } } })).unwrap();
+        }
+        drop(file);
+        for what in ["whole", "again"] {
+            let began = std::time::Instant::now();
+            cost_in("omp", &path, 0);
+            println!("{what}: {:?} for {} MB", began.elapsed(), path.metadata().unwrap().len() / 1_000_000);
+        }
+        fs::remove_file(path).unwrap();
     }
 }
