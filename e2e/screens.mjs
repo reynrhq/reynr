@@ -1995,6 +1995,38 @@ await Promise.all([
     ok("nothing was written into its box meanwhile", (await page.evaluate(() => window.__late)) === "", await page.evaluate(() => window.__late));
   }),
 
+  // When the CLI asks something just as a message was typed, its Enter waits for the answer. The next
+  // message must wait for that one, and not take it for something the user left in the terminal.
+  test("second-message", { setup: `const line = "─".repeat(60); let box = "", sends = 0; window.__sent = [];
+    const draw = (q) => window.__demo.out("s3", "\\x1b[2J\\x1b[H" + (q ? " Do you want to proceed?\\r\\n ❯ 1. Yes\\r\\n   2. No\\r\\n\\r\\n Esc to cancel" : line + "\\r\\n❯ " + box + "\\r\\n" + line));
+    window.__box = (text, q) => { box = text; draw(q); };
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "prompt_session") { if (box) throw "reynr:prompt-draft"; window.__sent.push(a.text); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
+    const sent = () => page.evaluate(() => window.__sent.join());
+    const draft = page.getByRole("status").filter({ hasText: "unsent text" });
+    await page.evaluate(() => window.__box(""));
+    await page.waitForTimeout(200);
+    await box.fill("first");
+    await box.press("Enter");
+    ok("the first is sent", await until(async () => (await sent()) === "first", 5), await sent());
+    await page.evaluate(() => window.__box("first", true));
+    await page.waitForTimeout(200);
+    await page.evaluate(() => { setTimeout(() => window.__box("first"), 300); setTimeout(() => window.__box(""), 2200); });
+    await box.fill("second");
+    await box.press("Enter");
+    await page.waitForTimeout(1500);
+    ok("the second waits while the first is in the box", (await sent()) === "first" && (await draft.count()) === 0, [await sent(), await draft.count()]);
+    ok("and is sent after it", await until(async () => (await sent()) === "first,second", 5), await sent());
+    await until(async () => (await box.inputValue()) === "", 3);
+    await page.evaluate(() => window.__box("mine, not finished"));
+    await box.fill("third");
+    await box.press("Enter");
+    ok("what the user left there is still not sent along", await until(() => draft.isVisible(), 4), await page.getByRole("status").allInnerTexts());
+    ok("and the third stays", (await box.inputValue()) === "third" && (await sent()) === "first,second", await sent());
+  }),
+
   // In a narrow pane a CLI cuts off its keys and names, so a command has the terminal behind the chat
   // take its usual size until its list is closed.
   test("list-has-room", { width: 900, setup: `const quick = window.__TAURI_INTERNALS__.invoke; window.__sizes = []; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "resize_session" && a.sessionId === "s3") window.__sizes.push([a.cols, a.rows]); if (c === "prompt_session") { setTimeout(() => window.__demo.out("s3", "\\x1b[2J\\x1b[H Select a model\\r\\n ❯ 1. One\\r\\n   2. Two\\r\\n\\r\\n Enter to confirm · Esc to cancel"), 200); return null; } return quick(c, a, ...r); };` }, async (t) => {

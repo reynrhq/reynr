@@ -15,6 +15,7 @@ import type { ReportInfo } from "./problemReport";
 import { loadSettings, type UiLanguage } from "./settings";
 import type { CliId } from "./clis";
 import { startScreen } from "./startScreen";
+import { boxHolds } from "./cliBox";
 import { asPaste, boxIsEmpty, listIsOpen, screenLines, terminalText } from "./terminalText";
 import { noteInput } from "./workGuess";
 
@@ -593,6 +594,10 @@ export async function submitFirstPrompt(sessionId: string, prompt: string): Prom
 
 /** Sessions whose last message was a command of the CLI, such as /model. */
 const commanded = new Set<string>();
+/** What was typed into each agent last. */
+const typedLast = new Map<string, string>();
+/** How long such a message can still be in the box after a question was answered. */
+const HELD_MS = 6000;
 
 /** Type a question into an agent when its input box is free; otherwise the error says why not. */
 export async function promptSession(
@@ -603,6 +608,8 @@ export async function promptSession(
   { guide = false, afterDraft = false, cli }: { guide?: boolean; afterDraft?: boolean; cli?: CliId } = {}
 ): Promise<void> {
   if (!isTauriRuntime()) return;
+  // A question that was answered just now is still on the screen for a moment.
+  for (const end = Date.now() + 1000; listIsOpen(terminalText(sessionId)) && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 60));
   if (listIsOpen(terminalText(sessionId))) {
     throw tr(
       lang,
@@ -627,18 +634,29 @@ export async function promptSession(
       await new Promise((resolve) => setTimeout(resolve, 80));
       empty = boxIsEmpty(sessionId, cli);
     }
+    // Not the user's text but the message before this one: the CLI asked something just as it was typed,
+    // and its Enter follows once that is answered.
+    const last = typedLast.get(sessionId);
+    const mine = () => last !== undefined && boxHolds(terminalText(sessionId), cli, last);
+    for (const end = Date.now() + HELD_MS; !empty && mine() && Date.now() < end; ) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      empty = boxIsEmpty(sessionId, cli);
+    }
     if (!empty || listIsOpen(terminalText(sessionId)) || startScreen(screenLines(sessionId), cli) !== "ready") throw withOldDaemon(lang, err);
     if (!mistaken) {
       await send().catch((again) => Promise.reject(withOldDaemon(lang, again)));
       noteInput(sessionId, "\r");
+      typedLast.set(sessionId, text);
       return noteCommand(sessionId, text);
     }
     await writeSession(sessionId, asPaste(sessionId, text, true));
     await new Promise((resolve) => setTimeout(resolve, 200));
     await writeSession(sessionId, "\r");
+    typedLast.set(sessionId, text);
     return noteCommand(sessionId, text);
   }
   noteInput(sessionId, "\r");
+  typedLast.set(sessionId, text);
   noteCommand(sessionId, text);
 }
 
