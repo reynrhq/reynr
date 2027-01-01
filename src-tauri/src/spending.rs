@@ -120,12 +120,16 @@ fn cost_of(cli: &str, line: &Value) -> Option<Cost> {
             let usage = if line["type"] == "message" { &line["message"]["usage"] } else { &line["usage"] };
             usage["cost"]["total"].as_f64().map(Cost::One)
         }
-        "copilot" => match line["type"].as_str()? {
-            "session.usage_checkpoint" | "session.shutdown" => {
-                line["data"]["totalNanoAiu"].as_f64().map(|nano| Cost::Total(nano / 1e9 * USD_PER_CREDIT))
+        "copilot" => {
+            let usd = |nano: &Value| nano.as_f64().map(|nano| nano / 1e9 * USD_PER_CREDIT);
+            let data = &line["data"];
+            match line["type"].as_str()? {
+                "session.usage_record" => usd(&data["usage"]["copilotUsage"]["totalNanoAiu"]).map(Cost::One),
+                // Written only now and then, and at the end.
+                "session.usage_checkpoint" | "session.shutdown" => usd(&data["totalNanoAiu"]).map(Cost::Total),
+                _ => None,
             }
-            _ => None,
-        },
+        }
         _ => None,
     }
 }
@@ -146,7 +150,7 @@ pub fn cost_in(cli: &str, path: &Path, before: u64) -> Option<(f64, f64)> {
         said = true;
         all = match cost {
             Cost::One(usd) => all + usd,
-            Cost::Total(usd) => usd,
+            Cost::Total(usd) => all.max(usd),
         };
         let at = line["timestamp"].as_str().and_then(crate::replies::millis_of).and_then(|ms| u64::try_from(ms).ok());
         if at.is_some_and(|at| at < before) {
@@ -156,8 +160,17 @@ pub fn cost_in(cli: &str, path: &Path, before: u64) -> Option<(f64, f64)> {
     said.then_some((until, all))
 }
 
-/// After a turn that began at `began`. Of the conversations of this folder those that were written since.
-pub fn count_cost(cli: &str, folder: &Path, began: u64) {
+/// The CLI writes to its conversation before the background process hears that it works. Seen with Copilot:
+/// a short answer was written whole by then, and its conversation looked as if nothing had happened in it.
+const HEARD_LATE_MS: u64 = 3_000;
+
+fn began(heard: u64) -> u64 {
+    heard.saturating_sub(HEARD_LATE_MS)
+}
+
+/// After a turn that was heard of at `heard`. Of the conversations of this folder those that were written since.
+pub fn count_cost(cli: &str, folder: &Path, heard: u64) {
+    let began = began(heard);
     let found: Vec<(String, (f64, f64))> = crate::replies::written_since(cli, folder, began)
         .into_iter()
         .filter_map(|(id, path)| Some((id, cost_in(cli, &path, began)?)))
@@ -227,6 +240,10 @@ pub fn note_meter(task: &str, meter: &Meter) {
     let _ = write_private(&file, &body);
 }
 
+/// What every conversation with Codex begins with. Codex leaves it out on both sides, so that a new one is empty.
+/// As its `/status` in 0.179: 40K of 258K are "89% left".
+const CODEX_BASE: f64 = 12_000.0;
+
 /// The last thing Codex wrote about the room in its conversation.
 fn codex_percent(path: &Path) -> Option<f64> {
     let text = crate::replies::end_of_file(path, 512 * 1024)?;
@@ -234,7 +251,7 @@ fn codex_percent(path: &Path) -> Option<f64> {
         let line: Value = serde_json::from_str(l).ok()?;
         let info = &line["payload"]["info"];
         let (used, size) = (info["last_token_usage"]["total_tokens"].as_f64()?, info["model_context_window"].as_f64()?);
-        (size > 0.0).then(|| (used / size * 100.0).min(100.0))
+        (size > CODEX_BASE).then(|| ((used - CODEX_BASE) / (size - CODEX_BASE) * 100.0).clamp(0.0, 100.0))
     })
 }
 
@@ -323,17 +340,37 @@ mod tests {
         let side = json!({ "type": "model_usage", "timestamp": "2027-01-01T13:00:00.000Z", "usage": { "cost": { "total": 0.25 } } });
         write(&[omp("2027-01-01T11:00:00.000Z", 1.0), omp("2027-01-01T12:30:00.000Z", 0.5), side]);
         assert_eq!(cost_in("omp", &path, before), Some((1.0, 1.75)));
-        // Copilot: 250 credits by then, 300 now.
-        let copilot = |at: &str, nano: f64| json!({ "type": "session.usage_checkpoint", "timestamp": at, "data": { "totalNanoAiu": nano } });
-        write(&[copilot("2027-01-01T11:00:00.000Z", 250e9), copilot("2027-01-01T12:30:00.000Z", 300e9)]);
+        // Copilot 1.0.129 writes the sum only after the first answer and at the end, each time with what is in the records.
+        let sum = |at: &str, nano: f64| json!({ "type": "session.usage_checkpoint", "timestamp": at, "data": { "totalNanoAiu": nano } });
+        let one = |at: &str, nano: f64| json!({ "type": "session.usage_record", "timestamp": at, "data": { "usage": { "copilotUsage": { "totalNanoAiu": nano } } } });
+        let (then, now) = ("2027-01-01T11:00:00.000Z", "2027-01-01T12:30:00.000Z");
+        write(&[one(then, 250e9), sum(then, 250e9), one(now, 50e9)]);
         assert_eq!(cost_in("copilot", &path, before), Some((2.5, 3.0)));
-        write(&[json!({ "type": "event_msg", "payload": { "type": "token_count", "info": { "last_token_usage": { "total_tokens": 64_600 }, "model_context_window": 258_400 } } })]);
+        write(&[one(then, 250e9), sum(then, 250e9), one(now, 50e9), sum(now, 300e9)]);
+        assert_eq!(cost_in("copilot", &path, before), Some((2.5, 3.0)));
+        // A model of the user's own has no credits.
+        write(&[json!({ "type": "session.usage_record", "data": { "usage": { "aiCreditsStatus": "unavailable" } } })]);
+        assert_eq!(cost_in("copilot", &path, before), None);
+        write(&[json!({ "type": "event_msg", "payload": { "type": "token_count", "info": { "last_token_usage": { "total_tokens": 40_001 }, "model_context_window": 258_400 } } })]);
         assert_eq!(cost_in("codex", &path, before), None);
-        assert_eq!(codex_percent(&path), Some(25.0));
+        assert_eq!(codex_percent(&path).map(f64::round), Some(11.0));
         fs::remove_file(path).unwrap();
         let status = json!({ "cost": { "total_cost_usd": 1.84 }, "context_window": { "used_percentage": 42 } });
         assert_eq!(claude_meter(&status), Meter { percent: Some(42.0), usd: Some(1.84) });
         // Before the first answer.
         assert_eq!(claude_meter(&json!({ "context_window": { "used_percentage": null } })), Meter::default());
+    }
+
+    #[test]
+    fn counts_an_answer_that_was_written_before_it_was_heard_of() {
+        let home = std::env::temp_dir().join(format!("reynr-late-{}", std::process::id()));
+        let path = home.join("c.jsonl");
+        fs::create_dir_all(&home).unwrap();
+        let heard = crate::replies::millis_of("2027-01-01T12:00:00.000Z").unwrap() as u64;
+        // 36 ms before, as seen with Copilot 1.0.129.
+        let line = json!({ "type": "session.usage_record", "timestamp": "2027-01-01T11:59:59.964Z", "data": { "usage": { "copilotUsage": { "totalNanoAiu": 2.5e9 } } } });
+        fs::write(&path, format!("{line}\n")).unwrap();
+        assert_eq!(cost_in("copilot", &path, began(heard)), Some((0.0, 0.025)));
+        fs::remove_dir_all(home).unwrap();
     }
 }

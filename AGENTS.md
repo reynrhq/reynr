@@ -127,7 +127,7 @@ AI에게 코딩을 맡기고, 무엇이 바뀌었는지 확인하고, 마음에 
 - 협업을 켠 프로젝트에서 새로 시작하는 에이전트는 사용법을 자동으로 받는다: Claude `--append-system-prompt-file`, Codex `-c developer_instructions=`(사용자가 정한 값이 있으면 건드리지 않음), Copilot `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`(그 안의 `.github/instructions/*.instructions.md`만 읽는다). 프로젝트 폴더에는 아무 파일도 만들지 않는다
 - 안내문에는 따옴표와 셸 기호를 넣지 않는다(Windows에서 cmd.exe를 거친다). 테스트가 확인한다
 
-## 구독 사용량 (`usage.rs`, `UsageMeter.tsx`)
+## 구독 사용량 (`usage.rs`, `UsageMeter.tsx`, `UsageWindow.tsx`, `spending.rs`, `TaskFacts.tsx`)
 - 로그인 토큰을 읽거나 서버에 묻지 않는다. CLI가 스스로 내놓는 값만 쓴다
 - Claude Code: `--settings`로 상태 줄을 `reynr usage`로 바꿔 `rate_limits`를 받는다. 사용자의 상태 줄이 있으면 같은 입력으로 그대로 실행해 보여 준다. 사용자 설정 파일은 고치지 않는다. Windows에서는 사용자의 상태 줄이 있으면 끼어들지 않는다
 - 상태 줄은 `~/.reynr/bin/reynr`를 거친다. 데몬을 띄운 앱이 옮겨지거나 지워지면 끊기므로 앱이 켜질 때와 사용량을 읽을 때 고친다(`repair_command`)
@@ -136,6 +136,10 @@ AI에게 코딩을 맡기고, 무엇이 바뀌었는지 확인하고, 마음에 
 - omp: `omp usage --history --json --redact`를 1분에 한 번 실행한다. omp가 이 컴퓨터에 적어 둔 값만 나오고 이메일과 계정은 가려진다. 구독마다 한 줄이다. omp는 1시간에 한 번만 적으므로 뒤처진다. 가장 긴 기간의 초기화 시각이 Claude Code나 Codex와 같으면 같은 구독으로 보고, 두 줄 모두 나중 값을 쓴다(`sameSubscription`)
 - Copilot: 값을 자기 화면에만 보여 준다. 터미널 맨 아래의 `Plan: 25% used`를 읽는다. 기본으로 꺼져 있어, 사용자가 `Copilot 사용량 켜기`를 누르고 확인했을 때만 공식 명령 `copilot config footer.showQuota on`으로 켠다
 - 이미 초기화 시각이 지난 값은 보여 주지 않는다. 설정에서 끌 수 있다
+- 사용량 창의 금액과 1년 활동표는 모든 CLI를 합친 Reynr의 값이다. 지시 수는 데몬이 세고, 금액은 CLI가 스스로 계산한 값만 더한다: Claude Code는 상태 줄, Copilot과 omp는 대화 기록. Codex는 금액을 주지 않으므로 `빠진 CLI`로 적는다. 앱이 가격표로 계산하지 않는다
+- `~/.reynr/activity.json`에 시간별 지시 수와 금액, 대화 id별로 마지막에 센 금액만 400일 동안 둔다. 대화 내용은 저장하지 않는다
+- CLI는 일을 시작했다고 알리기 전에 기록을 먼저 쓰기도 한다(Copilot에서 36ms 확인). 그래서 들은 시각보다 3초 앞부터 찾는다(`HEARD_LATE_MS`)
+- 대화가 찬 정도: Codex는 `/status`처럼 12,000 토큰을 빼고 계산하고, omp는 화면의 입력칸 테두리에서 읽는다
 - Copilot은 입력칸 바로 위에 쓴 `Plan:` 줄에서 읽는다(1.0.129). 화면의 줄 자리는 짐작하지 않고 실제 CLI 화면으로 시험한다. 사용자가 켜야 하고, 켠 뒤에 새로 시작한 작업부터 나온다. 회사 요금제는 한도가 없어 숫자가 없을 수 있다. 값이 없으면 숨기지 않고 까닭을 보여 준다
 
 ## 미리보기에서 짚기 (`picker.js`, `LocalPreviewPanel.tsx`, `lib/preview.ts`)
