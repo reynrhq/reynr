@@ -408,8 +408,15 @@ export function ListCard({
   };
   /** The line itself goes, as nothing is left to do with it, and the keyboard goes on with the first of them. */
   const [turnedFold, setTurnedFold] = useState(false);
-  const turnFold = (i: number) =>
-    act(async () => {
+  /** Until the card has what the terminal shows, so that no mark on its way is seen. */
+  const settled = async (now: CliList | null) => {
+    const place = (l: CliList) => `${l.items[l.current]?.label}\n${labels(l)}`;
+    for (let n = 0; now && n < 40 && place(listRef.current) !== place(now); n++) await sleep(50);
+  };
+  const turnFold = (i: number) => {
+    // In the menu this is done for every press.
+    if (!menu && !busy) setHeld({ list: view, start: start9 });
+    return act(async () => {
       await stopLooking();
       if (!(await mark(i)) || !(await toggleFold(terminal))) return false;
       // It is another list now: all of it is read again where the terminal can't show it at once.
@@ -420,10 +427,10 @@ export function ListCard({
       setPage(null);
       setTurnedFold(true);
       turnedAt.current = Date.now();
-      const now = read();
-      for (let n = 0; now && n < 20 && labels(listRef.current) !== labels(now); n++) await sleep(50);
+      await settled(read());
       return true;
-    }, false);
+    }, false).finally(() => !menu && setHeld(null));
+  };
   const take = (i: number) => {
     if (justTurned() || busy) return;
     if (!early && foldOf(view.items[i])) return turnFold(i);
@@ -510,7 +517,23 @@ export function ListCard({
   const order = view.items.map((_, i) => i).slice(start9, view.whole ? undefined : start9 + PAGE).filter((i) => foldOf(view.items[i]) !== "open");
   // The answer that goes on comes first.
   if (start) order.sort((a, b) => Number(/^Yes\b|^Trust\b/.test(list.items[b].label)) - Number(/^Yes\b|^Trust\b/.test(list.items[a].label)));
-  const choose = (i: number) => !justTurned() && foldOf(view.items[i]) ? turnFold(i) : !justTurned() && act(async () => (view.whole ? (await mark(i)) && (marks || (await press("enter")())) : marks ? markItem(list, i, terminal) : takeItem(list, i, terminal)), !marks);
+  /** The choice that was pressed has the tick at once, not each one the mark passes on its way. */
+  const [going, setGoing] = useState<string | null>(null);
+  /** Enter was pressed while the mark was still on its way to that choice. */
+  const thenSave = useRef(false);
+  const choose = (i: number) => {
+    if (justTurned()) return;
+    if (foldOf(view.items[i])) return turnFold(i);
+    const to = view.items[i].label;
+    if (view.whole && marks && !busy) setGoing(to);
+    return act(async () => (view.whole ? (await mark(i)) && (marks || (await press("enter")())) : marks ? markItem(list, i, terminal) : takeItem(list, i, terminal)) && (!marks || (await settled(read()), true)), !marks).finally(() => {
+      setGoing(null);
+      if (!thenSave.current) return;
+      thenSave.current = false;
+      const now = read();
+      if (now?.items[now.current]?.label === to) void act(press("enter"), true);
+    });
+  };
   const saves = marks || list.scale !== null || list.keys.save;
   const save = () => act(cli !== "omp" ? press("enter") : list.kind === "scale" ? assign : list.adjust ? commit : press("enter"), true);
   const keyboard = useChoiceKeys({
@@ -531,6 +554,8 @@ export function ListCard({
         ? saves && save()
         : foldOf(view.items[i])
           ? turnFold(i)
+          : marks && busy
+          ? (thenSave.current = going !== null && view.items[i]?.label === going)
           : marks
           ? act(async () => (await (view.whole ? mark(i) : markItem(list, i, terminal))) && (await press("enter")()), true)
           : choose(i)),
@@ -756,7 +781,7 @@ export function ListCard({
           <ul className={view.whole ? "max-h-[44vh] shrink-0 overflow-y-auto" : undefined}>
             {order.map((i, shown) => {
               const item = view.items[i];
-              const on = marks && i === (view.whole ? view.current : list.current);
+              const on = marks && (going !== null ? item.label === going : i === view.current);
               return (
                 <li key={i}>
                   <button

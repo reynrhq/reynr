@@ -1712,8 +1712,9 @@ await Promise.all([
     }
   }),
   // Logged in, Claude Code folds its older models behind a line of their own. Enter on it unfolds them in the same
-  // list, where the mark stays. Once in a terminal with room for all, once with room for nine.
-  ...[["", 20], ["-short", 9]].map(([kind, ROOM]) => test(`model-menu-fold${kind}`, { width: 1500, setup: `const first = ["Default (recommended)", "Opus 5.6", "Sonnet 5.6", "Fable 5.2", "Haiku 5.5"], older = ["Opus 5.5", "Sonnet 5.5", "Fable 5.1", "Haiku 4.5", "Sonnet 5", "Opus 5", "Fable 5", "Opus 4.8", "Opus 4.7", "Opus 4.6"], ROOM = ${ROOM}, levels = ["Low", "Medium", "High"]; let at = 1, top = 0, level = 1, open = false, unfolded = false, set = ["Opus 5.6", 1];
+  // list, where the mark stays. Once in a terminal with room for all, once with room
+  // for nine, and once on a slow computer, where the mark is seen on its way back to the model in use.
+  ...[["", 20], ["-short", 9], ["-slow", 20, 150]].map(([kind, ROOM, SLOW = 20]) => test(`model-menu-fold${kind}`, { width: 1500, setup: `const first = ["Default (recommended)", "Opus 5.6", "Sonnet 5.6", "Fable 5.2", "Haiku 5.5"], older = ["Opus 5.5", "Sonnet 5.5", "Fable 5.1", "Haiku 4.5", "Sonnet 5", "Opus 5", "Fable 5", "Opus 4.8", "Opus 4.7", "Opus 4.6"], ROOM = ${ROOM}, levels = ["Low", "Medium", "High"]; let at = 1, top = 0, level = 1, open = false, unfolded = false, set = ["Opus 5.6", 1];
       const rows = () => [...first, null, ...(unfolded ? older : [])], line = "─".repeat(40);
       const box = () => "❯ go\\r\\n⏺ Done\\r\\n" + line + "\\r\\n❯ \\r\\n" + line + "\\r\\n  ⏵⏵ manual mode on (shift+tab to cycle)\\r\\n";
       const row = (n, i) => (i === at ? "  ❯ " : "    ") + (n === null ? (unfolded ? "▾" : "▸") + "   More models" : ((i > first.length ? i : i + 1) + ".").padEnd(4) + (n + (n === set[0] ? " ✔" : "")).padEnd(23) + (i === 0 ? "Opus 5.6 · " : "") + "For complex work and everyday tasks");
@@ -1727,7 +1728,7 @@ await Promise.all([
         if (cmd === "write_session" && args.sessionId === "s3" && open) { const d = args.data, keys = (l) => d.split("\\x1b").filter((k) => k === "[" + l || k === "O" + l).length;
           at = Math.max(0, Math.min(rows().length - 1, at + keys("B") - keys("A"))); if (rows()[at] !== null) level = Math.max(0, Math.min(2, level + keys("C") - keys("D")));
           if (d === "\\r" && rows()[at] === null) unfolded = !unfolded; else if (d === "\\r" || d === "s") { set = [rows()[at], level]; open = false; } else if (d === "\\x1b") open = false;
-          setTimeout(draw, 20); } return r; };` }, async (t) => {
+          setTimeout(draw, ${SLOW}); } return r; };` }, async (t) => {
     const { page, ok } = t;
     await chat(t, EN);
     const button = page.locator(".reynr-composer").filter({ visible: true }).locator('button[title^="Model:"]'), menu = page.locator("[data-model-menu]").filter({ visible: true }), rows = menu.locator("[data-choice]"), said = () => menu.innerText({ timeout: 500 }).catch(() => "");
@@ -1766,6 +1767,8 @@ await Promise.all([
     await box.press("Enter");
     if (!(await until(() => card.isVisible(), 3))) await box.press("Enter");
     await until(async () => (await choices.count()) === 6, 5);
+    // Every model that had the tick, also for a moment only.
+    await page.evaluate(() => { window.__ticks = []; new MutationObserver(() => { const on = document.querySelector('[data-list-card]:not([data-model-menu]) [aria-pressed="true"]')?.innerText.trim().split("\n").find((l) => /[a-z]/i.test(l))?.trim(); if (on && on !== window.__ticks.at(-1)) window.__ticks.push(on); }).observe(document, { childList: true, subtree: true, attributes: true }); });
     // A press right after the card came is not taken, as it can be meant for what was there before.
     await page.waitForTimeout(600);
     await card.getByRole("button", { name: "More models" }).click({ timeout: 3000 }).catch(() => {});
@@ -1788,6 +1791,9 @@ await Promise.all([
     await card.getByRole("button", { name: /Opus 4\.6/ }).click({ timeout: 3000 }).catch(() => {});
     ok("the last one can be marked", await until(async () => (await ticked()) === "Opus 4.6", 6), await both());
     ok("only it", await same(), await both());
+    await page.waitForTimeout(700);
+    const ticks = await page.evaluate(() => window.__ticks);
+    ok("none in between was marked on the way", ticks.every((x) => x === "Opus 5.6" || x === "Opus 4.6") && ticks.at(-1) === "Opus 4.6", ticks);
     await page.waitForTimeout(600);
     await card.getByRole("button", { name: /Sonnet 5\.6/ }).click({ timeout: 3000 }).catch(() => {});
     await until(async () => /Sonnet 5\.6/.test(await ticked()), 4);
@@ -2189,12 +2195,14 @@ await Promise.all([
     ok("the first is sent", await until(async () => (await sent()) === "first", 5), await sent());
     await page.evaluate(() => window.__box("first", true));
     await page.waitForTimeout(200);
-    await page.evaluate(() => { window.__box("first"); setTimeout(() => window.__box(""), 2200); });
+    await page.evaluate(() => window.__box("first"));
     await page.waitForTimeout(200);
     await box.fill("second");
     await box.press("Enter");
     await page.waitForTimeout(1500);
     ok("the second waits while the first is in the box", (await sent()) === "first" && (await draft.count()) === 0, [await sent(), await draft.count()]);
+    // Not by a timer: on a slow computer the box was empty before the line above had looked.
+    await page.evaluate(() => window.__box(""));
     ok("and is sent after it", await until(async () => (await sent()) === "first,second", 5), await sent());
     await until(async () => (await box.inputValue()) === "", 3);
     await page.evaluate(() => window.__box("mine, not finished"));
