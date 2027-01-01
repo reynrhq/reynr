@@ -1714,7 +1714,7 @@ await Promise.all([
   // Logged in, Claude Code folds its older models behind a line of their own. Enter on it unfolds them in the same
   // list, where the mark stays. Once in a terminal with room for all, once with room
   // for nine, and once on a slow computer, where the mark is seen on its way back to the model in use.
-  ...[["", 20], ["-short", 9], ["-slow", 20, 150]].map(([kind, ROOM, SLOW = 20]) => test(`model-menu-fold${kind}`, { width: 1500, setup: `const first = ["Default (recommended)", "Opus 5.6", "Sonnet 5.6", "Fable 5.2", "Haiku 5.5"], older = ["Opus 5.5", "Sonnet 5.5", "Fable 5.1", "Haiku 4.5", "Sonnet 5", "Opus 5", "Fable 5", "Opus 4.8", "Opus 4.7", "Opus 4.6"], ROOM = ${ROOM}, levels = ["Low", "Medium", "High"]; let at = 1, top = 0, level = 1, open = false, unfolded = false, set = ["Opus 5.6", 1];
+  ...[["", 20], ["-short", 9], ["-slow", 20, 150], ["-slower", 20, 300]].map(([kind, ROOM, SLOW = 20]) => test(`model-menu-fold${kind}`, { width: 1500, setup: `const first = ["Default (recommended)", "Opus 5.6", "Sonnet 5.6", "Fable 5.2", "Haiku 5.5"], older = ["Opus 5.5", "Sonnet 5.5", "Fable 5.1", "Haiku 4.5", "Sonnet 5", "Opus 5", "Fable 5", "Opus 4.8", "Opus 4.7", "Opus 4.6"], ROOM = ${ROOM}, levels = ["Low", "Medium", "High"]; let at = 1, top = 0, level = 1, open = false, unfolded = false, set = ["Opus 5.6", 1];
       const rows = () => [...first, null, ...(unfolded ? older : [])], line = "─".repeat(40);
       const box = () => "❯ go\\r\\n⏺ Done\\r\\n" + line + "\\r\\n❯ \\r\\n" + line + "\\r\\n  ⏵⏵ manual mode on (shift+tab to cycle)\\r\\n";
       const row = (n, i) => (i === at ? "  ❯ " : "    ") + (n === null ? (unfolded ? "▾" : "▸") + "   More models" : ((i > first.length ? i : i + 1) + ".").padEnd(4) + (n + (n === set[0] ? " ✔" : "")).padEnd(23) + (i === 0 ? "Opus 5.6 · " : "") + "For complex work and everyday tasks");
@@ -1778,7 +1778,7 @@ await Promise.all([
     ok("and no number is left out", (await numbers()).every((n, i) => n === String(i + 1) || !/^\d+$/.test(n)), await numbers());
     // The one with the tick is what the button saves, and the grey one is what Enter takes. They must be the same.
     // None is grey while the keyboard is elsewhere, where Enter takes nothing.
-    const ticked = () => card.locator('[data-choice][aria-pressed="true"]').innerText({ timeout: 300 }).then((x) => x.trim().split("\n").find((l) => /[a-z]/i.test(l)) ?? "", () => "");
+    const ticked = () => choices.evaluateAll((all) => all.filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.innerText.trim().split("\n").find((l) => /[a-z]/i.test(l)) ?? "").join());
     const grey = () => choices.evaluateAll((all) => all.filter((b) => b.classList.contains("bg-zinc-700")).map((b) => b.innerText.trim().split("\n").find((l) => /[a-z]/i.test(l)) ?? "").join());
     const both = async () => [await ticked(), await grey()], same = () => until(async () => { const [a, b] = await both(); return a !== "" && (b === "" || a === b); }, 4);
     ok("the one in use is still marked", await until(async () => (await ticked()) === "Opus 5.6", 4), await both());
@@ -1791,16 +1791,20 @@ await Promise.all([
     await card.getByRole("button", { name: /Opus 4\.6/ }).click({ timeout: 3000 }).catch(() => {});
     ok("the last one can be marked", await until(async () => (await ticked()) === "Opus 4.6", 6), await both());
     ok("only it", await same(), await both());
-    await page.waitForTimeout(700);
+    // Where the CLI is slow the next one is pressed while the mark is still on its way to this one.
+    await page.waitForTimeout(SLOW > 20 ? 50 : 700);
     const ticks = await page.evaluate(() => window.__ticks);
     ok("none in between was marked on the way", ticks.every((x) => x === "Opus 5.6" || x === "Opus 4.6") && ticks.at(-1) === "Opus 4.6", ticks);
-    await page.waitForTimeout(600);
+    if (SLOW === 20) await page.waitForTimeout(600);
     await card.getByRole("button", { name: /Sonnet 5\.6/ }).click({ timeout: 3000 }).catch(() => {});
-    await until(async () => /Sonnet 5\.6/.test(await ticked()), 4);
+    ok("the last press counts", await until(async () => /Sonnet 5\.6/.test(await ticked()), 4), await both());
     ok("a press marks one and not two", await same(), await both());
-    await page.waitForTimeout(600);
-    await page.keyboard.press("Enter");
-    ok("Enter takes the one that was pressed", await until(async () => (await set())[0] === "Sonnet 5.6", 6), await set());
+    if (SLOW === 20) await page.waitForTimeout(600);
+    const pressed = Date.now(), name = kind;
+    if (SLOW === 300) await card.getByRole("button", { name: "Save", exact: true }).click({ timeout: 3000 }).catch(() => {});
+    else await page.keyboard.press("Enter");
+    ok(`${SLOW === 300 ? "Save" : "Enter"} takes the one that was pressed`, await until(async () => (await set())[0] === "Sonnet 5.6", SLOW === 300 ? 20 : 6), [await set(), await both()]);
+    if (process.env.TELL) console.log(name, "saved after", Date.now() - pressed);
   })),
   // Codex as most have it: no line about permissions at its start, a model that is not in its list, numbers for
   // nine only, and a screen that comes in two pieces, with the signals for its begin and end.
