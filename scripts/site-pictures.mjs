@@ -89,22 +89,9 @@ const around = async (page, what, pad = 0) => {
   const x = Math.min(...boxes.map((b) => b.x)) - pad, y = Math.min(...boxes.map((b) => b.y)) - pad;
   return { x, y, width: Math.max(...boxes.map((b) => b.x + b.width)) + pad - x, height: Math.max(...boxes.map((b) => b.y + b.height)) + pad - y };
 };
+const whole = { width: 1280, height: 777 };
 const shots = (lang) => [
-  // The first picture: the whole app, with one task picked out of the history.
-  shoot("app", lang, { width: 1280, height: 760 }, async ({ page, row, chat, press }) => {
-    await row("s3").click();
-    await chat();
-    await press("History", "기록");
-    await page.getByText("Pricing.tsx").filter({ visible: true }).last().click();
-  }),
-  shoot("undo", lang, { width: 1100, height: 620, scale: 3 }, async ({ page, row, press }) => {
-    await row("s3").click();
-    await press("History", "기록");
-    await page.getByText("Pricing.tsx").filter({ visible: true }).last().click();
-    await page.waitForTimeout(500);
-    return page.evaluate(() => { const r = document.querySelector("[data-graph]").closest("section, aside, div.rounded-xl, div.rounded-2xl").getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; });
-  }),
-  shoot("split", lang, { width: 1280, height: 720 }, async ({ page, row, chat, text }) => {
+  shoot("run", lang, whole, async ({ page, row, chat, text }) => {
     await row("s3").click();
     await row("s2").click({ button: "right" });
     await page.getByRole("menuitem", { name: text("Open on the right", "오른쪽에 나란히 열기") }).click();
@@ -113,14 +100,36 @@ const shots = (lang) => [
     await page.getByRole("button", { name: text(/^Hide the right panel/, /^오른쪽 패널 닫기/) }).click();
   }),
   // From the list of changes, where a line can be commented on.
-  shoot("review", lang, { width: 1560, height: 560, scale: 3 }, async ({ page, row, press, text }) => {
+  shoot("review", lang, whole, async ({ page, row, text }) => {
     await row("s3").click();
     await page.getByRole("button", { name: text(/^Changes\s*\d/, /^변경\s*\d/) }).filter({ visible: true }).first().click();
     await page.getByText("checkout.ts", { exact: true }).filter({ visible: true }).last().click();
     await page.waitForTimeout(900);
+    await page.getByRole("button", { name: text(/^Hide the right panel/, /^오른쪽 패널 닫기/) }).click();
     await page.locator(".cm-lineNumbers .cm-gutterElement").filter({ hasText: /^7$/ }).last().click();
     await page.getByPlaceholder(text("What should change?", "고칠 내용")).pressSequentially(text("What if the coupon is worth more than the cart?", "쿠폰이 합계보다 크면 어떻게 되나요?"));
-    return around(page, ".cm-mergeView, form:has(input[placeholder^='고칠 내용'], input[placeholder^='What should'])");
+  }),
+  shoot("undo", lang, whole, async ({ page, row, chat, press }) => {
+    await row("s3").click();
+    await chat();
+    await press("History", "기록");
+    await page.getByText("Pricing.tsx").filter({ visible: true }).last().click();
+  }),
+  shoot("graph", lang, { width: 1100, height: 620, scale: 3 }, async ({ page, row, press }) => {
+    await row("s3").click();
+    await press("History", "기록");
+    await page.getByText("Pricing.tsx").filter({ visible: true }).last().click();
+    await page.waitForTimeout(500);
+    const box = await page.evaluate(() => { const r = document.querySelector("[data-graph]").closest("section, aside, div.rounded-xl, div.rounded-2xl").getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; });
+    return { x: box.x + 2, y: box.y + 86, width: box.width - 4, height: 420 };
+  }),
+  // One works, one asks, one is done.
+  shoot("list", lang, { width: 1100, height: 620, scale: 3 }, async ({ page, row }) => {
+    await row("s3").click();
+    await page.evaluate(() => { window.__demo.status("s1", "working"); window.__demo.status("s2", "blocked"); });
+    await page.waitForTimeout(900);
+    const box = await page.locator("aside").first().boundingBox();
+    return { x: box.x, y: 48, width: box.width, height: 400 };
   })
 ];
 await Promise.all(["ko", "en"].flatMap(shots));
