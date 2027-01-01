@@ -4,6 +4,7 @@ import { Composer, writeMessage } from "./Composer";
 import { LineIcon, StatusMark } from "./Icons";
 import { canTakeBack, takeWaiting } from "../lib/waitingMessages";
 import { forkArgs } from "../lib/forkAt";
+import type { OpenFile } from "../lib/places";
 import { promptSession } from "../lib/tauri";
 import { endPictures, smallPicture } from "../lib/pictures";
 import { ChatFind } from "./ChatFind";
@@ -74,7 +75,7 @@ export interface ChatPaneProps {
   onShowTerminal: () => void;
   onRenew: () => void;
   onOpenChange: (path: string, checkpoint: CheckpointCompare) => void;
-  onOpenFile: (path: string, line?: number) => void;
+  onOpenFile: OpenFile;
   /** Files were put back. */
   onChanged: () => void;
   /** Opens a new task with the conversation up to a message, or an empty one. `back` counts the messages after it. */
@@ -122,7 +123,7 @@ export default function ChatPane({
 }: ChatPaneProps) {
   const openFileRef = useRef(onOpenFile);
   openFileRef.current = onOpenFile;
-  const places = useMemo(() => ({ dir: cwd, open: (path: string, line?: number) => openFileRef.current(path, line) }), [cwd]);
+  const places = useMemo(() => ({ dir: cwd, open: ((...to) => openFileRef.current(...to)) as OpenFile }), [cwd]);
   const replies = useConversation({ sessionId, cli, cwd, status }, true, REFRESH_MS);
   const recorded = replies?.turns ?? [];
   const turns = withoutTakenBack(sessionId, recorded);

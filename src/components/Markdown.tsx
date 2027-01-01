@@ -8,7 +8,7 @@ import { tr } from "../lib/i18n";
 import { readMarkdown, withLooks, withoutGroups } from "../lib/markdown";
 import { drawnFrom, selectLine } from "../lib/copyText";
 import type { UiLanguage } from "../lib/settings";
-import { lookUp, namedIn, openPlaceMenu, placeMenu, readPlace, urlMenu, type OpenFile } from "../lib/places";
+import { linkedPlace, lookUp, namedIn, openPlaceMenu, placeMenu, readPlace, urlMenu, type OpenFile } from "../lib/places";
 import type { FoundPlace } from "../lib/tauri";
 
 const Diagram = lazy(() => import("./Diagram"));
@@ -102,6 +102,8 @@ const Files = createContext<DocumentFiles | null>(null);
 export interface NamedPlaces {
   dir: string;
   open: OpenFile;
+  /** The text itself is not of the project, so nothing beside it is either. */
+  outside?: boolean;
 }
 const Around = createContext<{ lang: UiLanguage; places: NamedPlaces | null }>({ lang: "en", places: null });
 
@@ -128,7 +130,7 @@ function Place({ path, line, children }: { path: string; line?: number; children
       draggable={false}
       onClick={(e) => {
         e.preventDefault();
-        openPlaceMenu(pressed(e), found.path, placeMenu(lang, found, line, places.open));
+        openPlaceMenu(pressed(e), found.path, placeMenu(lang, places.outside ? { ...found, inside: null } : found, line, places.open));
       }}
     >
       {children}
@@ -179,7 +181,7 @@ function LinkOrImage({ image, href, children }: { image: boolean; href: string; 
   if (picture) return <img src={picture} alt={typeof children === "string" ? children : ""} />;
   // Remote pictures are not loaded: opening an answer must not contact other servers.
   const go = remote ? (e: MouseEvent<HTMLElement>) => openPlaceMenu(pressed(e), href, urlMenu(lang, href)) : image ? null : files?.open(href);
-  const place = !go && !image && places ? readPlace(decoded(href)) : null;
+  const place = !go && !image && places ? linkedPlace(href) : null;
   if (place) return <span title={href}><Place {...place}>{children}</Place></span>;
   if (!go) return <span title={href} data-image={image || undefined}>{children}</span>;
   return (
@@ -197,13 +199,6 @@ function LinkOrImage({ image, href, children }: { image: boolean; href: string; 
   );
 }
 
-const decoded = (href: string) => {
-  try {
-    return decodeURIComponent(href);
-  } catch {
-    return href;
-  }
-};
 
 const ENTITIES: Record<string, string> = {
   "&amp;": "&",

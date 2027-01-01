@@ -129,6 +129,7 @@ import { useReviewQueue } from "./lib/useReviewQueue";
 import { listenForDroppedFiles } from "./lib/drop";
 import { hasPreview, isImage } from "./lib/preview";
 import { ImageTabPane } from "./components/ImageTabPane";
+import { OutsideDocumentPane } from "./components/OutsideDocumentPane";
 import { TeamPanel } from "./components/TeamPanel";
 import type { FileTab, Place } from "./lib/fileTabs";
 import { definitionFor, type NameAt, type SymbolResults } from "./lib/symbols";
@@ -1040,7 +1041,8 @@ export default function App() {
     sessions.some(
       (s) => (s.status === "working" || s.status === "blocked") && normalizePathKey(s.cwd) === normalizePathKey(path)
     );
-  const openNamed = (path: string, line?: number) => fileTabs.open(path, !line && hasPreview(path) ? "preview" : "edit", line);
+  const openNamed = (path: string, line?: number, outside?: boolean) =>
+    outside ? fileTabs.openOutside(path) : fileTabs.open(path, !line && hasPreview(path) ? "preview" : "edit", line);
   /** New tasks until their CLI can take a message, and whether it asks something before that. */
   const [starting, setStarting] = useState<ReadonlyMap<string, "loading" | "asks">>(new Map());
   const setStart = useCallback((sessionId: string, state: "loading" | "asks" | null) => {
@@ -2352,6 +2354,14 @@ export default function App() {
                         backTo={fileTabs.backTo}
                         onBack={fileTabs.back}
                       />
+                    ) : tab.outside ? (
+                      <OutsideDocumentPane
+                        key={tab.id}
+                        lang={settings.language}
+                        tab={tab}
+                        visible={tab.id === fileTabs.active?.id}
+                        onOpen={fileTabs.openOutside}
+                      />
                     ) : isImage(tab.path) ? (
                       <ImageTabPane
                         key={tab.id}
@@ -2579,7 +2589,7 @@ export default function App() {
                   onSendToAgent={(prompt) =>
                     sendToActiveAgent(prompt, tr(settings.language, "에이전트에 전달됨", "Sent to agent"))
                   }
-                  activePath={fileTabs.active?.path ?? null}
+                  activePath={fileTabs.active?.outside ? null : (fileTabs.active?.path ?? null)}
                   onOpenFile={openNamed}
                 />
               ) : rightTab === "history" && inspectedProject && git.isRepo ? (
@@ -2628,7 +2638,7 @@ export default function App() {
                   onSendFeedback={(prompt) =>
                     sendToActiveAgent(prompt, tr(settings.language, "의견 전송됨", "Comments sent"))
                   }
-                  activePath={fileTabs.active?.checkpoint ? null : (fileTabs.active?.path ?? null)}
+                  activePath={fileTabs.active?.checkpoint || fileTabs.active?.outside ? null : (fileTabs.active?.path ?? null)}
                   onOpenDiff={(path, line) => fileTabs.open(path, "diff", line)}
                   onCrossReview={(prompt) => {
                     if (!activeProject || !reviewerCli) return;

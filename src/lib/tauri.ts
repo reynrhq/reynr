@@ -1065,6 +1065,11 @@ export async function setWindowScale(scale: number): Promise<void> {
 export const FILE_CHANGED_ON_DISK = "FILE_CHANGED_ON_DISK";
 
 /** Changes whenever the file is written; null when it does not exist. */
+/** A Markdown file anywhere on this computer, to be looked at. */
+export async function readOutsideDocument(path: string): Promise<{ content: string; truncated: boolean }> {
+  return invoke("read_outside_document", { path });
+}
+
 export async function getProjectFileStamp(projectDir: string, relPath: string): Promise<string | null> {
   if (!isTauriRuntime()) return "";
   return invoke<string | null>("project_file_stamp", { projectDir, relPath });

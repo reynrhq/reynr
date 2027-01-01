@@ -290,6 +290,7 @@ pub fn run() {
             files::list_project_files,
             files::read_project_file,
             files::project_file_stamp,
+            files::read_outside_document,
             files::search_project_text,
             symbols::find_symbol,
             files::search_project_files,

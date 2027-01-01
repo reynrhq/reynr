@@ -210,7 +210,7 @@ export function TerminalPane({
     term.open(container);
     const paths = term.registerLinkProvider(
       pathLinks(term, cwd, (e, found, line) =>
-        openPlaceMenu(e, found.path, placeMenu(langRef.current, found, line, (path, at) => onOpenFileRef.current?.(path, at)))
+        openPlaceMenu(e, found.path, placeMenu(langRef.current, found, line, (...to) => onOpenFileRef.current?.(...to)))
       )
     );
 

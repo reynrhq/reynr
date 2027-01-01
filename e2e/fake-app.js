@@ -63,7 +63,7 @@ const H={
  git_file_ids:a=>Object.fromEntries(a.paths.map(p=>[p,'x'+p])),
  git_checkpoint_file:a=>({before:base[a.filePath]??'',content:cur[a.filePath]??'',unsupported:false}),
  read_project_file:a=>({rel_path:a.relPath,content:cur[a.relPath]??'',truncated:false}),
- project_file_stamp:()=>'1',
+ project_file_stamp:()=>'1',read_outside_document:a=>{const t=D.outside?.[a.path];if(t===undefined)throw'reynr:path-not-found';return{content:t,truncated:false}},
  list_project_files:a=>a.relPath?[]:[{name:'src',rel_path:'src',is_dir:true,size:1},{name:'package.json',rel_path:'package.json',is_dir:false,size:1},{name:'README.md',rel_path:'README.md',is_dir:false,size:1}],
  find_places:a=>a.paths.map(p=>D.found?.[p]??null),search_project_files:a=>(D.names??[]).filter(p=>p.split('/').pop().toLowerCase().includes(a.query.toLowerCase())).map(p=>({name:p.split('/').pop(),rel_path:p,is_dir:false,size:1})),shown_model:()=>D.model??null,save_picture:()=>null,'plugin:dialog|save':()=>D.saveTo??null,read_picture:a=>{if(/huge|gone/.test(a.path))throw 'reynr:image-too-large';return D.picture??'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='},save_pasted_picture:()=>'/tmp/reynr-pasted/picture-'+(D.pasted=(D.pasted??0)+1)+'.png',search_project_text:()=>[],
  list_sessions:()=>D.metas,list_interrupted_sessions:()=>[],take_interrupted_sessions:()=>[],

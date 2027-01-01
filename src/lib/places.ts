@@ -1,6 +1,7 @@
 import type { ILink, ILinkProvider, Terminal } from "@xterm/xterm";
 import { openMenuAt, type MenuEntry } from "./contextMenu";
 import { tr } from "./i18n";
+import { isMarkdown } from "./preview";
 import type { UiLanguage } from "./settings";
 import { findPlaces, openExternalUrl, revealLabel, revealPath, type FoundPlace } from "./tauri";
 
@@ -19,9 +20,25 @@ const URL = /^[a-z][a-z\d+.-]*:\/\//i;
 export function readPlace(text: string): Omit<Named, "start" | "end"> | null {
   const [, path, line] = /^(.*?)(?::(\d+)(?::\d+)?)?:?$/.exec(text.trim()) ?? [];
   if (!path || path.length > 1000 || URL.test(path) || /^[\\/]{2}/.test(path)) return null;
-  // One name alone could be anything, such as "/model", "e.g." or "index.html".
-  if (!/[^\\/][\\/]+[^\\/]/.test(path) && !/^(?:~|\.{1,2}|[A-Za-z]:)[\\/]./.test(path)) return null;
+  // One name alone could be anything, such as "/model", "e.g." or "index.html". A document is meant as one.
+  const document = isMarkdown(path) && !/[\\/:*?<>|]/.test(path);
+  if (!document && !/[^\\/][\\/]+[^\\/]/.test(path) && !/^(?:~|\.{1,2}|[A-Za-z]:)[\\/]./.test(path)) return null;
   return { path, line: line ? Number(line) : undefined };
+}
+
+/** Where a link of an answer leads, when that is no address. `#L12` after it is a line, other marks are left out. */
+export function linkedPlace(href: string): Omit<Named, "start" | "end"> | null {
+  const [, bare, mark = ""] = /^([^?#]*)(?:\?[^#]*)?(?:#(.*))?$/.exec(href) ?? [];
+  if (!bare) return null;
+  let path = bare.replace(/^file:\/\/(?=\/)/i, "").replace(/^\/(?=[A-Za-z]:\/)/, "");
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // A "%" that is part of the name.
+  }
+  const place = readPlace(path);
+  const line = /^L(\d+)/.exec(mark)?.[1];
+  return place && line ? { ...place, line: Number(line) } : place;
 }
 
 export function namedIn(text: string): Named[] {
@@ -73,8 +90,8 @@ function together(dir: string, path: string): Promise<FoundPlace | null> {
   return batch.answers.then((a) => a[n] ?? null);
 }
 
-/** Opens a file of the project in a tab. */
-export type OpenFile = (path: string, line?: number) => void;
+/** Opens a file in a tab: one of the project by its path in there, or a document elsewhere by its whole path. */
+export type OpenFile = (path: string, line?: number, outside?: boolean) => void;
 
 export function urlMenu(lang: UiLanguage, url: string): MenuEntry[] {
   return [
@@ -86,8 +103,10 @@ export function urlMenu(lang: UiLanguage, url: string): MenuEntry[] {
 /** Never starts a file: what an agent wrote could be a program. */
 export function placeMenu(lang: UiLanguage, found: FoundPlace, line: number | undefined, open: OpenFile | null): MenuEntry[] {
   const { path, inside, is_dir } = found;
+  // Of what is not in the project only documents are shown.
+  const opens = open && !is_dir && (inside ? () => open(inside, line) : isMarkdown(path) ? () => open(path, undefined, true) : null);
   return [
-    ...(open && inside && !is_dir ? [{ label: tr(lang, "Reynr에서 열기", "Open in Reynr"), onSelect: () => open(inside, line) }] : []),
+    ...(opens ? [{ label: tr(lang, "Reynr에서 열기", "Open in Reynr"), onSelect: opens }] : []),
     { label: revealLabel(lang), onSelect: () => void revealPath(path).catch(() => {}) },
     { label: tr(lang, "경로 복사", "Copy path"), onSelect: () => void navigator.clipboard.writeText(path) },
   ];

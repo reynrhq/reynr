@@ -1232,6 +1232,46 @@ await Promise.all([
     if (pictures) await page.screenshot({ path: join(pictures, "places-quick.png") });
   }),
 
+  // A document opens in Reynr by its name alone, and also when it is not in the project.
+  test("places-documents", { setup: `const at = (path, inside) => ({ path, inside, is_dir: false }); window.__demo.found = { "README.md": at("/Users/me/projects/shop/README.md", "README.md"), "/tmp/out/report.md": at("/tmp/out/report.md", null), "/tmp/out/run.sh": at("/tmp/out/run.sh", null), "next.md": at("/tmp/out/next.md", "next.md") };
+    window.__demo.outside = { "/tmp/out/report.md": "# Report\\n\\nGo on in [the next one](next.md#part).", "/tmp/out/next.md": "# Next one" };
+    window.__demo.screens.s3 = "\\r\\n  See README.md for more"; window.__demo.talk = [{ prompt: "Write it", reply: "See README.md, [the report](/tmp/out/report.md), \`/tmp/out/run.sh\` and MISSING.md.", at: "2026-09-23T10:10:00Z", from: 0, steps: [], more_steps: 0 }];` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await t.button("Chat").click();
+    const place = (name) => page.locator(".reynr-place").filter({ hasText: name, visible: true }).first();
+    const rows = async () => (await page.getByRole("menuitem").allInnerTexts()).map((r) => r.trim()).join("|");
+    const shown = page.locator("[data-outside-document]").filter({ visible: true });
+    await place("README.md").waitFor();
+    ok("only what exists can be pressed", (await page.locator(".reynr-place").filter({ visible: true }).allInnerTexts()).join() === "README.md,the report,/tmp/out/run.sh");
+    await place("run.sh").click();
+    await page.waitForTimeout(150);
+    ok("a program elsewhere does not open", !(await rows()).includes("Open in Reynr") && (await rows()).includes("Copy path"), await rows());
+    await page.keyboard.press("Escape");
+    await place("the report").click();
+    await page.getByRole("menuitem", { name: "Open in Reynr" }).click();
+    ok("a document elsewhere is shown", await until(() => shown.getByRole("heading", { name: "Report" }).isVisible()));
+    ok("only to be read", (await shown.getByText("read-only").isVisible()) && (await shown.locator(".cm-content, textarea, input").count()) === 0);
+    if (pictures) await page.screenshot({ path: join(pictures, "places-documents.png") });
+    await shown.locator(".reynr-place").click();
+    await page.getByRole("menuitem", { name: "Open in Reynr" }).click();
+    ok("its link leads on", await until(() => shown.getByRole("heading", { name: "Next one" }).isVisible()));
+    ok("nothing is read as a file of the project, or written", (await t.calls("read_project_file")).length === 0 && (await t.calls("write_project_file")).length === 0);
+    await page.evaluate(() => (window.__demo.outside["/tmp/out/next.md"] = "# Changed"));
+    ok("what an agent changes is seen", await until(() => shown.getByRole("heading", { name: "Changed" }).isVisible(), 6000));
+    await page.evaluate(() => delete window.__demo.outside["/tmp/out/next.md"]);
+    ok("one that is gone says so", await until(() => shown.getByRole("alert").isVisible(), 6000), await shown.innerText());
+  }),
+  test("places-document-of-project", { setup: `window.__demo.found = { "README.md": { path: "/Users/me/projects/shop/README.md", inside: "README.md", is_dir: false } }; window.__demo.talk = [{ prompt: "Write it", reply: "See README.md.", at: "2026-09-23T10:10:00Z", from: 0, steps: [], more_steps: 0 }];` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await t.button("Chat").click();
+    await page.locator(".reynr-place").filter({ visible: true }).first().click();
+    await page.getByRole("menuitem", { name: "Open in Reynr" }).click();
+    ok("opens in the project's own tab", await until(async () => (await t.calls("read_project_file")).some((a) => a.relPath === "README.md")));
+    ok("where it can be edited", await until(() => page.getByRole("button", { name: "Edit", exact: true }).filter({ visible: true }).isVisible()));
+  }),
+
   // A busy computer stops the page for a moment. That is not the end of the list.
   test("slash-stalls", { setup: `const line = "─".repeat(60), all = Array.from({ length: 30 }, (_, i) => "cmd-" + (i + 1)).concat("model", "compact"); let text = "", at = 0;
     const draw = () => { const q = text.slice(1), list = text.startsWith("/") ? all.filter((c) => c.startsWith(q)) : []; at = Math.min(at, Math.max(0, list.length - 1)); const from = Math.max(0, Math.min(at - 4, list.length - 8)); const left = list.length - from - 8;
