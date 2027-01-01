@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { LineIcon } from "./Icons";
-import { findLevels, isPartOf, levelOf, markItem, PAGE, pageOf, setLevel, setScale, takeItem, trustedFolder, markInWhole, readWhole, pageAfterMark, turnPage, type CliList, type ListKey } from "../lib/cliList";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronIcon, LineIcon } from "./Icons";
+import { findLevels, foldOf, isPartOf, levelOf, markItem, PAGE, pageOf, setLevel, setScale, takeItem, toggleFold, trustedFolder, markInWhole, readWhole, pageAfterMark, turnPage, type CliList, type ListKey } from "../lib/cliList";
 import { closeList, escKey, leaveList } from "../lib/commandNotes";
 import { levelName } from "../lib/cliState";
 import { keepLevels, keepList, knownFor, knownLevels, knownList, noteUsed } from "../lib/knownModels";
@@ -120,7 +120,8 @@ export function ListCard({
   const last = early ? knownList(cli) : undefined;
   const kept = last && knownFor(last, sessionId, PAGE);
   // The terminal may show only some of the models at a time. All of them are read once and then shown together.
-  const models = menu && !early && list.items.length > 0 && TITLES[list.title] === TITLES["Select model"];
+  // Turning a page would move the mark to another model, which looks as if that one was chosen.
+  const models = (menu || cli !== "omp") && !early && list.items.length > 0 && TITLES[list.title] === TITLES["Select model"];
   // Copilot does not say whether there are more.
   const entire = models && (cli === "copilot" || (cli !== "omp" && (list.above || list.below)));
   const full = models && !entire && cli !== "omp" ? { ...list, whole: true as const } : null;
@@ -186,13 +187,24 @@ export function ListCard({
       return true;
     } finally {
       setHeld(null);
-      // Counted from when the new page can be seen. On a slow computer that is a good while later.
-      turnedAt.current = Infinity;
-      const seen = () => (turnedAt.current = Date.now());
-      const late = setTimeout(seen, 1500);
-      requestAnimationFrame(() => requestAnimationFrame(() => (clearTimeout(late), seen())));
+      countFromSeen();
     }
   };
+  /** Counted from when the new page can be seen. On a slow computer that is a good while later. */
+  const countFromSeen = () => {
+    turnedAt.current = Infinity;
+    const seen = () => (turnedAt.current = Date.now());
+    const late = setTimeout(seen, 1500);
+    requestAnimationFrame(() => requestAnimationFrame(() => (clearTimeout(late), seen())));
+  };
+  // The card can get the next choices only after the page was turned, when the computer is busy.
+  const standing = `${start9}\n${labels(view)}`;
+  const stood = useRef(standing);
+  useLayoutEffect(() => {
+    if (stood.current === standing) return;
+    stood.current = standing;
+    if (!menu) countFromSeen();
+  }, [standing]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const terminal = {
     read,
@@ -214,6 +226,8 @@ export function ListCard({
     setBusy(true);
     setFailed(false);
     if (menu) setHeld({ list: view, start: start9 });
+    // The mark goes through the list while all of it is read, so nothing is pressed meanwhile.
+    else await stopLooking();
     const done = await what().catch(() => false);
     setFailed(!done);
     // The terminal changes a moment after the key.
@@ -325,7 +339,7 @@ export function ListCard({
       looking.current = now;
       // What was there last time stays shown meanwhile.
       const last = knownList(cli);
-      setHeld({ list: last?.list.whole ? knownFor(last, sessionId, PAGE).list : gathering ?? list, start: start9 });
+      setHeld({ list: last?.list.whole && isPartOf(list, last.list) ? knownFor(last, sessionId, PAGE).list : gathering ?? list, start: start9 });
       now.done = readWhole(terminal, () => gone.current)
         .then(async (all) => {
           if (!all) return;
@@ -392,8 +406,34 @@ export function ListCard({
     }
     return false;
   };
+  /** The line itself goes, as nothing is left to do with it, and the keyboard goes on with the first of them. */
+  const [turnedFold, setTurnedFold] = useState(false);
+  /** Until the card has what the terminal shows, so that no mark on its way is seen. */
+  const settled = async (now: CliList | null) => {
+    const place = (l: CliList) => `${l.items[l.current]?.label}\n${labels(l)}`;
+    for (let n = 0; now && n < 40 && place(listRef.current) !== place(now); n++) await sleep(50);
+  };
+  const turnFold = (i: number) => {
+    // In the menu this is done for every press.
+    if (!menu && !busy) setHeld({ list: view, start: start9 });
+    return act(async () => {
+      await stopLooking();
+      if (!(await mark(i)) || !(await toggleFold(terminal))) return false;
+      // It is another list now: all of it is read again where the terminal can't show it at once.
+      wholeLists.delete(cli);
+      walked.current = false;
+      setFirstFull(null);
+      setTried(false);
+      setPage(null);
+      setTurnedFold(true);
+      turnedAt.current = Date.now();
+      await settled(read());
+      return true;
+    }, false).finally(() => !menu && setHeld(null));
+  };
   const take = (i: number) => {
     if (justTurned() || busy) return;
+    if (!early && foldOf(view.items[i])) return turnFold(i);
     setPicked({ label: view.items[i].label, todo: early });
     if (early) return;
     return act(async () => {
@@ -473,17 +513,60 @@ export function ListCard({
 
   // Where the choice is saved by a button, a press on it only marks it.
   // Not every model of Copilot has levels, and the button to save must not come and go with the mark.
-  const marks = list.keys.session || list.adjust !== null || (cli === "copilot" && list.title === "Select model");
-  const order = view.items.map((_, i) => i).slice(start9, view.whole ? undefined : start9 + PAGE);
+  // Claude Code says so only while its mark is on a model, and not as it passes the line before the older ones.
+  const marksNow = list.keys.session || list.adjust !== null || (cli === "copilot" && list.title === "Select model");
+  const marked = useRef(false);
+  if (marksNow && models) marked.current = true;
+  const marks = marksNow || (models && marked.current);
+  const order = view.items.map((_, i) => i).slice(start9, view.whole ? undefined : start9 + PAGE).filter((i) => foldOf(view.items[i]) !== "open");
   // The answer that goes on comes first.
   if (start) order.sort((a, b) => Number(/^Yes\b|^Trust\b/.test(list.items[b].label)) - Number(/^Yes\b|^Trust\b/.test(list.items[a].label)));
-  const choose = (i: number) => !justTurned() && act(() => (marks ? markItem(list, i, terminal) : takeItem(list, i, terminal)), !marks);
+  /** The choice that was pressed has the tick at once, not each one the mark passes on its way. */
+  const [going, setGoing] = useState<string | null>(null);
+  /** The last one that was pressed. Another press can come while the mark is still on its way to the one before. */
+  const wanted = useRef<string | null>(null);
+  /** It was also to be saved by then. */
+  const thenSave = useRef(false);
+  const goTo = (label: string, saved: boolean) => {
+    wanted.current = label;
+    thenSave.current = saved;
+    setGoing(label);
+  };
+  const choose = (i: number) => {
+    if (justTurned()) return;
+    if (foldOf(view.items[i])) return turnFold(i);
+    if (!view.whole || !marks) return act(async () => (view.whole ? (await mark(i)) && (await press("enter")()) : marks ? markItem(list, i, terminal) : takeItem(list, i, terminal)), !marks);
+    if (going !== null) return goTo(view.items[i].label, false);
+    if (busy) return;
+    goTo(view.items[i].label, false);
+    return follow();
+  };
+  const follow = async (): Promise<void> => {
+    let reached: string | null = null;
+    await act(async () => {
+      while (wanted.current !== null && reached !== wanted.current) {
+        const to: string = wanted.current;
+        if (!(await mark(view.items.findIndex((item) => item.label === to)))) return false;
+        await settled(read());
+        reached = to;
+      }
+      return true;
+    }, false);
+    // One more press came at the very end.
+    if (reached !== null && wanted.current !== reached) return follow();
+    const now = read();
+    const saved = thenSave.current && reached !== null && now?.items[now.current]?.label === reached;
+    wanted.current = null;
+    thenSave.current = false;
+    setGoing(null);
+    if (saved) await act(press("enter"), true);
+  };
   const saves = marks || list.scale !== null || list.keys.save;
   const save = () => act(cli !== "omp" ? press("enter") : list.kind === "scale" ? assign : list.adjust ? commit : press("enter"), true);
   const keyboard = useChoiceKeys({
     card: cardRef,
     items: order.map((id, shown) => ({ id, number: shown < PAGE ? shown + 1 : null })),
-    from: view.whole ? (usedAt >= 0 ? usedAt : view.current) : kept ? view.current : (placed?.mark ?? list.current),
+    from: menu && turnedFold && view.items.some((i) => foldOf(i) === "open") ? view.items.findIndex((i) => foldOf(i) === "open") + 1 : view.whole ? (menu && usedAt >= 0 ? usedAt : view.current) : kept ? view.current : (placed?.mark ?? list.current),
     same: `${view.kind}\n${view.title}\n${start9}\n${labels(view)}`,
     asks: start,
     // As in the terminal, Enter on a choice also saves it where there is a button for that.
@@ -496,8 +579,12 @@ export function ListCard({
             : level && takeLevel(level)
         : i < 0
         ? saves && save()
-        : marks
-          ? act(async () => (await markItem(list, i, terminal)) && (await press("enter")()), true)
+        : foldOf(view.items[i])
+          ? turnFold(i)
+          : marks && going !== null
+          ? goTo(view.items[i].label, true)
+          : marks
+          ? act(async () => (await (view.whole ? mark(i) : markItem(list, i, terminal))) && (await press("enter")()), true)
           : choose(i)),
     onSide: list.scale
       ? (by) => {
@@ -521,6 +608,7 @@ export function ListCard({
   const trust = folder !== null;
   const label = (i: number): string => {
     const text = view.items[i].label;
+    if (foldOf(view.items[i])) return text === "▸ More models" ? tr(lang, "모델 더 보기", "More models") : text.slice(2);
     if (!trust || lang !== "ko") return text;
     if (cli === "copilot") return /remember/.test(text) ? "네, 앞으로도 믿습니다" : /^Yes\b/.test(text) ? "네, 이번에만 믿습니다" : "아니요";
     return /^Yes\b|^Trust\b/.test(text) ? "네, 믿는 폴더입니다" : /exit/i.test(text) ? "아니요, 끝내기" : "아니요, 돌아가기";
@@ -594,11 +682,13 @@ export function ListCard({
               const item = view.items[i];
               const known = levelName(lang, item.label.replace(/ \(default\)$/, ""));
               const note = shortNote(item.note);
+              const fold = foldOf(item);
               return (
                 <button
                   key={`${i} ${item.label}`}
                   type="button"
                   disabled={busy}
+                  aria-expanded={fold ? false : undefined}
                   aria-current={item.used || undefined}
                   data-choice={i}
                   title={item.note || undefined}
@@ -606,8 +696,8 @@ export function ListCard({
                   onClick={() => void take(i)}
                   className={`${row} ${keyboard.marked === i ? "bg-zinc-800 text-zinc-50" : ""}`}
                 >
-                  {tick(picked?.label !== undefined ? picked.label === item.label : item.used)}
-                  <span className="min-w-0 flex-1 break-words">{/^Select Reasoning/.test(view.title) ? known : item.label}</span>
+                  {fold ? <ChevronIcon className="w-3.5 h-3.5 text-zinc-400" /> : tick(picked?.label !== undefined ? picked.label === item.label : item.used)}
+                  <span className="min-w-0 flex-1 break-words">{fold ? label(i) : /^Select Reasoning/.test(view.title) ? known : item.label}</span>
                   {note && <span className="shrink-0 text-xs text-zinc-500">{note}</span>}
                 </button>
               );
@@ -715,24 +805,28 @@ export function ListCard({
           ))}
         {list.kind === "list" && more("up")}
         {order.length > 0 && (
-          <ul>
+          <ul className={view.whole ? "max-h-[44vh] shrink-0 overflow-y-auto" : undefined}>
             {order.map((i, shown) => {
               const item = view.items[i];
-              const on = marks && i === list.current;
+              const on = marks && (going !== null ? item.label === going : i === view.current);
               return (
                 <li key={i}>
                   <button
                     type="button"
-                    disabled={busy}
-                    aria-pressed={marks ? i === list.current : undefined}
+                    disabled={busy && going === null}
+                    aria-pressed={marks ? on : undefined}
                     data-choice={i}
                     // The keyboard stays with the card.
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => void choose(i)}
+                    onClick={() => {
+                      // That line goes away, and it is not one to choose.
+                      if (!foldOf(item)) keyboard.mark(i);
+                      void choose(i);
+                    }}
                     className={`w-full min-h-9 px-2.5 py-1.5 rounded-[10px] flex items-start gap-2.5 text-left text-[13px] leading-6 text-zinc-200 hover:bg-zinc-700 hover:text-zinc-50 transition ${keyboard.marked === i ? "bg-zinc-700 text-zinc-50" : ""}`}
                   >
                     <span className={`shrink-0 w-6 h-6 rounded-md text-xs tabular-nums flex items-center justify-center ${on ? "bg-blue-500 text-zinc-950" : "bg-zinc-900 text-zinc-400"}`}>
-                      {on ? <LineIcon name="check" className="w-3.5 h-3.5" /> : shown + 1}
+                      {foldOf(item) ? <ChevronIcon /> : on ? <LineIcon name="check" className="w-3.5 h-3.5" /> : shown + 1}
                     </span>
                     <span className="min-w-0 flex-1 break-words">
                       {label(i)}
@@ -744,6 +838,9 @@ export function ListCard({
               );
             })}
           </ul>
+        )}
+        {entire && !whole && !tried && (
+          <p role="status" className="px-2.5 py-1.5 text-xs text-zinc-400">{tr(lang, "나머지 모델을 불러오는 중", "Loading the other models")}</p>
         )}
         {more("down")}
         {list.scale && (
@@ -786,7 +883,7 @@ export function ListCard({
                 {tr(lang, "이번 작업만", "Only this task")}
               </button>
             )}
-            <button type="button" disabled={busy} onClick={() => void save()} className="reynr-btn-primary reynr-btn-small">
+            <button type="button" disabled={busy && going === null} onClick={() => void (going !== null ? goTo(going, true) : save())} className="reynr-btn-primary reynr-btn-small">
               {tr(lang, "저장", "Save")}
             </button>
           </div>

@@ -1,4 +1,4 @@
-import type { CliList } from "./cliList";
+import { foldOf, folded, type CliList } from "./cliList";
 
 /**
  * The models each CLI listed last and the levels each of them has, as the CLI showed them. The menu
@@ -39,6 +39,7 @@ const save = () => {
 
 export const knownList = (cli: string): KnownList | undefined => all().lists[cli];
 export function keepList(cli: string, list: CliList, start: number): void {
+  list = folded(list);
   // What stands around the models can be about the account.
   const next = { list: { ...list, about: "", after: undefined, actions: [], terminalOnly: [] }, start };
   if (JSON.stringify(all().lists[cli]) === JSON.stringify(next)) return;
@@ -69,7 +70,7 @@ export function knownFor(known: KnownList, sessionId: string, page: number): Kno
   const fits = list.items.flatMap((i, n) => (name && (plain(i.label) === name || plain(i.note).includes(name)) ? [n] : []));
   const own = list.items.findIndex((i) => i.label === usedIn.get(sessionId));
   const before = list.items.findIndex((i) => i.used);
-  const used = fits.length === 0 ? (own >= 0 ? own : before) : (fits.includes(own) ? own : fits.includes(before) ? before : fits.length === 1 ? fits[0] : -1);
+  const used = fits.length === 0 ? (own >= 0 ? own : name && list.items.some((i) => foldOf(i) === "closed") ? -1 : before) : (fits.includes(own) ? own : fits.includes(before) ? before : fits.length === 1 ? fits[0] : -1);
   const adjust = level && list.adjust !== null ? level[1].toLowerCase() : used === before ? list.adjust : null;
   if (used === before && adjust === list.adjust) return known;
   const start = list.whole || used < 0 || (used >= known.start && used < known.start + page) ? known.start : used - (used % page);

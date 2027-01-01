@@ -92,6 +92,8 @@ export function useChoiceKeys({ card, items, from, same, asks, onEnter, onSide, 
     e.stopPropagation();
   };
   return {
+    /** After a press on one, so that Enter takes that one and not the one marked before. */
+    mark: (id: number) => setMarked(id),
     /** The one the keyboard would take, or null while the keyboard is elsewhere. */
     marked: shown,
     props: {

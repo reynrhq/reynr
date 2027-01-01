@@ -5,6 +5,7 @@ use tauri::{AppHandle, WebviewUrl, WebviewWindowBuilder};
 
 mod checks;
 mod cli;
+mod clone;
 mod collab;
 mod daemon;
 mod daemon_client;
@@ -281,6 +282,8 @@ pub fn run() {
             git::git_commit_and_push,
             git::git_file_ids,
             git::git_push,
+            clone::clone_repository,
+            clone::stop_clone,
             checks::run_check,
             checks::stop_check,
             gh::gh_pr_status,

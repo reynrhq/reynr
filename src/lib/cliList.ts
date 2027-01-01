@@ -45,6 +45,18 @@ const LINE = "\u0000";
 const CLAUDE_EDGE = /^▔{10,}(?: [^▔]+ )?▔+$/;
 const RULE = /^[\s─╌━▔▄▀╭╮╰╯├┤│┃╹╻┴┬]*$/;
 const MARK = /^(\s*)([❯›])(\s+)(?:✔ )?(?=\S)/;
+/** The line that Claude Code folds its older models behind. Enter on it shows them in the same list, or hides them. */
+const FOLD = /^([▸▹▶▾▿▼])\s+(?=\S)/;
+export const foldOf = (item: ListItem | undefined): "closed" | "open" | null => {
+  const arrow = FOLD.exec(item?.label ?? "")?.[1];
+  return !arrow ? null : arrow === "▸" ? "closed" : "open";
+};
+/** The list as it opens the next time, when its older models are folded again. */
+export function folded(list: CliList): CliList {
+  const at = list.items.findIndex((i) => foldOf(i) === "open");
+  if (at < 0 || list.current >= at || list.items.findIndex((i) => i.used) > at) return list;
+  return { ...list, items: [...list.items.slice(0, at), { ...list.items[at], label: list.items[at].label.replace("▾", "▸") }] };
+}
 /** The keys at the bottom: parts such as "enter to save" with dots between them. */
 const KEY = /(?:^|[\s[])(?:↑\/↓|↑↓|←\/→|esc|⎋|⏎|enter|space|tab|⇥|ctrl\+\w|⌃\w|shift\+tab|\d-\d|PgUp\/PgDn|[a-z?/])\s+(?:to\s+)?\p{L}/iu;
 
@@ -310,6 +322,8 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
   // Codex has numbers for nine of its models only, and the names of the others stand one place further in.
   if (cli === "codex" && /^Select Model/.test(list.title) && body.some((l) => /^[ ›] \d\. \S/.test(l))) body.forEach((l, i) => (body[i] = l.replace(/^([ ›]) {5}(?=\S)/, "$1 0. ")));
   const marked = body.map((l, i) => (MARK.test(l) ? i : -1)).filter((i) => i >= 0);
+  // On that line Enter saves nothing, so the keys below can say something else.
+  if (cli === "claude" && list.title === "Select model" && marked.length === 1 && FOLD.test(body[marked[0]].replace(MARK, ""))) list.keys.enter = true;
   if (!list.keys.enter || marked.length !== 1) {
     // Only a page without any key but the one that closes it is there to be read.
     // Of keys that are cut off not all are known.
@@ -380,6 +394,11 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
     }
     if (i === marked[0]) list.current = list.items.length;
     const found = /^(?:\d+\. +)?(?:\[(.)\] |([•✓]) )?(.*?)( ?[✔✓])?(?:\s{2,}(.*))?$/.exec(line.slice(column))!;
+    const fold = cli === "claude" ? FOLD.exec(line.slice(column)) : null;
+    if (fold) {
+      list.items.push({ label: `${"▸▹▶".includes(fold[1]) ? "▸" : "▾"} ${line.slice(column + fold[0].length).trim()}`, note: "", used: false });
+      continue;
+    }
     list.items.push({
       label: ((found[2] ? `${found[2]} ` : "") + found[3]).replace(/ \(current\)$/, ""),
       note: found[5] ?? "",
@@ -521,6 +540,26 @@ export async function takeItem(list: CliList, index: number, terminal: ListTermi
   if (!(await markItem(list, index, terminal, wait))) return false;
   await terminal.press("enter");
   return true;
+}
+
+/** Shows or hides what is folded. The mark goes back to the model in use when that can be seen. */
+export async function toggleFold(terminal: ListTerminal, wait = pause): Promise<boolean> {
+  const before = terminal.read();
+  const was = foldOf(before?.items[before.current]);
+  if (!was) return false;
+  await terminal.press("enter");
+  for (let i = 0, last = ""; i < 100; i++) {
+    await wait(20);
+    const now = terminal.read();
+    const is = foldOf(now?.items[now.current]);
+    // Taken once it stays, as it can be read while it is being drawn.
+    if (now && is && is !== was && shown(now) === last) {
+      const used = now.items.findIndex((x) => x.used);
+      return used < 0 || markItem(now, used, terminal, wait);
+    }
+    last = now ? shown(now) : "";
+  }
+  return false;
 }
 
 export async function setScale(list: CliList, index: number, terminal: ListTerminal, wait = pause): Promise<boolean> {

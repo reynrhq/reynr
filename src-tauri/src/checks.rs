@@ -45,7 +45,7 @@ fn shell_command(command: &str) -> Command {
     cmd
 }
 
-fn kill_tree(pid: u32) {
+pub(crate) fn kill_tree(pid: u32) {
     #[cfg(not(target_os = "windows"))]
     let _ = Command::new("kill").args(["-TERM", "--", &format!("-{pid}")]).output();
     #[cfg(target_os = "windows")]

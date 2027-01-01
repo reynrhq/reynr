@@ -217,6 +217,23 @@ export function pickProjectDirectory(lang: UiLanguage): Promise<string | null> {
   return pickDirectory(tr(lang, "프로젝트 폴더 선택", "Choose a project folder"));
 }
 
+export interface CloneProgress {
+  phase: "receiving" | "finishing";
+  percent: number;
+}
+
+/** Gets a repository into a new folder in `parent`. Returns that folder. */
+export async function cloneRepository(url: string, parent: string, name: string, onProgress: (p: CloneProgress) => void): Promise<string> {
+  const channel = new Channel<CloneProgress>();
+  channel.onmessage = onProgress;
+  return invoke<string>("clone_repository", { url, parent, name, onProgress: channel });
+}
+export const stopClone = (): Promise<void> => invoke("stop_clone");
+
+export function pickCloneFolder(lang: UiLanguage): Promise<string | null> {
+  return pickDirectory(tr(lang, "받을 위치 고르기", "Choose where to put it"));
+}
+
 async function pickDirectory(title: string): Promise<string | null> {
   if (!isTauriRuntime()) {
     const entered = window.prompt(

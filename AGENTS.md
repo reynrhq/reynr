@@ -40,6 +40,7 @@ AI에게 코딩을 맡기고, 무엇이 바뀌었는지 확인하고, 마음에 
   - `graph.rs`: 커밋 사이에 작업 기록을 끼운 그래프(아래)
   - `gitops.rs`: 그래프에서 하는 Git 작업과 되돌리기(아래)
   - `collab.rs`: 작업끼리 맡기기와 `reynr task` 명령(아래)
+  - `clone.rs`: GitHub 등에서 저장소 받기(아래)
   - `checks.rs`: 사용자가 정한 검사 명령 실행·멈추기
   - `launch.rs`: CLI를 시작할 때 더하는 공식 옵션(협업 안내, 사용량 상태 줄)
   - `usage.rs`: 구독 사용량(아래)
@@ -96,6 +97,11 @@ AI에게 코딩을 맡기고, 무엇이 바뀌었는지 확인하고, 마음에 
 - 강제 푸시는 없다. 이미 푸시한 커밋은 rebase하지 않는다. 당기기는 이어 붙일 수 있을 때만(`--ff-only`) 하고, 양쪽에 새 커밋이 있으면 병합할지 rebase할지 묻는다(`updateBranch`)
 - 병합, rebase, cherry-pick, revert, 삭제는 무엇이 들어오고 어떤 파일이 겹치는지 먼저 보여 주고 묻는다. 하지 못하는 것은 숨기지 않고 이유를 쓴다
 - 충돌은 앱이 풀지 않는다. 사용자가 누르면 에이전트에게 보낼 글을 채팅 입력칸에 써 넣는다. 충돌 표시가 남은 파일이 있으면 마무리할 수 없다
+
+## GitHub에서 받기 (`clone.rs`, `CloneDialog.tsx`, `lib/cloneAddress.ts`)
+- 이 컴퓨터의 Git과 그 로그인을 그대로 쓴다. 로그인을 묻거나 저장하지 않고, 저장소 목록을 가져오지 않는다. 암호나 토큰이 든 주소는 프로젝트 파일에 남으므로 거부한다
+- `https://`와 `ssh`(`git@`) 주소만 받는다. `ext::` 같은 주소는 명령을 실행하므로 이 확인과 `GIT_ALLOW_PROTOCOL`을 빼지 않는다
+- 옆의 임시 폴더에 받은 뒤 이름을 바꾼다. 이미 있는 폴더는 비어 있어도 쓰지 않고, 실패하거나 멈추면 임시 폴더만 지운다. 받은 코드를 실행하거나 설치하지 않는다
 
 ## 확인하고 커밋하기 (`lib/reviewQueue.ts`, `lib/useReviewQueue.ts`, `lib/useReviewedFiles.ts`, `GitSafetyPanel.tsx`)
 - 확인할 작업 = 대답을 기다리는 작업 + 확인하지 않은 자동 기록(`TurnInfo.session`)이 있는 작업 + 보지 않은 사이 끝난 작업. 기다리는 것이 먼저다
@@ -233,6 +239,7 @@ AI에게 코딩을 맡기고, 무엇이 바뀌었는지 확인하고, 마음에 
 - 일하는 도중에 한 말도 한 자리에 그대로 보여 준다(`Answered.remark`). 도구 앞의 글, Claude Code가 요약으로 남기는 글(`thinkingDisplay: "updates"`)이 모두 해당한다. 단계 목록에 접거나 뒤의 답으로 덮어쓰지 않는다. 시험은 `everything_that_was_said_stays_where_it_was_said`와 `chat-said`
 - 보조 에이전트: Claude는 `<대화>/subagents/agent-*.jsonl`, Codex는 부모 id가 적힌 별도 대화, Copilot은 같은 파일의 `agentId`
 - ` ```mermaid ` 블록은 그림으로 그린다(`Diagram.tsx`, 필요할 때만 불러옴). `securityLevel: "strict"`이고 링크는 동작하지 않는다. 못 그리면 글자로 남긴다
+- Claude Code가 접어 둔 이전 모델(`▸ More models`)은 모델이 아니라 펼치는 줄이다(`foldOf`, `toggleFold`). 메뉴 안에서 펼치고, 펼친 뒤에는 그 줄을 숨긴다. 모델 목록은 쪽으로 나누지 않는다. 쪽을 넘기면 선택이 다른 모델로 옮겨진다. 터미널로 보내지 않는다. 로그인해야만 나오므로 시험은 사용자의 캡처로 만들었다
 - 채팅 화면은 보이지 않으면 사라진다. 돌아왔을 때 필요한 것은 작업별로 밖에 둔다: 쓰던 글(`drafts`), 보낸 글(`sentMessages.ts`), 읽던 위치(`chatPlace.ts`)
 - 바뀐 파일은 채팅이 그려진 뒤에 들어온다. 위에 내용이 끼어들어도 보던 글이 밀리지 않게 `useReadingPlace`가 붙잡는다. WebKit은 스스로 하지 않으므로 두 플랫폼 모두 브라우저의 자동 보정을 끄고 이것만 쓴다
 - 채팅 속 내용은 바뀌는 순간에도 높이가 줄면 안 된다(코드 상자의 `minHeight`). 잠깐만 줄어도 WebKit이 스크롤을 끌어올린다. 스크롤이 움직였다고 사용자가 한 것으로 보지 않고 휠, 키, 마우스 입력으로 판단한다(`onScroll`)

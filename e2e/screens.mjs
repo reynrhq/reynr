@@ -1,6 +1,7 @@
 // Presses through the built screens (dist) in WebKit, the engine of the macOS app, with a stand-in
 // for the Rust side (fake-app.js). The real app with real CLIs is tested by windows.mjs.
 // node e2e/screens.mjs [webkit|chromium]  (THEME=light for the light theme, PICTURES=folder to keep pictures)
+import { keepRules } from "./page-rules.mjs";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
@@ -67,6 +68,7 @@ async function press(name, options, run) {
     r.fulfill({ json: { tag_name: "v99.0.0", html_url: "https://github.com/reynrhq/reynr/releases/tag/v99.0.0" } })
   );
   const app = fake.slice(fake.indexOf("(({lang})"));
+  await page.addInitScript(keepRules);
   await page.addInitScript({ content: `if(window===top){window.__settings=${JSON.stringify({ ...(process.env.THEME && { theme: process.env.THEME }), ...settings })};${app}(${JSON.stringify({ lang })});${setup}}` });
   const t = {
     page,
@@ -127,6 +129,8 @@ async function press(name, options, run) {
       await page.waitForTimeout(400); // Dialogs fade in.
       await page.screenshot({ path: join(pictures, `${name}.png`) });
     }
+    const broken = await page.evaluate(() => window.__rules ?? []);
+    t.ok("the rules for every page hold", broken.length === 0, broken);
     t.ok("nothing sticks out", !(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)));
   } catch (e) {
     t.ok("finished", false, String(e).slice(0, 600));
@@ -509,6 +513,17 @@ await Promise.all([
     await box.press("ArrowDown");
     await box.press("Enter");
     t.ok("the path is written, in quotes when it has a space", (await box.inputValue()) === 'look at "src/my cart.md" ', await box.inputValue());
+    // All of it is selected before the next frame: the cursor was put back then, and Delete deleted nothing.
+    await box.fill("");
+    await box.pressSequentially("look at @cart.");
+    await until(async () => (await rows.count()) === 2);
+    const kept = await box.evaluate(async (e) => {
+      e.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      e.select();
+      for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
+      return [e.value, e.selectionStart, e.selectionEnd];
+    });
+    t.ok("what is selected right after that stays selected", kept[0].includes("cart") && kept[1] === 0 && kept[2] === kept[0].length, kept);
     // Enter comes before the files of the whole word are there.
     await box.fill("");
     await box.pressSequentially("look at @");
@@ -521,7 +536,7 @@ await Promise.all([
     await rows.first().waitFor();
   }),
   // The list of a shorter word is still shown while the files of the whole word are looked for.
-  ...["before", "after"].map((when) => test(`chat-mention-slow-${when}`, { setup: `window.__demo.names = ["src/cart/cart.ts", "src/lib/discard.ts", "src/my cart.md"]; const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "search_project_files" && a.query === "cart.") { await new Promise((d) => setTimeout(d, 900)); window.__came = true; } return quick(c, a, ...r); };` }, async (t) => {
+  ...["before", "after"].map((when) => test(`chat-mention-slow-${when}`, { setup: `window.__demo.names = ["src/cart/cart.ts", "src/lib/discard.ts", "src/my cart.md"]; const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "search_project_files" && a.query === "cart.") await new Promise((d) => { window.__give = d; }); return quick(c, a, ...r); };` }, async (t) => {
     await chat(t, EN);
     const pane = t.page.locator('[data-session-pane="s3"]'), box = pane.getByLabel(EN.box);
     const rows = pane.getByRole("listbox", { name: "Files" }).getByRole("option");
@@ -530,9 +545,10 @@ await Promise.all([
     await t.page.waitForTimeout(300);
     await box.pressSequentially(".");
     await box.press("ArrowDown");
-    t.ok("the files are not there yet", !(await t.page.evaluate(() => window.__came)));
+    // They come when the test says so, as a slow computer needs longer for the keys than any fixed time.
     if (when === "after") {
-      await until(() => t.page.evaluate(() => window.__came), 4);
+      t.ok("the files of the whole word are asked for", await until(() => t.page.evaluate(() => !!window.__give), 4));
+      await t.page.evaluate(() => window.__give?.());
       await t.page.waitForTimeout(200);
       t.ok("the one that was chosen stays marked", (await rows.nth(1).getAttribute("aria-selected")) === "true");
     }
@@ -693,7 +709,8 @@ await Promise.all([
       await page.locator(".reynr-chat").hover();
       await page.waitForTimeout(ms);
       await page.mouse.wheel(0, 99999);
-      if (!(await until(async () => (await at()) < 3, 2))) lost.push([ms, away, await at(), await page.evaluate(() => window.__seen.slice(-14))]);
+      // A lost one never gets there. On the Mac of GitHub one came three seconds late, and did.
+      if (!(await until(async () => (await at()) < 3, 12))) lost.push([ms, away, await at(), await page.evaluate(() => window.__seen.slice(-14))]);
       await page.mouse.wheel(0, 99999);
       await page.waitForTimeout(300);
     }
@@ -1271,6 +1288,52 @@ await Promise.all([
     ok("opens in the project's own tab", await until(async () => (await t.calls("read_project_file")).some((a) => a.relPath === "README.md")));
     ok("where it can be edited", await until(() => page.getByRole("button", { name: "Edit", exact: true }).filter({ visible: true }).isVisible()));
   }),
+  // A project begins with a repository that is not on this computer yet.
+  test("clone", {}, async (t) => {
+    const { page, ok } = t;
+    const openDialog = async () => {
+      await page.getByRole("button", { name: "Add project folder", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Get from GitHub…" }).click();
+    };
+    const dialog = page.getByRole("dialog", { name: "Get from GitHub" });
+    const address = dialog.getByLabel("Repository address"), name = dialog.getByLabel("Folder name");
+    const get = dialog.getByRole("button", { name: "Get", exact: true });
+    await openDialog();
+    ok("the keyboard is in the address", await address.evaluate((e) => e === document.activeElement));
+    ok("it goes beside the open project", (await dialog.locator("[data-clone-into]").innerText()) === "/Users/me/projects");
+    ok("nothing to get yet", await get.isDisabled());
+    await address.fill("my app");
+    ok("says what is no address", (await dialog.getByText("not the address of a repository").isVisible()) && (await get.isDisabled()));
+    await address.fill("https://github.com/acme/tools/tree/main/docs");
+    ok("names the folder", (await name.inputValue()) === "tools");
+    if (pictures) await page.screenshot({ path: join(pictures, "clone.png") });
+    await address.press("Enter");
+    ok("shows how far it is", await until(() => dialog.getByText("Receiving 45%").isVisible()));
+    const [call] = await t.calls("clone_repository");
+    ok("gets what was entered", call.url === "https://github.com/acme/tools" && call.parent === "/Users/me/projects" && call.name === "tools", call);
+    await page.keyboard.press("Escape");
+    await page.mouse.click(5, 400);
+    ok("does not close while it works", await dialog.isVisible());
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    ok("can be stopped, and tried again", await until(async () => (await get.isEnabled()) && (await dialog.getByRole("alert").count()) === 0));
+    await get.click();
+    await dialog.getByText("Receiving 45%").waitFor();
+    await page.evaluate(() => window.__demo.endClone("reynr:clone-no-access"));
+    ok("says why it failed", await until(() => dialog.getByRole("alert").filter({ hasText: "gh auth login" }).isVisible()));
+    if (pictures) await page.screenshot({ path: join(pictures, "clone-failed.png") });
+    await name.fill("my tools");
+    ok("the reason goes once something changes", (await dialog.getByRole("alert").count()) === 0);
+    await get.click();
+    await dialog.getByText("Receiving 45%").waitFor();
+    await page.evaluate(() => window.__demo.endClone(null));
+    ok("closes when it is there", await until(async () => (await dialog.count()) === 0));
+    ok("is a project now", await until(() => page.evaluate(() => JSON.parse(localStorage.getItem("reynr.projects.v1")).some((p) => p.name === "my tools" && p.path === "/Users/me/projects/my tools"))));
+    ok("and a task can be started in it", await until(() => page.locator(".reynr-overlay").filter({ hasText: "my tools" }).isVisible()), await page.locator(".reynr-overlay").allInnerTexts());
+    await page.keyboard.press("Escape");
+    await openDialog();
+    await page.keyboard.press("Escape");
+    ok("Esc closes it", await until(async () => (await dialog.count()) === 0));
+  }),
 
   // A busy computer stops the page for a moment. That is not the end of the list.
   test("slash-stalls", { setup: `const line = "─".repeat(60), all = Array.from({ length: 30 }, (_, i) => "cmd-" + (i + 1)).concat("model", "compact"); let text = "", at = 0;
@@ -1505,6 +1568,33 @@ await Promise.all([
     ok("its key works too", await until(() => card.getByText("No sessions in this project yet").isVisible(), 5));
     ok("nothing else was pressed", (await page.evaluate(() => window.__keys.filter((k) => !k.startsWith("\x1b[?")).join())) === "\x01,\x01", await page.evaluate(() => window.__keys));
   }),
+  // On a busy computer the card can get the next conversations only after the page was turned. A press at that moment
+  // was meant for what stood there.
+  test("list-late", { width: 1500, height: 1300, setup: `const every = window.setInterval.bind(window); window.setInterval = (f, ms, ...a) => every(f, ms === 250 ? 2600 : ms, ...a); const rule = "▔".repeat(60); let at = 0, from = 0, open = true; const N = 30, H = 14;
+    const draw = () => { if (at < from) from = at; if (at >= from + H) from = at - H + 1; const rows = []; for (let i = from; i < from + H; i++) rows.push((i === at ? "  ❯ " : "    ") + "Talk " + (i + 1) + "\\r\\n    1 hour ago · main" + (i === from + H - 1 ? "" : "\\r\\n"));
+      return "\\x1b[2J\\x1b[H" + (open ? rule + "\\r\\n  Resume session (" + (at + 1) + " of " + N + ")\\r\\n\\r\\n  ⌕ type to search\\r\\n    shop\\r\\n" + (from ? "    ↑ " + from + " more" : "") + "\\r\\n" + rows.join("\\r\\n") + (from + H < N ? "\\r\\n    ↓ " + (N - from - H) + " more" : "") + "\\r\\n\\r\\n  enter to resume · esc to close" : "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60)); };
+    window.__demo.screens.s3 = draw();
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { if (/\\[B|OB/.test(a.data)) at = Math.min(N - 1, at + 1); else if (/\\[A|OA/.test(a.data)) at = Math.max(0, at - 1); else if (a.data === "\\r") { window.__took = at + 1; open = false; } else if (a.data === "\\x1b") open = false; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await page.locator('[data-session-pane="s3"]').getByRole("button", { name: EN.chat, exact: true }).click();
+    const card = page.locator("[data-list-card]"), first = () => card.locator("li").first().innerText();
+    await until(() => card.isVisible(), 5);
+    await page.waitForTimeout(800);
+    await page.evaluate(() => {
+      // What tells the card that the terminal has changed comes late, while everything else goes on.
+      const later = window.setTimeout.bind(window);
+      window.setTimeout = (f, ms, ...a) => later(f, ms === 40 ? 2600 : ms, ...a);
+      const list = document.querySelector("[data-list-card] ul"), name = () => /Talk \d+/.exec(list.querySelector("li").innerText)[0], was = name();
+      new MutationObserver((_, me) => { if (name() === was) return; me.disconnect(); list.querySelectorAll("li button")[2].click(); window.__pressed = name(); }).observe(list, { subtree: true, childList: true, characterData: true });
+    });
+    await card.getByRole("button", { name: "Show more" }).click();
+    ok("the next ones come", await until(() => page.evaluate(() => window.__pressed), 15), await first());
+    await page.waitForTimeout(1500);
+    ok("a press at that moment takes nothing", (await card.isVisible()) && !(await page.evaluate(() => window.__took)), await page.evaluate(() => [window.__pressed, window.__took]));
+    await card.locator("li button").nth(2).click();
+    ok("a later one does", await until(() => page.evaluate(() => window.__took), 5));
+  }),
   // Claude Code shows part of a long list, says how many are beyond it, and counts in the title.
   test("list-long", { width: 1500, height: 1300, setup: `const rule = "▔".repeat(60); let at = 0, from = 0, open = true; const N = 30, H = 14;
     const draw = () => { if (at < from) from = at; if (at >= from + H) from = at - H + 1; const rows = []; for (let i = from; i < from + H; i++) rows.push((i === at ? "  ❯ " : "    ") + "Talk " + (i + 1) + "\\r\\n    1 hour ago · main" + (i === from + H - 1 ? "" : "\\r\\n"));
@@ -1661,6 +1751,103 @@ await Promise.all([
       await until(async () => !(await menu.isVisible()), 4); await page.waitForTimeout(900);
     }
   }),
+  // Logged in, Claude Code folds its older models behind a line of their own. Enter on it unfolds them in the same
+  // list, where the mark stays. Once in a terminal with room for all, once with room
+  // for nine, and once on a slow computer, where the mark is seen on its way back to the model in use.
+  ...[["", 20], ["-short", 9], ["-slow", 20, 150], ["-slower", 20, 300]].map(([kind, ROOM, SLOW = 20]) => test(`model-menu-fold${kind}`, { width: 1500, setup: `const first = ["Default (recommended)", "Opus 5.6", "Sonnet 5.6", "Fable 5.2", "Haiku 5.5"], older = ["Opus 5.5", "Sonnet 5.5", "Fable 5.1", "Haiku 4.5", "Sonnet 5", "Opus 5", "Fable 5", "Opus 4.8", "Opus 4.7", "Opus 4.6"], ROOM = ${ROOM}, levels = ["Low", "Medium", "High"]; let at = 1, top = 0, level = 1, open = false, unfolded = false, set = ["Opus 5.6", 1];
+      const rows = () => [...first, null, ...(unfolded ? older : [])], line = "─".repeat(40);
+      const box = () => "❯ go\\r\\n⏺ Done\\r\\n" + line + "\\r\\n❯ \\r\\n" + line + "\\r\\n  ⏵⏵ manual mode on (shift+tab to cycle)\\r\\n";
+      const row = (n, i) => (i === at ? "  ❯ " : "    ") + (n === null ? (unfolded ? "▾" : "▸") + "   More models" : ((i > first.length ? i : i + 1) + ".").padEnd(4) + (n + (n === set[0] ? " ✔" : "")).padEnd(23) + (i === 0 ? "Opus 5.6 · " : "") + "For complex work and everyday tasks");
+      const list = () => { const all = rows(); top = Math.max(at - ROOM + 1, Math.min(top, at)); const rest = all.length - top - ROOM, fold = all[at] === null;
+        return "\\r\\n" + "▔".repeat(85) + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions. For other models, use --model.\\r\\n\\r\\n" + (top > 0 ? "    ↑ " + top + " more\\r\\n" : "") + all.slice(top, top + ROOM).map((n, i) => row(n, top + i)).join("\\r\\n") + (rest > 0 ? "\\r\\n    ↓ " + rest + " more" : "") + "\\r\\n\\r\\n" + (fold ? "" : "  ◐ " + levels[level] + " effort ←/→ to adjust\\r\\n\\r\\n") + "  ↑/↓ to navigate · " + (fold ? "enter to " + (unfolded ? "hide" : "show") : "s to use this session only · enter to save") + " · esc to cancel"; };
+      const draw = () => window.__demo.out("s3", "\\x1b[2J\\x1b[3J\\x1b[H" + (open ? list() : box())); window.__demo.screens.s3 = box(); window.__set = () => set;
+      window.__counts = []; new MutationObserver(() => { const n = document.querySelectorAll("[data-model-menu] [data-choice]").length; if (n !== window.__counts.at(-1)) window.__counts.push(n); }).observe(document, { childList: true, subtree: true });
+      const invoke = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { const r = await invoke(cmd, args);
+        if (cmd === "prompt_session" && args.sessionId === "s3" && JSON.stringify(args).includes("/model")) { open = true; top = 0; unfolded = older.includes(set[0]); at = rows().indexOf(set[0]); level = set[1]; setTimeout(draw, 60); }
+        if (cmd === "shown_model") return set[0] + " · " + levels[set[1]].toLowerCase();
+        if (cmd === "write_session" && args.sessionId === "s3" && open) { const d = args.data, keys = (l) => d.split("\\x1b").filter((k) => k === "[" + l || k === "O" + l).length;
+          at = Math.max(0, Math.min(rows().length - 1, at + keys("B") - keys("A"))); if (rows()[at] !== null) level = Math.max(0, Math.min(2, level + keys("C") - keys("D")));
+          if (d === "\\r" && rows()[at] === null) unfolded = !unfolded; else if (d === "\\r" || d === "s") { set = [rows()[at], level]; open = false; } else if (d === "\\x1b") open = false;
+          setTimeout(draw, ${SLOW}); } return r; };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const button = page.locator(".reynr-composer").filter({ visible: true }).locator('button[title^="Model:"]'), menu = page.locator("[data-model-menu]").filter({ visible: true }), rows = menu.locator("[data-choice]"), said = () => menu.innerText({ timeout: 500 }).catch(() => "");
+    const fold = menu.getByRole("button", { name: "More models" }), set = () => page.evaluate(() => window.__set());
+    const levels = () => until(async () => (await menu.locator("[data-levels] button").count()) === 3, 6);
+    await button.click();
+    ok("the line is no model", await until(async () => (await rows.count()) === 6 && (await fold.getAttribute("aria-expanded")) === "false", 6), await said());
+    ok("its arrow is not in the words", !/[▸▾]/.test(await said()), await said());
+    await levels();
+    await t.look("menu");
+    await page.evaluate(() => (window.__counts = []));
+    // Told apart from a press that the app does not take.
+    const missed = await fold.click({ timeout: 3000 }).then(() => "", (e) => String(e).slice(0, 400));
+    ok("the line can be pressed", missed === "", missed);
+    ok("a press shows the others in the menu", await until(async () => (await rows.count()) === 15, 8), await said());
+    ok("and the line is gone from between them", (await fold.count()) === 0 && /Haiku 5\.5\s+Opus 5\.5/.test(await said()), await said());
+    ok("the one in use stays marked", await until(async () => /Opus 5\.6/.test(await menu.locator('[aria-current="true"]').innerText({ timeout: 300 }).catch(() => "")), 5), await said());
+    ok("the levels too", await levels(), await said());
+    await page.waitForTimeout(900);
+    const counts = (await page.evaluate(() => window.__counts)).filter(Boolean);
+    ok("none went away meanwhile", counts.every((c, i) => i === 0 || c > counts[i - 1]), counts);
+    ok("nobody is sent to the terminal", (await page.getByRole("button", { name: /Open (?:the )?terminal/ }).filter({ visible: true }).count()) === 0 && (await button.isVisible()));
+    await t.look("open");
+    await menu.getByRole("button", { name: "Opus 4.7" }).click({ timeout: 3000 }).catch(() => {});
+    ok("one of them can be taken", await until(async () => (await set())[0] === "Opus 4.7", 8), await set());
+    ok("then the menu closes", await until(async () => !(await menu.isVisible()), 4));
+    await page.waitForTimeout(900);
+    await button.click();
+    ok("and is marked the next time", await until(async () => /Opus 4\.7/.test(await menu.locator('[aria-current="true"]').innerText({ timeout: 300 }).catch(() => "")), 8), await said());
+    await levels();
+    await menu.getByRole("button", { name: "Opus 5.6", exact: false }).last().click({ timeout: 3000 }).catch(() => {});
+    ok("back to one of the first", await until(async () => (await set())[0] === "Opus 5.6", 8), await set());
+    await until(async () => !(await menu.isVisible()), 4);
+    await page.waitForTimeout(900);
+    // The same list after the command was typed.
+    const box = page.locator(".reynr-composer textarea").filter({ visible: true }), card = page.locator("[data-list-card]").filter({ visible: true }), choices = card.locator("[data-choice]");
+    await box.fill("/model");
+    await box.press("Enter");
+    if (!(await until(() => card.isVisible(), 3))) await box.press("Enter");
+    await until(async () => (await choices.count()) === 6, 5);
+    // Every model that had the tick, also for a moment only.
+    await page.evaluate(() => { window.__ticks = []; new MutationObserver(() => { const on = document.querySelector('[data-list-card]:not([data-model-menu]) [aria-pressed="true"]')?.innerText.trim().split("\n").find((l) => /[a-z]/i.test(l))?.trim(); if (on && on !== window.__ticks.at(-1)) window.__ticks.push(on); }).observe(document, { childList: true, subtree: true, attributes: true }); });
+    // A press right after the card came is not taken, as it can be meant for what was there before.
+    await page.waitForTimeout(600);
+    await card.getByRole("button", { name: "More models" }).click({ timeout: 3000 }).catch(() => {});
+    const numbers = async () => (await choices.allInnerTexts()).map((x) => x.trim().split(/\s+/)[0]);
+    ok("typed, all of them are in one list too", await until(async () => (await choices.count()) === 15 && !/More models|Show more|Show those/.test(await card.innerText()), 8), await card.innerText({ timeout: 500 }).catch(() => ""));
+    // The marked one has a tick in place of its number.
+    ok("and no number is left out", (await numbers()).every((n, i) => n === String(i + 1) || !/^\d+$/.test(n)), await numbers());
+    // The one with the tick is what the button saves, and the grey one is what Enter takes. They must be the same.
+    // None is grey while the keyboard is elsewhere, where Enter takes nothing.
+    const ticked = () => choices.evaluateAll((all) => all.filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.innerText.trim().split("\n").find((l) => /[a-z]/i.test(l)) ?? "").join());
+    const grey = () => choices.evaluateAll((all) => all.filter((b) => b.classList.contains("bg-zinc-700")).map((b) => b.innerText.trim().split("\n").find((l) => /[a-z]/i.test(l)) ?? "").join());
+    const both = async () => [await ticked(), await grey()], same = () => until(async () => { const [a, b] = await both(); return a !== "" && (b === "" || a === b); }, 4);
+    ok("the one in use is still marked", await until(async () => (await ticked()) === "Opus 5.6", 4), await both());
+    ok("and no other", await same(), await both());
+    await t.look("typed");
+    await choices.last().scrollIntoViewIfNeeded();
+    await card.locator("ul").hover(); await page.mouse.wheel(0, 2000); await page.waitForTimeout(500); await page.mouse.wheel(0, -4000); await page.waitForTimeout(500);
+    ok("looking through all of them marks no other", (await ticked()) === "Opus 5.6", await both());
+    ok("the button to save stays in view", await card.getByRole("button", { name: "Save", exact: true }).evaluate((b) => { const r = b.getBoundingClientRect(); const c = b.closest("[data-list-card]").getBoundingClientRect(); return r.bottom <= c.bottom && r.top >= c.top; }));
+    await card.getByRole("button", { name: /Opus 4\.6/ }).click({ timeout: 3000 }).catch(() => {});
+    ok("the last one can be marked", await until(async () => (await ticked()) === "Opus 4.6", 6), await both());
+    ok("only it", await same(), await both());
+    // Where the CLI is slow the next one is pressed while the mark is still on its way to this one.
+    await page.waitForTimeout(SLOW > 20 ? 50 : 700);
+    const ticks = await page.evaluate(() => window.__ticks);
+    ok("none in between was marked on the way", ticks.every((x) => x === "Opus 5.6" || x === "Opus 4.6") && ticks.at(-1) === "Opus 4.6", ticks);
+    if (SLOW === 20) await page.waitForTimeout(600);
+    await card.getByRole("button", { name: /Sonnet 5\.6/ }).click({ timeout: 3000 }).catch(() => {});
+    ok("the last press counts", await until(async () => /Sonnet 5\.6/.test(await ticked()), 4), await both());
+    ok("a press marks one and not two", await same(), await both());
+    if (SLOW === 20) await page.waitForTimeout(600);
+    const pressed = Date.now(), name = kind;
+    if (SLOW === 300) await card.getByRole("button", { name: "Save", exact: true }).click({ timeout: 3000 }).catch(() => {});
+    else await page.keyboard.press("Enter");
+    ok(`${SLOW === 300 ? "Save" : "Enter"} takes the one that was pressed`, await until(async () => (await set())[0] === "Sonnet 5.6", SLOW === 300 ? 20 : 6), [await set(), await both()]);
+    if (process.env.TELL) console.log(name, "saved after", Date.now() - pressed);
+  })),
   // Codex as most have it: no line about permissions at its start, a model that is not in its list, numbers for
   // nine only, and a screen that comes in two pieces, with the signals for its begin and end.
   test("model-menu-codex", { width: 1500, setup: `window.__demo.metas.find((m) => m.session_id === "s3").command = "codex";
@@ -2054,12 +2241,14 @@ await Promise.all([
     ok("the first is sent", await until(async () => (await sent()) === "first", 5), await sent());
     await page.evaluate(() => window.__box("first", true));
     await page.waitForTimeout(200);
-    await page.evaluate(() => { window.__box("first"); setTimeout(() => window.__box(""), 2200); });
+    await page.evaluate(() => window.__box("first"));
     await page.waitForTimeout(200);
     await box.fill("second");
     await box.press("Enter");
     await page.waitForTimeout(1500);
     ok("the second waits while the first is in the box", (await sent()) === "first" && (await draft.count()) === 0, [await sent(), await draft.count()]);
+    // Not by a timer: on a slow computer the box was empty before the line above had looked.
+    await page.evaluate(() => window.__box(""));
     ok("and is sent after it", await until(async () => (await sent()) === "first,second", 5), await sent());
     await until(async () => (await box.inputValue()) === "", 3);
     await page.evaluate(() => window.__box("mine, not finished"));
@@ -2495,6 +2684,29 @@ await Promise.all([
     ok("it stays there under the pointer", (await gap()).join() === before.join(), [before, await gap()]);
   }),
 
+  // A long suggestion made the box several lines high when it was measured meanwhile, as in another width, and the
+  // box stayed that high once the suggestion had gone.
+  test("suggestion-height", { width: 1200, setup: `const line = "─".repeat(40), long = "un the tests again and then look at every page of the shop, ".repeat(5); window.__suggest = (on) => window.__demo.out("s3", "\\x1b[2J\\x1b[3J\\x1b[H⏺ Done\\r\\n" + line + "\\r\\n❯ " + (on ? "\\x1b[7mr\\x1b[27m\\x1b[2m" + long + "\\x1b[0m" : "\\x1b[7m \\x1b[27m") + "\\r\\n" + line + "\\r\\n  auto mode on\\r\\n");` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const box = page.locator(".reynr-composer textarea").filter({ visible: true }), high = () => box.evaluate((b) => b.offsetHeight), hint = () => box.getAttribute("placeholder");
+    const one = await high();
+    for (const how of ["comes", "stays while something is written", "stays while the window changes"]) {
+      await page.evaluate(() => window.__suggest(true));
+      ok(`${how}: it is suggested`, await until(async () => /look at every page/.test(await hint()), 4), await hint());
+      if (/written/.test(how)) { await box.fill("x"); await page.waitForTimeout(100); await box.fill(""); await until(async () => /look at every page/.test(await hint()), 4); }
+      if (/window/.test(how)) await page.setViewportSize({ width: 1000, height: 780 });
+      await page.waitForTimeout(400);
+      const during = await high();
+      ok(`${how}: the box keeps its height`, during === one, [one, during]);
+      await page.evaluate(() => window.__suggest(false));
+      await until(async () => !/look at every page/.test(await hint()), 4);
+      await page.waitForTimeout(300);
+      ok(`${how}: and once it has gone`, (await high()) === one, [one, during, await high()]);
+    }
+    // Long enough for the rules to see it too.
+    await page.waitForTimeout(1500);
+  }),
   // The button of a suggestion takes room next to the text. Once it has gone, the text needs fewer lines.
   test("box-height", { setup: `window.__demo.metas[2].status.status = "done"; const rule = "─".repeat(60); window.__demo.screens.s3 = "\\x1b[2J\\x1b[H" + rule + "\\r\\n❯ \\x1b[7mr\\x1b[27m\\x1b[2mun the tests\\x1b[0m\\r\\n" + rule;` }, async (t) => {
     const { page, ok } = t;
@@ -3139,7 +3351,7 @@ await Promise.all([
     // The WebKit of the Mac on GitHub ends each with a line break.
     const items = async () => (await menu.getByRole("menuitem").allInnerTexts()).map((x) => x.trim());
     const openRow = async (x) => { await row(x).click({ button: "right" }); await until(() => menu.isVisible(), 3); };
-    ok("says where it is and what waits on both sides", /main/.test(await bar.innerText()) && /Pull 1/.test(await bar.innerText()) && /Push 2/.test(await bar.innerText()), await bar.innerText());
+    ok("says where it is and what waits on both sides", /main/.test(await bar.innerText()) && /Update 1/.test(await bar.innerText()) && /Push 2/.test(await bar.innerText()), await bar.innerText());
     await openRow("Show the price with tax");
     const other = await items();
     ok("a commit of another branch can be joined in every way", ["Switch to feature/pay", "New branch from here…", "Cherry-pick this commit into main…", "Merge feature/pay into main…", "Rebase main onto feature/pay…", "Rename feature/pay…", "Delete feature/pay…"].every((x) => other.includes(x)), other);
@@ -3185,6 +3397,56 @@ await Promise.all([
     await clash.getByRole("button", { name: "Give up" }).click();
     ok("it can be given up", await until(async () => (await last())?.kind === "abort" && !(await clash.isVisible()), 4), await last());
     ok("nothing is wider than the panel", await graph.evaluate((e) => e.scrollWidth <= e.clientWidth));
+  }),
+  // Uncommitted changes were shown here, but nothing said where to commit, or why Push was off.
+  test("graph-commit", {
+    setup: `const at = Math.floor(Date.now()/1000) - 2500; window.__sync = { remote: true, upstream: "origin/main", ahead: 0, behind: 0 };
+      __demo.graph = () => ({ more: false, doing: null, sync: window.__sync, commits: [{ id: "b".repeat(40), parents: [], time: at, title: "Initial commit", author: "Minsu", mine: true, refs: [{ name: "main", kind: "branch" }], turns: [] }], folders: [{ root: __demo.P, head: "b".repeat(40), branch: "main" }], running: [] });`,
+  }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s1").click();
+    const bar = page.locator("[data-git-bar]"), message = page.locator("[data-commit-message]"), note = page.locator("[data-push-note]");
+    const commit = bar.getByRole("button", { name: /^Commit/ }), push = bar.getByRole("button", { name: /^Push/ });
+    const typing = () => until(() => message.evaluate((e) => e === document.activeElement).catch(() => false), 3);
+    await t.button("History").click();
+    await bar.waitFor();
+    ok("says how many files can be committed", await until(async () => /^Commit [1-9]/.test((await commit.innerText()).trim()), 3), await commit.innerText());
+    ok("Commit is left of Push", (await commit.boundingBox()).x < (await push.boundingBox()).x);
+    ok("says why nothing can be pushed", (await push.isDisabled()) && (await note.innerText()).trim() === "Commit first, then push.", await note.allInnerTexts());
+    ok("nothing of the bar is cut off", await bar.evaluate((e) => e.scrollWidth <= e.clientWidth));
+    await t.look("bar");
+    await commit.click();
+    ok("Commit opens the message, with the cursor in it", await typing());
+    await t.button("History").click();
+    await page.locator("[data-graph]").getByText("Uncommitted changes").click();
+    ok("so does a press on the changes", await typing());
+    await message.fill("push test");
+    await page.getByRole("button", { name: "Commit", exact: true }).click();
+    ok("and it is committed there", await until(async () => (await t.calls("git_commit_and_push")).length === 1, 3));
+    await page.evaluate(() => (window.__sync = { ...window.__sync, ahead: 1 }));
+    await t.button("History").click();
+    ok("then it can be pushed", (await until(async () => /^Push 1/.test((await push.innerText()).trim()) && !(await push.isDisabled()), 8)) && (await note.count()) === 0);
+    // The same name and the same thing as in the menu of the branch.
+    await page.evaluate(() => { window.__sync = { ...window.__sync, ahead: 0 }; window.__demo.branches = () => ({ root: window.__demo.P, head: "b".repeat(40), folders: [{ root: window.__demo.P, head: "b".repeat(40), branch: "main" }], branches: [], doing: null, sync: { ...window.__sync, behind: 1 } }); });
+    const before = (await t.calls("git_act")).length;
+    await bar.getByRole("button", { name: /^Update/ }).click();
+    ok("Update looks for new commits and gets them", await until(async () => (await t.calls("git_act")).slice(before).map((c) => c.action.kind).join() === "fetch,pull", 4), (await t.calls("git_act")).map((c) => c.action.kind));
+  }),
+  test("graph-commit-nothing", {
+    setup: `window.__sync = { remote: true, upstream: "origin/main", ahead: 0, behind: 0 };
+      __demo.graph = () => ({ more: false, doing: null, sync: window.__sync, commits: [{ id: "b".repeat(40), parents: [], time: 1700000000, title: "Initial commit", author: "Minsu", mine: true, refs: [], turns: [] }], folders: [{ root: __demo.P, head: "b".repeat(40), branch: "main" }], running: [] });
+      const ask = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (name, ...rest) => name === "git_status" ? { is_repo: true, branch: "main", files: [] } : ask(name, ...rest);`,
+  }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s1").click();
+    await t.button("History").click();
+    const bar = page.locator("[data-git-bar]"), note = page.locator("[data-push-note]");
+    await bar.waitFor();
+    ok("without changes there is nothing to commit", await until(() => bar.getByRole("button", { name: /^Commit/ }).isDisabled(), 3));
+    ok("nor to push, and it says so", (await note.innerText()).trim() === "There is no commit to push.", await note.allInnerTexts());
+    await page.evaluate(() => (window.__sync = { remote: false, upstream: null, ahead: 0, behind: 0 }));
+    ok("without a remote nothing is said of pushing", await until(async () => (await note.count()) === 0 && (await bar.getByRole("button", { name: /^Push/ }).count()) === 0, 8));
+    ok("but committing stays", await bar.getByRole("button", { name: /^Commit/ }).isVisible());
   }),
   test("graphics-lost", {
     setup: `window.__gl = []; const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (type, ...rest) { const c = get.call(this, type, ...rest); if (/webgl/.test(type) && c) window.__gl.push(c); return c; };`,

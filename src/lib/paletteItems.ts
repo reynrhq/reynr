@@ -34,6 +34,7 @@ export interface PaletteContext {
   setActiveProjectId: (id: string) => void;
   openSession: (session: TerminalSession) => void;
   handleAddProject: () => Promise<void>;
+  cloneProject: () => void;
   handleShutdownDaemon: () => void;
   updateFirstRun: (next: FirstRun) => void;
   saveCheckpoint: () => Promise<void>;
@@ -62,6 +63,7 @@ export function paletteItems({
   setActiveProjectId,
   openSession,
   handleAddProject,
+  cloneProject,
   handleShutdownDaemon,
   updateFirstRun,
   saveCheckpoint,
@@ -87,6 +89,13 @@ export function paletteItems({
     label: isKo ? "프로젝트 폴더 추가" : "Add project folder",
     keywords: "add folder open project",
     onSelect: () => void handleAddProject(),
+  });
+  items.push({
+    id: "act-clone-project",
+    group: isKo ? "빠른 실행" : "Quick Actions",
+    label: isKo ? "GitHub에서 받기" : "Get from GitHub",
+    keywords: "git clone repository github gitlab download project 저장소 클론",
+    onSelect: cloneProject,
   });
 
   items.push({

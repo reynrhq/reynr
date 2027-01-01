@@ -1,6 +1,6 @@
 import { offersOf } from "../listHints";
 import { describe, expect, test, it } from "vitest";
-import { isPartOf, markInWhole, readWhole, findLevels, levelOf, setLevel, markItem, PAGE, readList, sameList, setScale, takeItem, trustedFolder, pageAfterMark, turnPage, type CliList, type ListKey } from "../cliList";
+import { foldOf, folded, toggleFold, isPartOf, markInWhole, readWhole, findLevels, levelOf, setLevel, markItem, PAGE, readList, sameList, setScale, takeItem, trustedFolder, pageAfterMark, turnPage, type CliList, type ListKey } from "../cliList";
 import { readQuestion } from "../cliQuestion";
 import { listIsOpen, type ReplyCli } from "../terminalText";
 import questions from "./screens/questions.json";
@@ -526,5 +526,53 @@ describe("more models than fit", () => {
   it("are known to go on in Claude Code", () => {
     const list = readList(screens["claude /model of ten"], "claude")!;
     expect([list.items.length, list.items[1].label, list.above, list.below]).toEqual([9, "Fable", false, true]);
+  });
+});
+
+// Logged in, as the user saw it on 2027-01-01 (Claude Code 2.1.358).
+describe("the older models of Claude Code", () => {
+  const first = ["Default (recommended)", "Opus 5.6", "Sonnet 5.6", "Fable 5.2", "Haiku 5.5"];
+  const older = ["Opus 5.5", "Sonnet 5.5", "Fable 5.1", "Haiku 4.5", "Sonnet 5", "Opus 5", "Fable 5", "Opus 4.8", "Opus 4.7", "Opus 4.6"];
+  /** What the keys at the bottom say on that line is not known, so it must not matter. */
+  const screen = (at: number, open: boolean, keys = "enter to show") => {
+    const rows = [...first, null, ...(open ? older : [])];
+    const row = (n: string | null, i: number) =>
+      `${i === at ? "  ❯" : "   "} ${n === null ? `${open ? "▾" : "▸"}   More models` : `${`${i > 5 ? i : i + 1}.`.padEnd(4)}${(n + (n === "Opus 5.6" ? " ✔" : "")).padEnd(23)}For complex work and everyday tasks`}`;
+    return ["▔".repeat(85), "  Select model", "  Your pick is the default for new sessions. For other models, use --model.", "", ...rows.map(row), "", `  ↑/↓ to navigate · ${rows[at] === null ? keys : "s to use this session only · enter to save"} · esc to cancel`].join("\n");
+  };
+  const terminal = () => {
+    let at = 1, open = false;
+    return {
+      read: () => readList(screen(at, open), "claude"),
+      press: async (key: ListKey, times = 1) => {
+        if (key === "enter" && at === 5) open = !open;
+        else at += key === "down" ? times : -times;
+      },
+    };
+  };
+  it("are behind a line that is no model", () => {
+    const list = readList(screen(1, false), "claude")!;
+    expect(list.items.map((i) => i.label)).toEqual([...first, "▸ More models"]);
+    expect(list.items.map(foldOf)).toEqual([null, null, null, null, null, "closed"]);
+    expect(list.items[list.current]).toMatchObject({ label: "Opus 5.6", used: true });
+  });
+  it.each(["enter to show", "enter to hide", "enter to save"])("can be unfolded where it says %s", (keys) => {
+    for (const open of [true, false]) expect(readList(screen(5, open, keys), "claude")).toMatchObject({ kind: "list", current: 5, keys: { enter: true } });
+  });
+  it("are shown and hidden, and the mark goes back to the model in use", async () => {
+    const t = terminal(), none = async () => {};
+    for (const count of [16, 6]) {
+      expect(await markItem(t.read()!, 5, t, none)).toBe(true);
+      expect(await toggleFold(t, none)).toBe(true);
+      expect(t.read()!.items.length).toBe(count);
+      expect(t.read()!.current).toBe(1);
+    }
+    expect(await toggleFold(t, none), "only on that line").toBe(false);
+  });
+  it("are remembered folded, unless one of them is in use", () => {
+    const list = readList(screen(1, true), "claude")!;
+    expect(folded(list).items.map((i) => i.label)).toEqual([...first, "▸ More models"]);
+    const own = { ...list, current: 14, items: list.items.map((i, n) => ({ ...i, used: n === 14 })) };
+    expect(folded(own)).toBe(own);
   });
 });
