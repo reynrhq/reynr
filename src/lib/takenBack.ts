@@ -1,3 +1,4 @@
+import { PICTURE, plainMessage } from "./sentMessages";
 import type { ReplyTurn } from "./tauri";
 
 /** A message that was stopped before its answer, and that the CLI put back into its box. */
@@ -11,7 +12,8 @@ const KEY = "reynr.takenBack.v1";
 const KEEP = 100;
 /** The clock of the record may be a little ahead. */
 const LATE_MS = 2000;
-const plain = (text: string) => text.normalize("NFC").replace(/\s+/g, "");
+/** A picture is a number in the box of a CLI, and its file in the conversation. */
+const plain = (text: string) => plainMessage(text).replace(/\[Image#\d+\]/g, PICTURE).replace(/\s+/g, "");
 
 function read(): TakenBack[] {
   try {
@@ -37,7 +39,7 @@ export function withoutTakenBack<T extends Pick<ReplyTurn, "prompt" | "reply" | 
   const gone = new Set<T>();
   for (const { text, at } of read().filter((t) => t.session === session)) {
     const same = turns.filter(
-      (t) => !t.reply && !t.earlier?.length && t.steps.length === 0 && t.at !== null && Date.parse(t.at) <= at + LATE_MS && plain(t.prompt).slice(0, 200) === text
+      (t) => !t.reply && !t.earlier?.length && t.steps.length === 0 && t.at !== null && Date.parse(t.at) <= at + LATE_MS && plain(t.prompt).slice(0, 200) === plain(text)
     );
     if (same.length > 0) gone.add(same[same.length - 1]);
   }

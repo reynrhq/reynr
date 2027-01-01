@@ -79,6 +79,9 @@ pub struct Answered {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ReplyTurn {
+    /// The message as the terminal shows it, where that is not `prompt`.
+    #[serde(skip)]
+    drawn: Option<String>,
     pub prompt: String,
     /// What the agent wrote after its last tool call: the answer without the running commentary.
     pub reply: String,
@@ -130,6 +133,9 @@ pub struct Replies {
 
 enum Entry {
     Prompt(String),
+    /// The files of the pictures in the message before this, in their order, each with the mark that
+    /// stands for it. Without one it is the next `[Image #1]`.
+    Pictures(Vec<(Option<String>, String)>),
     Text(String),
     Think(String),
     Tool(Step),
@@ -161,6 +167,65 @@ fn typed_text(text: &str) -> Option<&str> {
         name.contains('_') || ADDED_TAGS.iter().any(|t| name.starts_with(t)) || ["skill", "INSTRUCTIONS", "inject", "btw"].contains(&name)
     });
     (!text.is_empty() && !added).then_some(text)
+}
+
+/// A CLI writes a picture down as a mark such as `[Image #1]`, and its file somewhere else. The chat
+/// shows a picture where its path stands, as in the message that was sent.
+/// This finds the next mark `[Image #1]` in a text, as the range it takes.
+fn picture_mark(text: &str, from: usize) -> Option<std::ops::Range<usize>> {
+    const OPEN: &str = "[Image #";
+    let at = from + text[from..].find(OPEN)?;
+    let number = at + OPEN.len();
+    let digits = text[number..].bytes().take_while(u8::is_ascii_digit).count();
+    let end = number + digits;
+    if digits > 0 && text[end..].starts_with(']') { Some(at..end + 1) } else { picture_mark(text, number) }
+}
+
+/// Claude Code says it in a line of its own after the message. Large ones have their size behind the path.
+fn claude_picture(text: &str) -> Option<String> {
+    let said = text.strip_prefix("[Image: source: ").or(text.strip_prefix("[Image source: "))?;
+    let path = said.split_once(", original ").map_or_else(|| said.trim_end().trim_end_matches(']'), |(path, _)| path);
+    (!path.is_empty()).then(|| path.to_string())
+}
+
+/// Codex puts a tag with the path before the words, for each picture.
+fn codex_prompt(texts: Vec<&str>) -> Vec<Entry> {
+    let mut words: Vec<&str> = Vec::new();
+    let mut files = Vec::new();
+    let mut inside = false;
+    for text in texts {
+        let tag = text.trim();
+        if let Some(rest) = tag.strip_prefix("<image name=").filter(|rest| rest.starts_with("[Image #")) {
+            inside = !tag.ends_with("</image>");
+            if let Some((mark, path)) = rest.split_once(" path=\"") {
+                files.push((Some(mark.to_string()), path.split('"').next().unwrap_or_default().to_string()));
+            }
+        } else if inside {
+            inside = tag != "</image>";
+        } else {
+            words.extend(typed_text(text).filter(|t| !t.starts_with("# AGENTS.md instructions")));
+        }
+    }
+    if words.is_empty() { Vec::new() } else { vec![Entry::Prompt(words.join("\n\n")), Entry::Pictures(files)] }
+}
+
+/// omp leaves a gap in the words, and says elsewhere in the message what stood there.
+fn omp_picture_prompt(message: &Value) -> Option<Vec<Entry>> {
+    let parts = message["richText"].as_array()?;
+    let mut files = Vec::new();
+    let mut words = String::new();
+    for part in parts {
+        if part["type"] == "image" {
+            let mark = format!("[Image #{}]", part["n"]);
+            words += &mark;
+            if let Some(path) = part["link"].as_str() {
+                files.push((Some(mark), path.to_string()));
+            }
+        } else {
+            words += part.as_str().unwrap_or_default();
+        }
+    }
+    (!files.is_empty()).then(|| vec![Entry::Prompt(words.trim().to_string()), Entry::Pictures(files)])
 }
 
 fn between<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
@@ -299,10 +364,12 @@ fn claude_entries(line: &Value) -> Vec<Entry> {
 
 fn claude_agent_entries(line: &Value) -> Vec<Entry> {
     let flag = |key: &str| line.get(key).and_then(Value::as_bool).unwrap_or(false);
-    if flag("isMeta") || flag("isCompactSummary") {
-        return Vec::new();
-    }
     let content = &line["message"]["content"];
+    if flag("isMeta") || flag("isCompactSummary") {
+        let texts = content.as_array().into_iter().flatten().map(|b| str_at(b, "/text"));
+        let pictures: Vec<_> = texts.filter_map(claude_picture).map(|path| (None, path)).collect();
+        return if pictures.is_empty() { Vec::new() } else { vec![Entry::Pictures(pictures)] };
+    }
     match str_at(line, "/type") {
         // What the user sent while it was working. Messages of other kinds are queued the same way.
         "attachment" if str_at(line, "/attachment/type") == "queued_command" => {
@@ -341,7 +408,10 @@ fn claude_agent_entries(line: &Value) -> Vec<Entry> {
                 _ => blocks
                     .iter()
                     .filter(|b| b["type"] == "text")
-                    .filter_map(|b| claude_prompt(str_at(b, "/text")))
+                    .map(|b| str_at(b, "/text"))
+                    // Said to the model in place of a picture.
+                    .filter(|t| !t.starts_with("[Image could not be processed: "))
+                    .filter_map(claude_prompt)
                     .collect(),
             };
             match texts.first() {
@@ -412,12 +482,7 @@ fn codex_entries(line: &Value) -> Vec<Entry> {
             vec![shell_command(between(&text, "command").unwrap_or("")), output_block(output), Entry::Done]
         }
         ("message", "user") => {
-            let typed: Vec<&str> = texts("content", "input_text")
-                .into_iter()
-                .filter_map(typed_text)
-                .filter(|t| !t.starts_with("# AGENTS.md instructions"))
-                .collect();
-            if typed.is_empty() { Vec::new() } else { vec![Entry::Prompt(typed.join("\n\n"))] }
+            codex_prompt(texts("content", "input_text"))
         }
         ("message", "assistant") => {
             texts("content", "output_text").into_iter().map(|t| Entry::Text(t.to_string())).collect()
@@ -458,9 +523,13 @@ fn copilot_agent_entries(line: &Value) -> Vec<Entry> {
     let id = str_at(data, "/toolCallId");
     match str_at(line, "/type") {
         "user.message" => typed_text(str_at(data, "/content"))
-            .map(|t| Entry::Prompt(t.to_string()))
-            .into_iter()
-            .collect(),
+            .map(|t| {
+                let files = data["attachments"].as_array().into_iter().flatten();
+                let pictures = files.filter(|f| str_at(f, "/mimeType").starts_with("image/") && !str_at(f, "/path").is_empty());
+                let placed = pictures.map(|f| (Some(format!("[image: {}]", str_at(f, "/displayName"))), str_at(f, "/path").to_string()));
+                vec![Entry::Prompt(t.to_string()), Entry::Pictures(placed.collect())]
+            })
+            .unwrap_or_default(),
         "assistant.message" => {
             let mut entries = Vec::new();
             let thought = str_at(data, "/reasoningText");
@@ -503,6 +572,9 @@ fn omp_entries(line: &Value) -> Vec<Entry> {
     match str_at(message, "/role") {
         // Messages omp adds on its own say so.
         "user" if matches!(str_at(message, "/attribution"), "" | "user") => {
+            if let Some(entries) = omp_picture_prompt(message) {
+                return entries;
+            }
             let texts: Vec<&str> = match &message["content"] {
                 Value::String(s) => typed_text(s).into_iter().collect(),
                 _ => blocks
@@ -729,6 +801,22 @@ impl Reader {
     fn add_entries(&mut self, entries: Vec<Entry>, at: Option<String>) {
         for entry in entries {
             if matches!(entry, Entry::Restarted) && self.done {
+                continue;
+            }
+            if let Entry::Pictures(files) = entry {
+                let Some(turn) = self.turns.last_mut().filter(|_| !files.is_empty()) else { continue };
+                turn.drawn = Some(turn.prompt.clone());
+                let mut from = 0;
+                for (mark, path) in files {
+                    let at = match mark {
+                        Some(mark) => turn.prompt[from..].find(&mark).map(|at| from + at..from + at + mark.len()),
+                        None => picture_mark(&turn.prompt, from),
+                    };
+                    let Some(at) = at else { continue };
+                    let path = format!("\"{path}\"");
+                    from = at.start + path.len();
+                    turn.prompt.replace_range(at, &path);
+                }
                 continue;
             }
             let entry_stops = matches!(entry, Entry::Stopped | Entry::Restarted);
@@ -1127,7 +1215,9 @@ fn tail_words(turns: &[ReplyTurn]) -> Vec<String> {
     let mut tail: Vec<String> = Vec::new();
     for turn in turns.iter().rev() {
         let words: Vec<String> = turn
-            .prompt
+            .drawn
+            .as_ref()
+            .unwrap_or(&turn.prompt)
             .split_whitespace()
             .chain(turn.earlier.iter().flat_map(|a| a.reply.split_whitespace()))
             .chain(turn.reply.split_whitespace())
@@ -2433,6 +2523,48 @@ mod tests {
         // It went on, or the model itself said so.
         assert_eq!(last(&[&asked, &tool, &filler, &said("more", "end_turn")]), ("more".into(), false, false));
         assert_eq!(last(&[&asked, &said("No response requested.", "end_turn")]), ("No response requested.".into(), false, false));
+    }
+
+    /// As written by Claude Code 2.1.358, Codex 0.179, Copilot 1.0.129 and omp 19.8.14.
+    #[test]
+    fn shows_the_file_of_a_picture_where_it_was_sent() {
+        let prompt = |parse: fn(&Value) -> Vec<Entry>, lines: &[Value]| {
+            let mut reader = Reader::default();
+            lines.iter().for_each(|l| reader.add(l, parse));
+            let turns = reader.finish();
+            assert_eq!(turns.len(), 1);
+            turns[0].prompt.clone()
+        };
+        let text = |t: &str| json!({ "type": "text", "text": t });
+        let source = |blocks: Value| json!({ "type": "user", "isMeta": true, "message": { "content": blocks } });
+        let sent = claude_user(json!([text("[Image #4] and [Image #5] here"), { "type": "image" }, { "type": "image" }]));
+        let sources = source(json!([
+            text("[Image: source: /tmp/a b.png, original 3344x1882, displayed at 2000x1126. Multiply coordinates by 1.67 to map to original image.]"),
+            text("[Image: source: /tmp/c.png]")
+        ]));
+        assert_eq!(prompt(claude_entries, &[sent.clone(), sources]), r#""/tmp/a b.png" and "/tmp/c.png" here"#);
+        // Pasted in the terminal, where there is no file.
+        assert_eq!(prompt(claude_entries, &[sent]), "[Image #4] and [Image #5] here");
+        let broken = claude_user(json!([text("[Image #1]"), text("[Image could not be processed: Unable to resize image]")]));
+        assert_eq!(prompt(claude_entries, &[broken, source(json!([text("[Image: source: /tmp/a.png]")]))]), r#""/tmp/a.png""#);
+
+        let codex = |texts: &[&str]| {
+            let content: Vec<Value> = texts.iter().map(|t| json!({ "type": "input_text", "text": t })).collect();
+            json!({ "type": "response_item", "payload": { "type": "message", "role": "user", "content": content } })
+        };
+        let tag = r#"<image name=[Image #1] path="/tmp/codex-clipboard-a.png">"#;
+        assert_eq!(prompt(codex_entries, &[codex(&[tag, "</image>", "look [Image #1]"])]), r#"look "/tmp/codex-clipboard-a.png""#);
+        assert_eq!(prompt(codex_entries, &[codex(&[tag, "image content omitted because it could not be processed", "</image>", "[Image #1]"])]), r#""/tmp/codex-clipboard-a.png""#);
+
+        let copilot = json!({ "type": "user.message", "data": { "content": "[image: two.png]", "attachments": [
+            { "type": "file", "path": "/tmp/two.png", "displayName": "two.png", "mimeType": "image/png" }
+        ] } });
+        assert_eq!(prompt(copilot_entries, &[copilot]), r#""/tmp/two.png""#);
+
+        let image = |n: u32, path: &str| json!({ "type": "image", "n": n, "link": path, "ref": n });
+        let omp = json!({ "type": "message", "message": { "role": "user", "attribution": "user", "content": [text("  "), { "type": "image" }],
+            "richText": [image(1, "/tmp/one a.png"), " ", image(2, "/tmp/two.png"), " "] } });
+        assert_eq!(prompt(omp_entries, &[omp]), r#""/tmp/one a.png" "/tmp/two.png""#);
     }
 
     #[test]
