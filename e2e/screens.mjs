@@ -3607,10 +3607,12 @@ await Promise.all([
     await page.evaluate(() => {
       window.__took = [];
       document.addEventListener("pointermove", (e) => {
-        const row = e.target.closest?.("[data-branch]"), t0 = performance.now();
+        const row = e.target.closest?.("[data-branch]");
+        // Counted in frames, which a busy computer draws later but not more of.
+        let frames = 0;
         if (!row || row === window.__row) return;
         window.__row = row;
-        const look = () => (document.querySelector("[data-branch-side]")?.getAttribute("aria-label") === row.dataset.branch ? window.__took.push(Math.round(performance.now() - t0)) : performance.now() - t0 < 1000 && requestAnimationFrame(look));
+        const look = () => (document.querySelector("[data-branch-side]")?.getAttribute("aria-label") === row.dataset.branch ? window.__took.push(frames) : ++frames < 60 && requestAnimationFrame(look));
         requestAnimationFrame(look);
       }, true);
     });
@@ -3618,7 +3620,7 @@ await Promise.all([
     for (const n of [1, 2, 3, 4, 5, 6]) await page.mouse.move(...(await at(`feature/${n}`)));
     await page.waitForTimeout(300);
     const took = await page.evaluate(() => window.__took);
-    ok("each branch opens at once, also while the pointer goes on", took.length === 6 && Math.max(...took) <= 90, took);
+    ok("each branch opens at once, also while the pointer goes on", took.length === 6 && Math.max(...took) <= 2, took);
     const lit = await menu.locator('[data-branch="feature/6"]').evaluate((e) => getComputedStyle(e).backgroundColor);
     ok("the row is marked", lit !== "rgba(0, 0, 0, 0)", lit);
     // To the last entry at the side, over the branches below.
