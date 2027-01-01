@@ -608,8 +608,6 @@ export async function promptSession(
   { guide = false, afterDraft = false, cli }: { guide?: boolean; afterDraft?: boolean; cli?: CliId } = {}
 ): Promise<void> {
   if (!isTauriRuntime()) return;
-  // A question that was answered just now is still on the screen for a moment.
-  for (const end = Date.now() + 1000; listIsOpen(terminalText(sessionId)) && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 60));
   if (listIsOpen(terminalText(sessionId))) {
     throw tr(
       lang,

@@ -1343,7 +1343,8 @@ await Promise.all([
     await t.look("slash-list-open");
     await box.fill("hello");
     await box.press("Enter");
-    await page.waitForTimeout(300);
+    // Nor later, when the list is closed and nobody thinks of it any more.
+    await page.waitForTimeout(1500);
     ok("sends nothing into the list", (await t.calls("prompt_session")).at(-1)?.text === "/model" && (await box.inputValue()) === "hello", await t.calls("prompt_session"));
     await page.evaluate(() => (window.__keys = ""));
     await open.getByRole("button", { name: "Close" }).click();
@@ -1997,12 +1998,12 @@ await Promise.all([
 
   // When the CLI asks something just as a message was typed, its Enter waits for the answer. The next
   // message must wait for that one, and not take it for something the user left in the terminal.
-  test("second-message", { setup: `const line = "─".repeat(60); let box = "", sends = 0; window.__sent = [];
+  test("second-message", { setup: `window.__demo.metas[2].status.status = "working"; const line = "─".repeat(60); let box = "", sends = 0; window.__sent = [];
     const draw = (q) => window.__demo.out("s3", "\\x1b[2J\\x1b[H" + (q ? " Do you want to proceed?\\r\\n ❯ 1. Yes\\r\\n   2. No\\r\\n\\r\\n Esc to cancel" : line + "\\r\\n❯ " + box + "\\r\\n" + line));
     window.__box = (text, q) => { box = text; draw(q); };
     const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "prompt_session") { if (box) throw "reynr:prompt-draft"; window.__sent.push(a.text); return null; } return quick(c, a, ...r); };` }, async (t) => {
     const { page, ok } = t;
-    await chat(t, EN);
+    await chat(t, EN, "working");
     const box = page.getByRole("textbox", { name: EN.box }).filter({ visible: true });
     const sent = () => page.evaluate(() => window.__sent.join());
     const draft = page.getByRole("status").filter({ hasText: "unsent text" });
@@ -2013,7 +2014,8 @@ await Promise.all([
     ok("the first is sent", await until(async () => (await sent()) === "first", 5), await sent());
     await page.evaluate(() => window.__box("first", true));
     await page.waitForTimeout(200);
-    await page.evaluate(() => { setTimeout(() => window.__box("first"), 300); setTimeout(() => window.__box(""), 2200); });
+    await page.evaluate(() => { window.__box("first"); setTimeout(() => window.__box(""), 2200); });
+    await page.waitForTimeout(200);
     await box.fill("second");
     await box.press("Enter");
     await page.waitForTimeout(1500);
