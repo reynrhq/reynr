@@ -1,3 +1,4 @@
+import { partsOfMessage } from "./pictures";
 import { saveJson } from "./storage";
 import type { ReplyTurn } from "./tauri";
 
@@ -52,8 +53,19 @@ export function keepSent(sessionId: string, sent: SentMessage[]): void {
   else localStorage.removeItem(KEY);
 }
 
-/** macOS writes the Hangul of file names in parts (NFD), and the CLIs record it whole. */
-const plain = (text: string) => text.normalize("NFC").replace(/\s+/g, " ").trim();
+const PICTURE = "\u{fffc}";
+/**
+ * The same whichever way it is written. macOS writes the Hangul of file names in parts (NFD), and the CLIs
+ * record it whole. A picture is sent as its path, and recorded as `[Image #1]` by Claude Code, as that with
+ * an `<image>` before it by Codex, and as `[image: name.png]` by Copilot.
+ */
+const plain = (text: string) =>
+  partsOfMessage(text.normalize("NFC").replace(/<image\b[^>]*>|<\/image>/g, " "))
+    .map((p) => (p.picture ? PICTURE : p.text.replace(/\[Image #\d+\]|\[image: [^\]\n]+\]/g, PICTURE)))
+    .join("")
+    .replace(/\s*\u{fffc}\s*/gu, PICTURE)
+    .replace(/\s+/g, " ")
+    .trim();
 
 const CLOCK_MS = 2000;
 export function stillPending(all: SentMessage[], turns: Pick<ReplyTurn, "prompt" | "at" | "aside">[]): SentMessage[] {
@@ -62,7 +74,16 @@ export function stillPending(all: SentMessage[], turns: Pick<ReplyTurn, "prompt"
   const sent = all.filter((m) => !asides.some((t) => plain(t.prompt) === plain(m.text).replace(/^(?:\/btw|\?) */, "? ") && Date.parse(t.at ?? "") > m.at - CLOCK_MS));
   const last = turns[turns.length - 1]?.at ?? null;
   const since = (m: SentMessage) => turns.slice(turns.findIndex((t) => t.at === m.after) + 1).filter((t) => !t.aside);
-  const turnOf = (m: SentMessage) => since(m).find((t) => plain(t.prompt).includes(plain(m.text)));
+  // A turn is used up by the messages it was made of: the next one can have the same words, or just a picture too.
+  const left = new Map(turns.map((t) => [t, plain(t.prompt)]));
+  const found = new Map<SentMessage, (typeof turns)[number] | undefined>();
+  for (const m of sent) {
+    const words = plain(m.text);
+    const turn = since(m).find((t) => left.get(t)!.includes(words));
+    if (turn) left.set(turn, left.get(turn)!.replace(words, () => ""));
+    found.set(m, turn);
+  }
+  const turnOf = (m: SentMessage) => found.get(m);
   // They are taken up in order, so all before one that was are done, however the CLI wrote them.
   const done = sent.reduce((n, m, i) => (last !== m.after && m.waiting && turnOf(m) ? i : n), -1);
   return sent.filter((m, i) => {
