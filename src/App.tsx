@@ -1768,7 +1768,7 @@ export default function App() {
               needsGit={guideProject !== null && git.path === guideProject.path && !git.isRepo}
               agent={guideAgent}
               welcome={!activeWorkspaceId}
-              onInstallCli={() => setInstallDialog((clis.find((c) => !c.installed)?.id ?? "claude") as CliId)}
+              onInstallCli={() => clis.length > 0 && setInstallDialog((clis.find((c) => !c.installed)?.id ?? "claude") as CliId)}
               onAddFolder={() => void handleAddProject()}
               onGitStarted={() => setGitRefreshTick((n) => n + 1)}
               onNewTask={() => guideProject && setModalProjectId(guideProject.id)}

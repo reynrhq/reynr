@@ -99,7 +99,13 @@ async function press(name, options, run) {
     // The CI's Windows machines sometimes drop a connection to this very computer, and the page stays empty.
     let dropped = false;
     page.on("requestfailed", (r) => (dropped ||= r.url().startsWith(url)));
-    await page.goto(url);
+    await page.goto(url).catch(async (e) => {
+      if (!/ERR_CONNECTION_/.test(String(e))) throw e;
+      console.log(`${name}: no connection to this computer, trying again`);
+      await page.waitForTimeout(1000);
+      errors.length = 0;
+      await page.goto(url);
+    });
     await t.row("p1").waitFor({ timeout: 12000 }).catch(async () => {
       if (dropped) {
         console.log(`${name}: a file of the page was not loaded, loading it again`);
@@ -2104,12 +2110,29 @@ await Promise.all([
     await until(async () => (await page.evaluate(() => window.__sent)) === "/model");
     await show(" Select a model\r\n ❯ 1. One\r\n   2. Two\r\n\r\n Enter to confirm · Esc to cancel");
     const open = page.getByRole("status").filter({ hasText: "is open in the terminal" });
-    ok("tells about the list", await until(() => open.isVisible(), 4), { later: await until(() => open.isVisible(), 3), sent: await page.evaluate(() => window.__sent), text: await page.locator("[data-chat]").filter({ visible: true }).innerText().catch(() => "") });
+    // On the Mac that runs the checks it took more than 4 seconds on 2027-01-01, as below.
+    const shown = Date.now();
+    ok("tells about the list", await until(() => open.isVisible(), 15), { sent: await page.evaluate(() => window.__sent), text: await page.locator("[data-chat]").filter({ visible: true }).innerText().catch(() => "") });
+    console.log(`     new-command: told after ${Date.now() - shown} ms`);
     await page.waitForTimeout(1500);
     ok("and still stays in the chat", (await box.isVisible()) && (await open.isVisible()));
     await show(`❯ /model\r\n  ⎿  Set model to One\r\n\r\n${line}\r\n❯ \r\n${line}`);
     // The Mac that runs the checks can be so slow that it takes longer than 4 seconds.
     ok("shows what came of it", await until(() => page.locator("[data-command]").getByText("Set model to One").isVisible(), 15));
+  }),
+
+  // Where the settings of the shell are slow, it takes seconds until the CLIs are found.
+  test("quick-early", { setup: `const quick = window.__TAURI_INTERNALS__.invoke; window.__spawned = 0; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "detect_clis") await new Promise((go) => { if (window.__found) go(); else (window.__go ??= []).push(go); }); if (c === "spawn_session") { window.__spawned++; return null; } return quick(c, a, ...r); };` }, async ({ page, ok }) => {
+    const icon = page.locator("aside button").filter({ has: page.locator("svg") }).and(page.locator('[aria-label*="Codex"]')).first();
+    ok("the icon is there", await until(() => icon.isVisible(), 5));
+    ok("it does not offer to install what was not looked for yet", !/Install/.test(await icon.getAttribute("aria-label")), await icon.getAttribute("aria-label"));
+    await icon.click({ force: true, timeout: 2000 }).catch(() => {});
+    await page.waitForTimeout(500);
+    ok("and a press opens no window for that", (await page.locator(".reynr-overlay").count()) === 0);
+    await page.evaluate(() => { window.__found = true; window.__go.forEach((go) => go()); });
+    ok("then it asks Codex", await until(async () => /^Ask/.test(await icon.getAttribute("aria-label")), 5), await icon.getAttribute("aria-label"));
+    await icon.click({ timeout: 2000 }).catch(() => {});
+    ok("with one press", await until(async () => (await page.evaluate(() => window.__spawned)) === 1, 5), await page.evaluate(() => window.__spawned));
   }),
 
   // Nothing was asked yet, so nothing can be lost.

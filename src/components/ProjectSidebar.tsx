@@ -384,7 +384,13 @@ export function ProjectSidebar({
             {AGENT_CLIS.map(({ id, name, short: label }) => {
               const cli = clis.find((c) => c.id === id);
               const installed = Boolean(cli?.installed);
-              const hint = installed
+              // Right after the start they are still looked for. That is not "not installed".
+              const checking = clis.length === 0;
+              const hint = checking
+                ? isKo
+                  ? `${label} 찾는 중`
+                  : `Looking for ${label}`
+                : installed
                 ? isKo
                   ? `${label}에게 바로 질문`
                   : `Ask ${label}`
@@ -397,6 +403,7 @@ export function ProjectSidebar({
                   type="button"
                   aria-label={hint}
                   title={hint}
+                  disabled={checking}
                   onClick={() => {
                     if (installed && cli) onLaunchQuickChat(name, cli.command);
                     else onInstallCli(id);
