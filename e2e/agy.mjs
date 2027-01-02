@@ -1,11 +1,13 @@
 /**
- * Antigravity CLI in the chat: its question before a command, the slash list, stopping and a picture.
- * It has to ask before it runs something (`toolPermission: "request-review"`).
+ * Antigravity CLI in the chat: its questions before a command and a change, those of its question tool,
+ * the slash list, the models, stopping and a picture.
+ * It has to ask before it runs something and before it changes a file (`toolPermission: "strict"`).
  *
  * `edit`: a command that adds words to a file of the project. `exists`: whether the project has a file.
+ * `file`: a file of the project that may be changed: its whole `path`, and how to `write` and `read` it.
  * `copyPicture`: puts a picture into the message box, as pasting does.
  */
-export async function agyChat({ id, pane, status, screen, models, ok, until, sleep, edit, exists, copyPicture, picture = async () => {} }) {
+export async function agyChat({ id, pane, status, screen, models, ok, until, sleep, edit, exists, file, copyPicture, picture = async () => {} }) {
   const here = pane(id);
   const box = here.getByRole("textbox", { name: "지시 입력" });
   const question = here.getByRole("alert", { name: "에이전트의 확인 질문" });
@@ -32,6 +34,42 @@ export async function agyChat({ id, pane, status, screen, models, ok, until, sle
     ok(choice === "first" ? "agy: Yes runs it" : "agy: No does not run it", ran === (choice === "first"), await screen(id));
   }
 
+  for (const choice of ["last", "first"]) {
+    file.write("one\ntwo\n");
+    await say(`CHANGE:${file.path}|two|three;; agy changes`);
+    ok("agy: its question about a change shows in the chat", await until(() => question.isVisible(), 25), [await status(id), await screen(id)]);
+    const asks = await question.innerText();
+    ok("agy: with the change", /-.*two/.test(asks) && /\+.*three/.test(asks), asks);
+    await picture(`agy change ${choice}`);
+    await sleep(900);
+    await question.locator("li button")[choice]().click();
+    await until(async () => (await status(id)) !== "blocked", 8);
+    await rests(20);
+    const changed = Boolean(await until(() => file.read().includes("three"), choice === "first" ? 8 : 2));
+    ok(choice === "first" ? "agy: Yes changes the file" : "agy: No leaves the file as it is", changed === (choice === "first"), [file.read(), await screen(id)]);
+  }
+
+  for (const [ask, picks] of [["one", ["새 기능"]], ["many", ["테스트", "정리"]]]) {
+    await sleep(1000);
+    const from = models().length;
+    await say(`ASK:${ask};; agy asks back`);
+    ok(`agy: its own question shows in the chat (${ask})`, await until(() => question.isVisible(), 25), [await status(id), await screen(id)]);
+    await picture(`agy asks ${ask}`);
+    for (const pick of picks) {
+      await sleep(900);
+      await question.locator("li button").filter({ hasText: pick }).click();
+    }
+    if (ask === "many") {
+      const marked = question.locator('li button[aria-pressed="true"]');
+      ok("agy: what was chosen is marked", await until(async () => (await marked.count()) === picks.length, 5), await question.innerText());
+      await sleep(900);
+      await question.locator("[data-submit]").click();
+    }
+    await until(async () => (await status(id)) !== "blocked", 8);
+    await rests(20);
+    ok(`agy: the model gets the answer (${ask})`, await until(() => models().slice(from).includes(`"output":"A1: ${picks.join(", ")}"`), 8), [models().slice(from).slice(-400), await screen(id)]);
+  }
+
   await sleep(1000);
   await box.fill("/mod");
   const list = here.getByRole("listbox", { name: "명령" });
@@ -40,6 +78,23 @@ export async function agyChat({ id, pane, status, screen, models, ok, until, sle
   await picture("agy slash list");
   await box.fill("");
   ok("agy: and goes away", await until(async () => (await list.count()) === 0, 5), await here.innerText());
+  await sleep(1500);
+
+  const shown = here.locator('.reynr-composer button[title^="모델"]');
+  const was = (await shown.innerText()).trim();
+  await say("/model");
+  const card = here.locator("[data-list-card]");
+  const names = card.locator("[data-choice]");
+  ok("agy: /model lists the models in the chat", await until(async () => (await names.count()) > 1, 12), [await here.innerText(), await screen(id)]);
+  await sleep(1500);
+  await picture("agy models");
+  const other = card.locator('[data-choice]:not([aria-pressed="true"])').last();
+  const wanted = (await other.innerText()).split("\n").map((l) => l.trim()).find((l) => /[a-z]{2}/i.test(l)) ?? "";
+  await other.click();
+  ok("agy: a press marks another", await until(async () => (await card.locator('[aria-pressed="true"]').innerText()).includes(wanted), 8), [wanted, await card.innerText(), await screen(id)]);
+  await sleep(700);
+  await here.page().keyboard.press("Enter");
+  ok("agy: and Enter takes it", await until(async () => (await card.count()) === 0 && (await shown.innerText()).trim() !== was, 12), [was, wanted, await shown.innerText(), await screen(id)]);
   await sleep(1500);
 
   await say('RUN:node -e "setTimeout(Object,40000)";; agy stop');

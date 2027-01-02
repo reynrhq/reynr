@@ -92,6 +92,11 @@ function ownWords(r) {
   const at = contents.findLastIndex((c) => c.role === "user" && own(said(c)));
   return { contents, at, last: at < 0 ? strip(contents.map(said).at(-1) ?? "") : own(said(contents[at])) };
 }
+/** What "ASK:one;;" and "ASK:many;;" make Antigravity ask. */
+const ASKS = {
+  one: { question: "어떤 작업을 할까요?", options: ["버그 고치기", "새 기능", "문서 정리"] },
+  many: { question: "무엇을 할까요?", options: ["테스트", "문서", "정리"], is_multi_select: true },
+};
 /** The Gemini API, for Antigravity: each event is a whole part of the answer. */
 function gemini(r) {
   const { contents, at, last } = ownWords(r);
@@ -100,7 +105,10 @@ function gemini(r) {
   const runs = [...last.matchAll(/RUN:(.*?);;/g)].map((m) => m[1]);
   const tool = names.includes("run_command");
   const call = (command) => ({ functionCall: { name: "run_command", args: { CommandLine: command, WaitMsBeforeAsync: 10000, toolSummary: "Run a command" } } });
-  const parts = tool && step < runs.length ? [call(runs[step])] : [{ text: reply(last) }];
+  // "CHANGE:<path>|<text>|<new text>;;" changes a file, "ASK:one;;" asks the user.
+  const change = /CHANGE:(.*?)\|(.*?)\|(.*?);;/.exec(last), ask = ASKS[/ASK:(\w+);;/.exec(last)?.[1]];
+  const other = change ? { name: "edit_file", args: { Path: change[1], Target: change[2], Replacement: change[3] } } : ask && { name: "ask_question", args: { questions: [ask] } };
+  const parts = tool && step < runs.length ? [call(runs[step])] : other && names.includes(other.name) && step === 0 ? [{ functionCall: other }] : [{ text: reply(last) }];
   return [{ candidates: [{ content: { role: "model", parts }, finishReason: "STOP", index: 0 }], usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 }, modelVersion: "gemini" }];
 }
 

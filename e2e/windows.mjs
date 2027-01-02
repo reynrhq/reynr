@@ -285,7 +285,7 @@ function prepare() {
   const folders = [PROJECT, HOME];
   writeFileSync(join(HOME, ".copilot", "config.json"), JSON.stringify({ trustedFolders: folders, trusted_folders: folders }));
   const agy = join(HOME, ".gemini", "antigravity-cli");
-  writeFileSync(join(agy, "settings.json"), JSON.stringify({ modelProvider: "gemini", toolPermission: "request-review", trustedWorkspaces: folders }));
+  writeFileSync(join(agy, "settings.json"), JSON.stringify({ modelProvider: "gemini", toolPermission: "strict", trustedWorkspaces: folders }));
   writeFileSync(join(agy, "cache", "onboarding.json"), JSON.stringify({ consumerOnboardingComplete: true, enterpriseOnboardingComplete: false, onboardingComplete: true }));
 }
 const seed = () =>
@@ -723,13 +723,14 @@ async function main() {
       id: agy, pane, status, screen, models, ok, until, sleep, picture,
       edit: EDIT,
       exists: (file) => existsSync(join(PROJECT, file)),
+      file: { path: join(PROJECT, "agy-change.txt"), write: (t) => writeFileSync(join(PROJECT, "agy-change.txt"), t), read: () => read("agy-change.txt") },
       copyPicture: async (box) => {
         ps("Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $i=New-Object Drawing.Bitmap 40,30; [Drawing.Graphics]::FromImage($i).Clear([Drawing.Color]::Tomato); [Windows.Forms.Clipboard]::SetImage($i)");
         await box.click();
         await page.keyboard.press("Control+v");
       },
     });
-    rmSync(join(PROJECT, "agy-yes.txt"), { force: true });
+    for (const file of ["agy-yes.txt", "agy-change.txt"]) rmSync(join(PROJECT, file), { force: true });
   }, true);
 
   await step("what a list offers besides its choices", async () => {
