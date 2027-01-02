@@ -639,10 +639,12 @@ fn agy_entries(line: &Value) -> Vec<Entry> {
                 .and_then(|(_, rest)| rest.rsplit_once("</USER_REQUEST>"))
                 .map_or_else(|| typed_text(content), |(text, _)| Some(text.trim()).filter(|t| !t.is_empty()));
             let media = line["media"].as_array().into_iter().flatten();
+            // On Windows it writes C:/a/b.png. The chat knows a path there by its backslashes.
+            let path = |uri: &str| if uri.get(1..3) == Some(":/") { uri.replace('/', "\\") } else { uri.to_string() };
             let files: Vec<_> = media
                 .filter(|m| str_at(m, "/mime_type").starts_with("image/") && !str_at(m, "/uri").is_empty())
                 .enumerate()
-                .map(|(n, m)| (Some(format!("[Image #{}]", n + 1)), str_at(m, "/uri").to_string()))
+                .map(|(n, m)| (Some(format!("[Image #{}]", n + 1)), path(str_at(m, "/uri"))))
                 .collect();
             let marks = files.iter().filter_map(|(mark, _)| mark.as_deref());
             let words = asked.into_iter().chain(marks).collect::<Vec<_>>().join(" ");
@@ -2411,6 +2413,8 @@ mod tests {
         assert!(matches!(&alone[1], Entry::Pictures(files) if files[0].1 == "/b/1.png"));
         assert_eq!(prompt(&said("with words", json!([png(1), png(2)]))).as_deref(), Some("with words [Image #1] [Image #2]"));
         assert!(said("", json!(null)).is_empty());
+        let windows = said("", json!([{"mime_type":"image/png","uri":"C:/Users/me/a b.png"}]));
+        assert!(matches!(&windows[1], Entry::Pictures(files) if files[0].1 == "C:\\Users\\me\\a b.png"));
     }
 
     #[test]
