@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronIcon, LineIcon } from "./Icons";
-import { findLevels, foldOf, isPartOf, levelOf, markItem, PAGE, pageOf, setLevel, setScale, takeItem, toggleFold, trustedFolder, markInWhole, readWhole, pageAfterMark, turnPage, type CliList, type ListKey } from "../lib/cliList";
+import { findLevels, foldOf, isPartOf, isUnset, levelOf, markItem, PAGE, pageOf, setLevel, setScale, takeItem, toggleFold, trustedFolder, markInWhole, readWhole, pageAfterMark, turnPage, type CliList, type ListKey } from "../lib/cliList";
 import { closeList, escKey, leaveList } from "../lib/commandNotes";
 import { levelName } from "../lib/cliState";
 import { keepLevels, keepList, knownFor, knownLevels, knownList, noteUsed } from "../lib/knownModels";
@@ -543,6 +543,8 @@ export function ListCard({
   const choose = (i: number) => {
     if (justTurned()) return;
     if (foldOf(view.items[i])) return turnFold(i);
+    // Enter would start a login in the browser. What is missing is said, and the login is left to the terminal.
+    if (cli === "omp" && isUnset(list, i)) return act(() => markItem(list, i, terminal), false);
     if (!view.whole || !marks) return act(async () => (view.whole ? (await mark(i)) && (await press("enter")()) : marks ? markItem(list, i, terminal) : takeItem(list, i, terminal)), !marks);
     if (going !== null) return goTo(view.items[i].label, false);
     if (busy) return;
@@ -886,6 +888,13 @@ export function ListCard({
         {list.after && (
           <p data-list-after className="px-2.5 pt-1 pb-1.5 max-h-32 overflow-y-auto text-xs leading-5 text-zinc-400 whitespace-pre-line break-words">
             {list.after}
+          </p>
+        )}
+        {list.lacks && (
+          <p data-list-lacks className="px-2.5 pb-1.5 text-xs leading-5 text-zinc-300">
+            {list.lacks === "login"
+              ? tr(lang, "아직 로그인하지 않은 회사입니다. 로그인하려면 터미널에서 보기를 누르고 터미널에서 Enter를 누르세요.", "You are not logged in to this provider. To log in, press Open the terminal, then Enter there.")
+              : tr(lang, "API 키가 있어야 쓸 수 있습니다. 키는 omp에서 설정합니다.", "This provider needs an API key. It is set up in omp.")}
           </p>
         )}
         {saves && (

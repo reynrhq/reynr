@@ -1,6 +1,6 @@
 import { offersOf } from "../listHints";
 import { describe, expect, test, it } from "vitest";
-import { foldOf, folded, toggleFold, isPartOf, markInWhole, readWhole, findLevels, levelOf, setLevel, markItem, PAGE, readList, sameList, setScale, takeItem, trustedFolder, pageAfterMark, turnPage, type CliList, type ListKey } from "../cliList";
+import { foldOf, folded, toggleFold, isPartOf, isUnset, markInWhole, readWhole, findLevels, levelOf, setLevel, markItem, PAGE, readList, sameList, setScale, takeItem, trustedFolder, pageAfterMark, turnPage, type CliList, type ListKey } from "../cliList";
 import { readQuestion } from "../cliQuestion";
 import { listIsOpen, type ReplyCli } from "../terminalText";
 import questions from "./screens/questions.json";
@@ -221,6 +221,78 @@ it("reads all models of omp whichever is marked, with the line it draws below th
     expect(list.items.map((i) => i.label)).toEqual(["fake-1", "fake-2"]);
     expect([list.current, list.above, list.below]).toEqual([marked, false, false]);
   }
+});
+
+describe("the providers of omp that are not set up", () => {
+  test("are read from the left, though a login at the right has a mark too", () => {
+    const login = read("omp models login")!;
+    expect(login).toMatchObject({ kind: "list", title: "Models", lacks: "login", below: true });
+    expect(login.items[login.current].label).toBe("○ Abliteration");
+    expect(login.after).toMatch(/^Abliteration has no credentials configured\nSet ABLITERATION_API_KEY/);
+    const key = read("omp models key")!;
+    expect(key).toMatchObject({ kind: "list", lacks: "key" });
+    expect(key.items[key.current].label).toBe("○ AIML API");
+    expect(key.after).not.toMatch(/catalog|Qwen/);
+    // A wide name moves the edge.
+    expect(read("omp models last")!.items.at(-1)!.label).toBe("○ Zhipu Coding Plan (智…");
+    expect(read("omp models roles")).toMatchObject({ kind: "list", current: 0, above: false });
+    expect(read("omp models")!.lacks).toBeUndefined();
+    expect([isUnset(login, login.current), isUnset(login, 1)]).toEqual([true, false]);
+  });
+  // As the real one: 26 of them fit, the list moves under the mark, and after the last comes the first.
+  test.each([0, 2])("are all reached page by page, and the last one is the end (half drawn for %s looks)", async (half) => {
+    const names = ["✦ Roles", "⬢ All models", "● Anthropic", "● fake", ...Array.from({ length: 90 }, (_, i) => `○ Provider ${i + 1}`)];
+    let at = 1;
+    let top = 0;
+    const seen: string[] = [];
+    // The mark is drawn first, and the lines above it a moment later.
+    let old = 0;
+    let looks = 0;
+    const screen = () => {
+      const right = names[at].startsWith("○") ? [`  ${names[at].slice(2)} · not configured`, "", `  ${names[at].slice(2)} has no credentials configured`, "", "  Set A_KEY in your environment", ...(at % 7 ? ["  ❯ Log in with OAuth (⏎)"] : []), "", "  3 models in catalog:", "    one"] : ["  All available models", "", "", "", "  fake-1"];
+      const keys = at === 0 ? "↑/↓ providers · ⏎/→ roles · ⌥←/⌥→ tabs · ⎋ close" : names[at].startsWith("○") ? (at % 7 ? "⏎ log in · ↑/↓ providers · ⎋ close" : "↑/↓ providers · ⎋ close") : "⏎/→ models · ↑/↓ providers · type to search · ⎋ close";
+      const rows = names.slice(top, top + 26).map((n, i) => (looks > 0 && i < 12 ? names[old + i] : n)).map((n, i) => `│ ${top + i === at ? "❯" : " "} ${n.padEnd(25)}│${(right[i] ?? "").padEnd(54)}│`);
+      return [`╭─ Models ${"─".repeat(19)}┬${"─".repeat(54)}╮`, ...rows, `├${"─".repeat(28)}┴${"─".repeat(54)}┤`, `│ ${keys.padEnd(82)}│`, `╰${"─".repeat(83)}╯`].join("\n");
+    };
+    const terminal = {
+      read: () => {
+        const list = readList(screen(), "omp");
+        looks--;
+        return list;
+      },
+      press: async (key: string, times = 1) => {
+        expect(key).not.toBe("enter");
+        old = top;
+        looks = half;
+        at = (at + (key === "down" ? times : -times) + names.length) % names.length;
+        top = Math.max(0, Math.min(at < top ? at : at >= top + 26 ? at - 25 : top, names.length - 26));
+      },
+    };
+    let list = terminal.read()!;
+    let start = 0;
+    for (let n = 0; n < 30; n++) {
+      seen.push(...list.items.slice(start, start + PAGE).map((i) => i.label));
+      const next = await turnPage(list, start, "down", terminal, async () => {});
+      if (!next) break;
+      [list, start] = [next.list, next.start];
+      if (next.end) {
+        seen.push(...list.items.slice(start, start + PAGE).map((i) => i.label));
+        break;
+      }
+    }
+    expect([...new Set(seen)]).toEqual(names);
+    expect(at).toBe(names.length - 1);
+    // And all the way back.
+    const back: string[] = [];
+    for (let n = 0; n < 30; n++) {
+      back.push(...list.items.slice(start, start + PAGE).map((i) => i.label));
+      const next = await turnPage(list, start, "up", terminal, async () => {});
+      if (!next) break;
+      [list, start] = [next.list, next.start];
+    }
+    expect(new Set(back)).toEqual(new Set(names));
+    expect(list.items[start].label).toBe("✦ Roles");
+  });
 });
 
 describe("what a list can do besides choosing", () => {
