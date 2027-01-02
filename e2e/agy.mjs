@@ -1,6 +1,6 @@
 /**
  * Antigravity CLI in the chat: its questions before a command and a change, those of its question tool,
- * the slash list, the models, stopping and a picture.
+ * the slash list, /effort, /model and /resume, stopping and a picture.
  * It has to ask before it runs something and before it changes a file (`toolPermission: "strict"`).
  *
  * `edit`: a command that adds words to a file of the project. `exists`: whether the project has a file.
@@ -81,9 +81,23 @@ export async function agyChat({ id, pane, status, screen, models, ok, until, sle
   await sleep(1500);
 
   const shown = here.locator('.reynr-composer button[title^="모델"]');
+  const card = here.locator("[data-list-card]");
+  const thought = (await shown.innerText()).trim();
+  await say("/effort");
+  const steps = card.locator("button[aria-pressed]");
+  ok("agy: /effort shows its steps in the chat", await until(async () => (await steps.count()) > 1, 12), [await here.innerText(), await screen(id)]);
+  await sleep(1500);
+  await picture("agy effort");
+  const step = (await card.locator('button[aria-pressed="false"]').first().innerText()).trim();
+  await steps.filter({ hasText: step }).first().click();
+  ok("agy: a press moves to another step", await until(async () => (await card.locator('button[aria-pressed="true"]').innerText()).includes(step), 8), [step, await card.innerText(), await screen(id)]);
+  await sleep(700);
+  await here.page().keyboard.press("Enter");
+  ok("agy: and Enter keeps it", await until(async () => (await card.count()) === 0 && (await shown.innerText()).trim() !== thought, 12), [thought, step, await shown.innerText(), await screen(id)]);
+  await sleep(1500);
+
   const was = (await shown.innerText()).trim();
   await say("/model");
-  const card = here.locator("[data-list-card]");
   const names = card.locator("[data-choice]");
   ok("agy: /model lists the models in the chat", await until(async () => (await names.count()) > 1, 12), [await here.innerText(), await screen(id)]);
   await sleep(1500);
@@ -120,6 +134,31 @@ export async function agyChat({ id, pane, status, screen, models, ok, until, sle
   ok("agy: and answers", await until(async () => /ANSWER<.*agy sees a picture>/.test(await last().innerText()), 20), await last().innerText());
   ok("agy: the chat shows the picture", await until(async () => (await last().locator("img").count()) === 1, 8), await last().innerText());
   await picture("agy picture");
+  await rests(15);
+
+  // Two more conversations, to go back from the second to the first.
+  const talk = here.locator(".reynr-chat article");
+  const all = async () => (await talk.allInnerTexts()).join(" / ");
+  for (const words of ["agy older talk", "agy newer talk"]) {
+    await sleep(1000);
+    await say("/clear");
+    ok(`agy: /clear starts anew (${words})`, await until(async () => (await talk.count()) === 0, 12), [await all(), await screen(id)]);
+    await sleep(1500);
+    await say(words);
+    ok(`agy: and is answered (${words})`, await until(async () => (await all()).includes(`ANSWER<${words}>`), 20), [await all(), await screen(id)]);
+    await rests(15);
+  }
+  await sleep(1000);
+  await say("/resume");
+  const older = card.locator("[data-choice]").filter({ hasText: "older talk" });
+  ok("agy: /resume lists the conversations in the chat", await until(() => older.first().isVisible(), 12), [await here.innerText(), await screen(id)]);
+  await sleep(1500);
+  await picture("agy resume");
+  await older.first().click();
+  ok("agy: the chosen one is shown", await until(async () => (await all()).includes("agy older talk") && !(await all()).includes("newer talk"), 15), [await all(), await screen(id)]);
+  await sleep(1500);
+  await say("agy goes on");
+  ok("agy: and goes on", await until(async () => /older talk[^]*ANSWER<agy goes on>/.test(await all()), 20), [await all(), await screen(id)]);
   await rests(15);
   await here.getByRole("button", { name: "터미널", exact: true }).click();
 }

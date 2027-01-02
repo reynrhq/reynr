@@ -123,7 +123,7 @@ AI에게 코딩을 맡기고, 무엇이 바뀌었는지 확인하고, 마음에 
 - 사용량과 대화 id는 상태 줄로 받는다. 그 입력에 든 메일 주소는 저장하지 않는다
 - 그림은 경로 하나만 붙여넣었을 때만 첨부된다. 글과 함께 붙여넣으면 글자로 남으므로, 글 끝의 그림 경로는 하나씩 따로 붙여넣는다(`collab.rs`의 `picture_at_end`). Windows 콘솔은 붙여넣기 표시(`ESC[200~`)를 없애므로 거기서는 그림만 키 입력 형식으로 보낸다(`as_keys`)
 - 협업 안내는 `--add-dir`로 넘긴 폴더의 `AGENTS.md`로 읽게 한다. 대화에서 갈라 시작하는 버튼은 아직 없다(`forkAt.ts`)
-- Windows 시험의 승인 질문(명령, 파일 수정), 선택 질문, 슬래시 목록, `/model`, 중단, 그림 첨부는 `e2e/agy.mjs`에 있다. `toolPermission`은 `strict`로 둔다. `request-review`는 프로젝트 안의 파일 수정을 묻지 않았다(1.6.7, API 키)
+- Windows 시험의 승인 질문(명령, 파일 수정), 선택 질문, 슬래시 목록, `/effort`, `/model`, `/resume`, 중단, 그림 첨부는 `e2e/agy.mjs`에 있다. `toolPermission`은 `strict`로 둔다. `request-review`는 프로젝트 안의 파일 수정을 묻지 않았다(1.6.7, API 키)
 - 시험의 화면은 `__tests__/screens/agy.json`에 있다. 실제 CLI에서 받은 것이고 계정과 경로만 바꿨다
 
 ## 지시 이동
