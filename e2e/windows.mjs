@@ -833,6 +833,8 @@ async function main() {
     await page.keyboard.press("Control+Shift+Backslash");
     await sleep(300);
     ok("the same key closes the split", (await page.locator("[data-session-pane]:visible").count()) === 1);
+    // The pane that was used last stays, which is the one chosen above.
+    await show(claude);
     await pane(claude).locator(".xterm-screen").click();
     const active = () => page.evaluate(() => document.activeElement?.closest("[data-session-pane]")?.dataset.sessionPane);
     const before = await active();
