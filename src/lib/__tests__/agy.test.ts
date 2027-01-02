@@ -173,6 +173,16 @@ describe("lists and commands of Antigravity", () => {
 });
 
 describe("questions of Antigravity", () => {
+  it("reads them in a narrow terminal, where the keys take two lines", () => {
+    expect(read("askNarrow")).toMatchObject({
+      ask: "Run this command?",
+      subject: "Requesting permission for:\n   touch narrow.txt another-file.txt",
+      options: ["Yes, run command", "Yes, and always allow in this conversation for commands that start with 'touch'", "Yes, and always allow for commands that start with 'touch' (Persist to settings.json)", "No, cancel"],
+      current: 0,
+    });
+    expect(listIsOpen(screens.askNarrow)).toBe(true);
+    expect(read("askNarrow", (s) => s.replace("  ↑/↓ navigate · tab amend\n", ""))).toBeNull();
+  });
   it("reads commands and changes whole", () => {
     expect(read("ask")).toMatchObject({ ask: "Run this command?", current: 0, subject: expect.stringContaining("curl -s -o page.html https://example.com") });
     expect(read("ask")!.options).toHaveLength(4);

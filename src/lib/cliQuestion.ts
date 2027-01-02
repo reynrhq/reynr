@@ -363,8 +363,11 @@ function ompChoice(lines: string[]): CliQuestion | null {
 /** What Antigravity asks: before a command, before a change, or with its question tool. */
 function readAgy(lines: string[]): CliQuestion | null {
   const said = lines.flatMap((l, i) => (l && !/^esc disabled\b/.test(l) ? [i] : []));
-  const keysAt = said[said.length - 2] ?? -1;
-  const keys = (lines[keysAt] ?? "").trim();
+  // In a narrow terminal the keys go on in the next lines.
+  const keysEnd = said[said.length - 2] ?? -1;
+  let keysAt = keysEnd;
+  while (keysAt > keysEnd - 3 && !lines[keysAt]?.trim().startsWith("↑/↓ navigate · ") && /^ {2}\S/.test(lines[keysAt - 1] ?? "")) keysAt--;
+  const keys = lines.slice(keysAt, keysEnd + 1).map((l) => l.trim()).join(" · ");
   const field = keys === "enter submit · esc back";
   if (!/^esc to cancel(\s{2,}|$)/.test(lines[said[said.length - 1]] ?? "") || !(field || keys.startsWith("↑/↓ navigate · "))) return null;
   // Were it there twice, one could be part of a command and hide the rest of it.
