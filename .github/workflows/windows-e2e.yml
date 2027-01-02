@@ -7,7 +7,9 @@ name: Windows E2E
 on:
   schedule:
     - cron: "17 21 * * *"
+  # A draft is still being worked on. Every failed run sends a mail, so it is checked once it is ready.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 concurrency:
@@ -16,6 +18,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -65,6 +68,11 @@ jobs:
         run: |
           irm https://omp.sh/install.ps1 | iex
           & "$env:LOCALAPPDATA\omp\omp.exe" --version
+      - name: Install Antigravity CLI
+        shell: pwsh
+        run: |
+          irm https://antigravity.google/cli/install.ps1 | iex
+          & "$env:LOCALAPPDATA\agy\bin\agy.exe" --version
       - name: Get an older version
         if: matrix.part == 'upgrade'
         shell: bash

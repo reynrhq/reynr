@@ -50,10 +50,11 @@ D.status=(id,status)=>{const m=D.metas.find(x=>x.session_id===id);m.status={stat
 const changed=()=>D.files??[F.login,F.auth,...(D.undone?[]:[F.price,F.plans]),F.pay,F.payt];
 D.large=[];const chat=[{prompt:'Fix the coupon.',reply:'Fixed. **All tests pass.**',at:new Date(D.turns[0].turn.started_ms).toISOString(),ended:new Date(D.turns[0].turn.ended_ms).toISOString(),tools:0,steps:[],helpers:[]}];
 const H={
- get_default_cwd:()=>P,is_directory:()=>true,npm_available:()=>true,
- detect_clis:()=>[['claude','Claude Code'],['codex','Codex CLI'],['copilot','Copilot CLI'],['omp','omp']].map(([id,name])=>({id,name,command:id,installed:true,path:'/usr/local/bin/'+id})),
- git_status:a=>a.projectDir===P?{is_repo:true,branch:'main',files:changed(),large:D.large}:{is_repo:true,branch:'main',files:[]},
+ get_default_cwd:()=>P,is_directory:a=>!(window.__demo.gone??[]).includes(a.path),git_repair_worktrees:()=>null,git_can_have_worktree:a=>D.own?.(a.projectDir)??false,git_worktree_left:()=>D.left??{unmerged:false,ignored:[]},git_remove_worktree:()=>Boolean(D.left?.unmerged),git_merge_worktree:()=>null,git_create_worktree:a=>{const n=(a.taskName??'task')+'-7';return{path:'/w/'+n,folder:'/w/'+n,branch:'reynr/'+n,name:a.taskName??'task',copied_env_files:[]}},'plugin:dialog|open':()=>D.pick??null,npm_available:()=>true,
+ detect_clis:()=>[['claude','Claude Code'],['codex','Codex CLI'],['copilot','Copilot CLI'],['omp','omp'],['agy','Antigravity CLI']].map(([id,name])=>({id,name,command:id,installed:true,path:'/usr/local/bin/'+id})),
+ git_status:a=>a.projectDir===P?{is_repo:true,branch:D.branch??'main',files:changed(),large:D.large}:{is_repo:true,branch:'main',files:[]},
  git_list_checkpoints:()=>D.turns.map(({files,...t})=>t),
+ git_look:()=>D.look?.()??null,
  git_act:a=>D.gitAct?.(a.action)??{doing:null,undo:{of:a.action.kind}},git_act_preview:a=>D.gitPreview?.(a.action)??{commits:['Show the price with tax'],count:1,files:2,conflicts:[],pushed:false,dirty:false},git_act_undo:()=>null,
  git_branches:()=>D.branches?.()??{root:P,head:'b'.repeat(40),folders:[{root:P,head:'b'.repeat(40),branch:'main'}],branches:[{name:'main',kind:'branch',id:'b'.repeat(40),mine:true}],doing:null,sync:{remote:false,upstream:null,ahead:0,behind:0}},
  git_graph:a=>{const g=D.graph?.()??{commits:[],folders:[{root:P,head:'',branch:'main'}],more:false,running:[]};const whole={root:P,doing:null,sync:{remote:false,upstream:null,ahead:0,behind:0},records:D.turns.map(({files,...t})=>({...t,turn:t.turn&&{root:P,...t.turn},head:t.head??g.folders[0].head,committed:g.commits.some(c=>c.turns.some(x=>x.ref_name===t.ref_name))})),...g};const key=JSON.stringify(whole);return a.known===key?null:{...whole,key}},
@@ -63,7 +64,7 @@ const H={
  git_file_ids:a=>Object.fromEntries(a.paths.map(p=>[p,'x'+p])),
  git_checkpoint_file:a=>({before:base[a.filePath]??'',content:cur[a.filePath]??'',unsupported:false}),
  read_project_file:a=>({rel_path:a.relPath,content:cur[a.relPath]??'',truncated:false}),
- project_file_stamp:()=>'1',
+ project_file_stamp:()=>'1',read_outside_document:a=>{const t=D.outside?.[a.path];if(t===undefined)throw'reynr:path-not-found';return{content:t,truncated:false}},
  list_project_files:a=>a.relPath?[]:[{name:'src',rel_path:'src',is_dir:true,size:1},{name:'package.json',rel_path:'package.json',is_dir:false,size:1},{name:'README.md',rel_path:'README.md',is_dir:false,size:1}],
  find_places:a=>a.paths.map(p=>D.found?.[p]??null),search_project_files:a=>(D.names??[]).filter(p=>p.split('/').pop().toLowerCase().includes(a.query.toLowerCase())).map(p=>({name:p.split('/').pop(),rel_path:p,is_dir:false,size:1})),shown_model:()=>D.model??null,save_picture:()=>null,'plugin:dialog|save':()=>D.saveTo??null,read_picture:a=>{if(/huge|gone/.test(a.path))throw 'reynr:image-too-large';return D.picture??'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='},save_pasted_picture:()=>'/tmp/reynr-pasted/picture-'+(D.pasted=(D.pasted??0)+1)+'.png',search_project_text:()=>[],
  list_sessions:()=>D.metas,list_interrupted_sessions:()=>[],take_interrupted_sessions:()=>[],
@@ -74,9 +75,9 @@ const H={
  clone_repository:async a=>{let i=0;const send=(phase,percent)=>cbs.get(a.onProgress.id)({index:i++,message:{phase,percent}});send('receiving',45);const end=await new Promise(r=>D.endClone=r);if(end)throw end;return a.parent+'/'+a.name},stop_clone:()=>D.endClone?.('reynr:clone-stopped'),
  install_update:async a=>{const send=(m,i)=>cbs.get(a.onProgress.id)({index:i,message:m});send({received:50,total:100},0);await new Promise(r=>D.failUpdate=r);throw 'reynr:update-failed: bad signature'},
  git_ignore_file:a=>{D.large=D.large.filter(f=>f.path!==a.filePath);return null},
- report_info:()=>({os:'macOS 27.2 (aarch64)',git:'git version 2.50.1',clis:[['claude','2.1.355 (Claude Code)']]}),read_usage:()=>window.__demo.usage??[],show_copilot_usage:()=>null,
+ report_info:()=>({os:'macOS 27.2 (aarch64)',git:'git version 2.50.1',clis:[['claude','2.1.355 (Claude Code)']]}),read_usage:()=>window.__demo.usage??[],read_activity:()=>D.work??{since:0,hours:[]},conversation_meter:a=>D.meter?.[a.command]??{percent:null,usd:null},show_copilot_usage:()=>null,
  gh_pr_status:()=>({installed:false,authenticated:false,pr:null}),
- team_board:()=>({requests:[],notes:[],guided:[]}),
+ team_board:()=>({requests:[],notes:[],guided:D.guided??[]}),
 };
 window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebview:{label:'main',windowLabel:'main'}},
  transformCallback(cb){const id=n++;cbs.set(id,cb);return id},unregisterCallback(id){cbs.delete(id)},convertFileSrc:x=>x,

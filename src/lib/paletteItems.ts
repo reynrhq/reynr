@@ -21,6 +21,9 @@ export interface PaletteContext {
   activeSession: TerminalSession | null;
   activeSessionId: string | null;
   split: SplitSide | null;
+  /** How many panes there is room for. */
+  mostPanes: number;
+  growTo: (count: number) => void;
   rightOpen: boolean;
   rightTab: RightTab;
   nextQueued: TerminalSession | null;
@@ -30,6 +33,7 @@ export interface PaletteContext {
   setRightTab: (tab: RightTab) => void;
   setModalProjectId: (id: string) => void;
   setReporting: (on: boolean) => void;
+  openUsage: () => void;
   setSettingsTab: (tab: "look") => void;
   setActiveProjectId: (id: string) => void;
   openSession: (session: TerminalSession) => void;
@@ -38,6 +42,7 @@ export interface PaletteContext {
   handleShutdownDaemon: () => void;
   updateFirstRun: (next: FirstRun) => void;
   saveCheckpoint: () => Promise<void>;
+  handOver: (sessionId: string) => void;
 }
 
 /** Everything the command list (Cmd+K) offers right now. */
@@ -51,6 +56,8 @@ export function paletteItems({
   activeSession,
   activeSessionId,
   split,
+  mostPanes,
+  growTo,
   rightOpen,
   rightTab,
   nextQueued,
@@ -59,6 +66,7 @@ export function paletteItems({
   setRightTab,
   setModalProjectId,
   setReporting,
+  openUsage,
   setSettingsTab,
   setActiveProjectId,
   openSession,
@@ -67,6 +75,7 @@ export function paletteItems({
   handleShutdownDaemon,
   updateFirstRun,
   saveCheckpoint,
+  handOver,
 }: PaletteContext): CommandPaletteItem[] {
   const isKo = lang === "ko";
   const items: CommandPaletteItem[] = [];
@@ -99,6 +108,14 @@ export function paletteItems({
   });
 
   items.push({
+    id: "act-usage",
+    group: isKo ? "빠른 실행" : "Quick Actions",
+    label: isKo ? "사용량 보기" : "Show usage",
+    keywords: "usage limit cost spending activity subscription 한도 금액 비용 활동",
+    onSelect: openUsage,
+  });
+
+  items.push({
     id: "act-report",
     group: isKo ? "빠른 실행" : "Quick Actions",
     label: isKo ? "문제 알리기" : "Report a problem",
@@ -114,6 +131,17 @@ export function paletteItems({
     onSelect: () => updateFirstRun({ startedAt: Date.now(), ended: false }),
   });
 
+  if (activeProject && activeSession && replyCli(activeSession.command)) {
+    items.push({
+      id: "act-hand-over",
+      group: isKo ? "빠른 실행" : "Quick Actions",
+      label: isKo ? "다른 작업에 맡기기" : "Hand over to another task",
+      detail: taskLabel(lang, activeSession),
+      keywords: "hand over delegate team review agent collaborate 협업 리뷰 오케스트레이션 위임",
+      onSelect: () => handOver(activeSession.id),
+    });
+  }
+
   if (activeSession) {
     for (const [id, side] of [["split", "right"], ["splitDown", "down"]] as const) {
       const on = split === side;
@@ -124,6 +152,18 @@ export function paletteItems({
         shortcut: shortcutText(id),
         keywords: "split pane two 2분할 화면 나누기 분할",
         onSelect: () => run(id),
+      });
+    }
+  }
+
+  if (activeSession) {
+    for (const count of [4, 8].slice(0, mostPanes === 8 ? 2 : 1)) {
+      items.push({
+        id: `act-split-${count}`,
+        group: isKo ? "빠른 실행" : "Quick Actions",
+        label: isKo ? `${count}칸으로 나누기` : `Split into ${count}`,
+        keywords: `split pane grid ${count}분할 화면 나누기 분할`,
+        onSelect: () => growTo(count),
       });
     }
   }

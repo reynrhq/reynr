@@ -79,6 +79,7 @@ export const BACKEND_MESSAGES: Record<string, Record<UiLanguage, string>> = {
   "no-pr-comments": { ko: "현재 PR에 아직 리뷰 코멘트가 없습니다.", en: "This PR has no review comments yet." },
   "no-upstream": { ko: "이 브랜치와 이어진 원격 브랜치가 없습니다.", en: "This branch has no remote branch to pull from." },
   "not-a-file": { ko: "파일이 아닙니다.", en: "This is not a file." },
+  "not-a-document": { ko: "Markdown 파일이 아닙니다.", en: "This is not a Markdown file." },
   "not-a-folder": { ko: "폴더가 아닙니다.", en: "This is not a folder." },
   "not-a-git-repo": { ko: "Git 저장소가 아닙니다.", en: "This is not a Git repository." },
   "not-an-image": { ko: "그림 파일이 아닙니다.", en: "This is not an image file." },

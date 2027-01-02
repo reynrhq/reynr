@@ -174,6 +174,9 @@ export function resumeArgs(command: string | undefined, sharesFolder: boolean): 
     case "copilot":
     case "omp":
       return [sharesFolder ? "--resume" : "--continue"];
+    case "agy":
+      // It has no option for its list, and the most recent one may be open in the other task.
+      return sharesFolder ? [] : ["--continue"];
     default:
       return [];
   }

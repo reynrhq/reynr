@@ -48,6 +48,17 @@ export function useFileTabs(root: string | null) {
     [root]
   );
 
+  /** Shows a document that is not in the project. */
+  const openOutside = useCallback(
+    (found: string) => {
+      if (!root) return;
+      const path = /^[A-Za-z]:/.test(found) ? found.replace(/\\/g, "/") : found;
+      setTabs((prev) => openTab(prev, { root, path, view: "preview", outside: true }, Date.now()));
+      setActiveByRoot((prev) => ({ ...prev, [root]: fileTabId(root, path) }));
+    },
+    [root]
+  );
+
   /** Follow a name to where it is written, remembering the place it was followed from. */
   const jump = useCallback(
     (path: string, line: number, from: Place) => {
@@ -98,6 +109,7 @@ export function useFileTabs(root: string | null) {
     patch,
     activate,
     open,
+    openOutside,
     jump,
     backTo: step?.from ?? null,
     back,

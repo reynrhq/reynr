@@ -20,3 +20,10 @@ it("leaves out only the message that was taken back", () => {
   expect(withoutTakenBack("s", [...turns, again])).toEqual([...turns.slice(0, 2), again]);
   expect(withoutTakenBack("s", [turn("고쳐 줘", now - 3000, "답")])).toHaveLength(1);
 });
+
+it("knows a message with a picture again, which the box names by a number", () => {
+  const now = Date.now();
+  const turns = [turn("앞의 질문", now - 60000, "답"), turn('이거 "/tmp/a b.png"', now - 3000)];
+  noteTakenBack("s", "이거 [Image #6]");
+  expect(withoutTakenBack("s", turns)).toEqual(turns.slice(0, 1));
+});

@@ -741,6 +741,10 @@ pub(crate) fn spawn_in_daemon(
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
+    // A program would start in the home folder instead, and an agent would work on what is there.
+    if !Path::new(&req.cwd).is_dir() {
+        return Err("reynr:project-not-found".to_string());
+    }
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize {
@@ -1135,6 +1139,11 @@ fn typed_bytes(data: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Text as key presses (win32-input-mode), which the Windows console passes on as they are.
+pub(crate) fn as_keys(text: &str) -> String {
+    text.encode_utf16().map(|c| format!("\x1b[0;0;{c};1;0;1_")).collect()
+}
+
 #[cfg(not(target_os = "windows"))]
 fn status_reply() -> String {
     OSC_7501_REPLY.to_string()
@@ -1144,7 +1153,7 @@ fn status_reply() -> String {
 /// characters as key presses (win32-input-mode).
 #[cfg(target_os = "windows")]
 fn status_reply() -> String {
-    OSC_7501_REPLY.chars().map(|c| format!("\x1b[0;0;{};1;0;1_", c as u32)).collect()
+    as_keys(OSC_7501_REPLY)
 }
 
 /// Notices Claude Code opening, also when it was started by hand in a shell.
@@ -1197,6 +1206,8 @@ fn prompt_args(command: Option<&str>) -> Vec<String> {
         Some("copilot") => vec!["-i".to_string(), text],
         // Without it omp runs a one-word instruction such as "commit" as its own command.
         Some("omp") => vec!["--".to_string(), text],
+        // In one word, so that an instruction that begins with a dash is not taken for an option.
+        Some("agy") => vec![format!("--prompt-interactive={text}")],
         _ => vec![text],
     }
 }
@@ -1416,6 +1427,7 @@ fn handle_client(
                                     .get_mut(&session_id)
                                     .ok_or_else(|| format!("Session not found: {session_id}"))?;
                                 let blocked = sess.meta.status.as_ref().is_some_and(|s| s.status == AgentStatus::Blocked);
+                                sess.mail.keeps_text = sess.meta.command.as_deref() == Some("agy");
                                 if sess.mail.typed(&data, blocked) {
                                     let project = sess.meta.project_id.clone();
                                     g.agent_requests.remove(&project);
@@ -1648,6 +1660,28 @@ mod tests {
         let names: Vec<String> = programs_below(&list, 1).into_iter().map(|(_, name)| name).collect();
         assert_eq!(names, ["node.exe", "codex.exe"]);
         assert!(programs_below(&list, 3).is_empty());
+    }
+
+    /// Without this the program runs in the home folder, where an agent would change what it finds.
+    #[test]
+    fn nothing_starts_in_a_folder_that_is_gone() {
+        let state = Arc::new(Mutex::new(DaemonState::default()));
+        let meta = SessionMeta {
+            session_id: "s".into(),
+            project_id: "p".into(),
+            title: "Shell".into(),
+            cwd: std::env::temp_dir().join(format!("reynr-gone-{}", Uuid::new_v4())).to_string_lossy().into_owned(),
+            command: None,
+            worktree_path: None,
+            worktree_branch: None,
+            detected_url: None,
+            status: None,
+            model_args: Vec::new(),
+            folder: None,
+        };
+        let started = spawn_in_daemon(Arc::clone(&state), meta, &[], None, 80, 24);
+        assert_eq!(started, Err("reynr:project-not-found".to_string()));
+        assert!(state.lock().unwrap().sessions.is_empty());
     }
 
     /// `claude` typed into a plain terminal, ended, and typed again.
@@ -2043,6 +2077,7 @@ process.stdout.write('\x1b]7501;?\x1b\\HELLO \ud55c\uae00\x1b]7501;state=idle:ap
 
         // The instruction itself never reaches the shell's command line.
         assert_eq!(prompt_args(Some("omp")), ["--", "\"$REYNR_PROMPT\""]);
+        assert_eq!(prompt_args(Some("agy")), ["--prompt-interactive=\"$REYNR_PROMPT\""]);
         let args = prompt_args(Some("copilot"));
         let (_cmd, asked) = build_session_command(Some("copilot"), &args);
         assert_eq!(asked.as_deref(), Some("copilot -i \"$REYNR_PROMPT\"\r"));

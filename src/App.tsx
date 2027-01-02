@@ -28,8 +28,10 @@ import { ProjectSidebar } from "./components/ProjectSidebar";
 import { QuickPromptsBar } from "./components/QuickPromptsBar";
 import { ConfirmDialog, type Confirmation } from "./components/ConfirmDialog";
 import { ReportDialog } from "./components/ReportDialog";
+import { UsageWindow } from "./components/UsageWindow";
 import { folderAbove } from "./lib/cloneAddress";
 import { CloneDialog } from "./components/CloneDialog";
+import { FolderMissing } from "./components/FolderMissing";
 import { UpdateDialog } from "./components/UpdateDialog";
 import { RemoteDialog } from "./components/RemoteDialog";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
@@ -57,7 +59,9 @@ import { plainError } from "./lib/failure";
 import { loadFirstRun, saveFirstRun, type FirstRun } from "./lib/firstRun";
 import { t, tr } from "./lib/i18n";
 import { closeMenu, openMenu, openMenuBelow, type MenuEntry } from "./lib/contextMenu";
-import { clampRatio, loadRatio, saveRatio, type SplitSide } from "./lib/split";
+import { useMissingFolders } from "./lib/useMissingFolders";
+import { clampRatio, loadRatio, loadRowRatio, saveRatio, saveRowRatio, type SplitSide } from "./lib/split";
+import { beside, brought, gridOf, mostPanes, neighbour, panesOf, pruned, putIn, splitInto, splitTo, swapNext, unsplit, without, withoutPane, type Panes } from "./lib/panes";
 import { useStackedSplit } from "./lib/useStackedSplit";
 import { saveTaskName, taskLabel, taskName, folderLabel, shortPath } from "./lib/taskNames";
 import { lastConversation, saveMovedConversation } from "./lib/knownConversations";
@@ -90,7 +94,9 @@ import {
 } from "./lib/settings";
 import {
   createGitCheckpoint,
+  canHaveWorktree,
   createGitWorktree,
+  gitWorktreeLeft,
   detectClis,
   getDefaultCwd,
   isDirectory,
@@ -111,6 +117,7 @@ import {
   openProjectWindow,
   pickProjectDirectory,
   removeGitWorktree,
+  repairWorktrees,
   sendOsNotification,
   shutdownDaemon,
   submitPrompt,
@@ -131,6 +138,7 @@ import { useReviewQueue } from "./lib/useReviewQueue";
 import { listenForDroppedFiles } from "./lib/drop";
 import { hasPreview, isImage } from "./lib/preview";
 import { ImageTabPane } from "./components/ImageTabPane";
+import { OutsideDocumentPane } from "./components/OutsideDocumentPane";
 import { TeamPanel } from "./components/TeamPanel";
 import type { FileTab, Place } from "./lib/fileTabs";
 import { definitionFor, type NameAt, type SymbolResults } from "./lib/symbols";
@@ -208,15 +216,15 @@ export default function App() {
   const [interrupted, setInterrupted] = useState<SessionMeta[]>([]);
   const [activeSessionByProject, setActiveSessionByProject] = useState<Record<string, string>>(() => loadRecord<string>(ACTIVE_TASKS_KEY));
   useEffect(() => saveJson(ACTIVE_TASKS_KEY, activeSessionByProject), [activeSessionByProject]);
-  const [secondarySessionByProject, setSecondarySessionByProject] = useState<
-    Record<string, string | null>
-  >({});
-
-  /** Which side the second pane of a project is on. A project that is not split is not in here. */
-  const [splitByProject, setSplitByProject] = useState<Record<string, SplitSide | null>>({});
+  /** Tasks shown together. One that is in none is shown alone. */
+  const [splits, setSplits] = useState<Panes[]>([]);
   const [ratio, setRatio] = useState(loadRatio);
+  const [rowRatio, setRowRatio] = useState(loadRowRatio);
   /** The second pane now on screen, for closing it along with its task. */
-  const secondPaneRef = useRef<string | null>(null);
+  const panesRef = useRef<Panes | null>(null);
+  /** The empty pane in which something was started. */
+  const wantedRef = useRef<number | null>(null);
+  const activeIdRef = useRef<string | null>(null);
   const [rightOpen, setRightOpen] = useState(true);
   const [rightTab, setRightTab] = useState<RightTab>("explorer");
   const [historyFocus, setHistoryFocus] = useState<{ refName: string } | null>(null);
@@ -250,6 +258,9 @@ export default function App() {
   /** The folder a repository goes into, while the popup for it is open. */
   const [cloneInto, setCloneInto] = useState<string | null>(null);
   const [reporting, setReporting] = useState(false);
+  const [usageOpen, setUsageOpen] = useState(false);
+  /** What the window for a new task starts with, and the pane it was opened from. */
+  const [modalStart, setModalStart] = useState<{ tool: string | null; pane: number } | null>(null);
   const [modalProjectId, setModalProjectId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -518,6 +529,37 @@ export default function App() {
     setCloneInto(beside ? folderAbove(beside.path) : await getDefaultCwd().catch(() => ""));
   }, [projects, activeProjectId]);
 
+  const folders = useMissingFolders(projects, activeProjectId);
+  // Nothing can start there: the notice in the project comes instead of the window for a new task.
+  useEffect(() => {
+    if (modalProjectId === null || !folders.missing.has(modalProjectId)) return;
+    setActiveProjectId(modalProjectId);
+    setModalProjectId(null);
+  }, [modalProjectId, folders.missing]);
+  /** Its tasks, names and settings stay with the project. What is open already goes on where it was started. */
+  const findFolder = async (projectId: string) => {
+    const project = projectsRef.current.find((p) => p.id === projectId);
+    const picked = project && (await pickProjectDirectory(langRef.current));
+    if (!picked) return;
+    const other = projectsRef.current.find((p) => p.id !== projectId && normalizePathKey(p.path) === normalizePathKey(picked));
+    if (other) {
+      addToast({
+        projectId: other.id,
+        sessionId: "",
+        title: tr(langRef.current, "이미 목록에 있는 폴더입니다", "This folder is in the list already"),
+        body: other.name,
+        kind: "error",
+      });
+      return;
+    }
+    await repairWorktrees(picked).catch(() => {});
+    setProjects((prev) =>
+      prev.map((p) => (p.id === projectId ? { ...p, path: picked, name: p.name === folderNameFromPath(p.path) ? folderNameFromPath(picked) : p.name } : p))
+    );
+    refreshProjectGit(projectId, picked);
+    setActiveProjectId(projectId);
+  };
+
   const openAdded = (added: { id: string; added: boolean }) => {
     setActiveProjectId(added.id);
     if (added.added) setModalProjectId(added.id);
@@ -543,11 +585,6 @@ export default function App() {
         delete next[projectId];
         return next;
       });
-      setSecondarySessionByProject((prev) => {
-        const next = { ...prev };
-        delete next[projectId];
-        return next;
-      });
       setProjects((prev) => {
         const remaining = prev.filter((p) => p.id !== projectId);
         if (activeProjectId === projectId) {
@@ -569,19 +606,22 @@ export default function App() {
     ) => {
       const proj = projects.find((p) => p.id === projectId);
       if (!proj) return;
+      // The notice in the project says what to do.
+      if (!(await folders.check(proj))) return setActiveProjectId(projectId);
 
       let cwd = proj.path;
       let worktreePath: string | undefined;
       let worktreeBranch: string | undefined;
       let displayTitle = title;
+      if (options?.beside) ({ cwd, worktreePath, worktreeBranch } = options.beside);
 
       if (options?.isolated) {
         try {
           const wt = await createGitWorktree(proj.path, options.taskName, options.copyEnv ?? true);
-          cwd = wt.path;
+          cwd = wt.folder;
           worktreePath = wt.path;
           worktreeBranch = wt.branch;
-          displayTitle = `${title} · ${wt.name}`;
+          if (options.taskName) displayTitle = `${title} · ${wt.name}`;
           if (wt.copied_env_files && wt.copied_env_files.length > 0) {
             addToast({
               projectId: proj.id,
@@ -618,24 +658,19 @@ export default function App() {
         statusMessage: worktreeBranch ?? null,
       };
       openAsChatRef.current(next);
+      wantedRef.current = options?.pane ?? null;
       setSessions((prev) => [...prev, next]);
       setActiveProjectId(proj.id);
-
-      const currentPrimary = activeSessionByProject[proj.id];
-      const currentSecondary = secondarySessionByProject[proj.id];
-      if (splitByProject[proj.id] && currentPrimary && !currentSecondary) {
-        setSecondarySessionByProject((prev) => ({ ...prev, [proj.id]: id }));
-      } else {
-        setActiveSessionByProject((prev) => ({ ...prev, [proj.id]: id }));
-      }
+      setActiveSessionByProject((prev) => ({ ...prev, [proj.id]: id }));
     },
-    [projects, splitByProject, activeSessionByProject, secondarySessionByProject]
+    [projects]
   );
 
   const launchPreset = useCallback(
-    (projectId: string, preset: PresetLaunchSpec) => {
+    async (projectId: string, preset: PresetLaunchSpec) => {
       const proj = projects.find((p) => p.id === projectId);
       if (!proj) return;
+      if (!(await folders.check(proj))) return setActiveProjectId(projectId);
 
       const now = Date.now();
       const primaryId = `sess-${now}-p-${Math.random().toString(36).slice(2, 5)}`;
@@ -667,8 +702,7 @@ export default function App() {
       setSessions((prev) => [...prev, primarySession, secondarySession]);
       setActiveProjectId(proj.id);
       setActiveSessionByProject((prev) => ({ ...prev, [proj.id]: primaryId }));
-      setSecondarySessionByProject((prev) => ({ ...prev, [proj.id]: secondaryId }));
-      setSplitByProject((prev) => ({ ...prev, [proj.id]: prev[proj.id] ?? "right" }));
+      setSplits((prev) => beside(prev, primaryId, secondaryId, "right", 2));
     },
     [projects]
   );
@@ -679,10 +713,14 @@ export default function App() {
     forgetPlace(sessionId);
     savePin(sessionId, null);
     keepSent(sessionId, []);
-    // Closing one of two panes leaves the other one with the whole space.
-    const second = secondPaneRef.current;
-    const wasSplit = second !== null && visibleIdsRef.current.has(sessionId);
-    const left = wasSplit && second !== sessionId ? second : null;
+    // Closing one of the panes goes on with the one next to it, of whatever project it is.
+    const nextTo = activeIdRef.current === sessionId ? neighbour(panesRef.current, sessionId) : null;
+    const next = sessionsRef.current.find((s) => s.id === nextTo);
+    if (next) {
+      setActiveProjectId(next.projectId);
+      setActiveSessionByProject((map) => ({ ...map, [next.projectId]: next.id }));
+    }
+    setSplits((prev) => without(prev, sessionId));
     setSessions((prev) => {
       const target = prev.find((s) => s.id === sessionId);
       const remaining = prev.filter((s) => s.id !== sessionId);
@@ -690,12 +728,8 @@ export default function App() {
         const projSessions = remaining.filter((s) => s.projectId === target.projectId);
         setActiveSessionByProject((map) =>
           map[target.projectId] === sessionId
-            ? { ...map, [target.projectId]: left ?? projSessions[0]?.id ?? "" }
+            ? { ...map, [target.projectId]: projSessions[0]?.id ?? "" }
             : map
-        );
-        if (wasSplit) setSplitByProject((map) => ({ ...map, [target.projectId]: null }));
-        setSecondarySessionByProject((map) =>
-          map[target.projectId] === sessionId ? { ...map, [target.projectId]: null } : map
         );
       }
       return remaining;
@@ -713,10 +747,110 @@ export default function App() {
       onConfirm: end,
     });
   };
+  const hasWorkspace = (s: TerminalSession) => Boolean(s.worktreePath && s.worktreeBranch && projects.some((p) => p.id === s.projectId));
+  const sharesWorkspace = (s: TerminalSession) => sessions.some((o) => o.id !== s.id && o.worktreePath === s.worktreePath);
+  /** A workspace can't go while another task is at work in it. */
+  const aloneInWorkspace = (s: TerminalSession, then: () => void) => {
+    if (!sharesWorkspace(s)) return then();
+    showNoticeRef.current(
+      tr(settings.language, "이 작업 공간을 쓰는 다른 작업이 있습니다", "Another task uses this workspace"),
+      tr(settings.language, "그 작업을 먼저 닫아 주세요.", "Close that task first."),
+      "error"
+    );
+  };
+  const mergeWorkspace = (s: TerminalSession) =>
+    aloneInWorkspace(s, () =>
+      endTask(s, () => {
+        const project = projects.find((p) => p.id === s.projectId);
+        if (!project) return;
+        const branch = s.worktreeBranch!;
+        let merged = false;
+        void mergeGitWorktree(project.path, s.worktreePath!, branch)
+          .then(async () => {
+            merged = true;
+            closeSession(s.id);
+            await removeGitWorktree(project.path, s.worktreePath!, branch);
+            setGitRefreshTick((n) => n + 1);
+            addToast({
+              projectId: project.id,
+              sessionId: "",
+              title: tr(langRef.current, "독립 작업 병합 완료", "Isolated work merged"),
+              body: tr(langRef.current, `${branch} 병합 완료 (메인 브랜치에 반영되고 작업 공간이 정리되었습니다.)`, `${branch} was merged into the main branch and the workspace was cleaned up.`),
+              kind: "done",
+            });
+          })
+          .catch((err) => {
+            if (merged) setGitRefreshTick((n) => n + 1);
+            addToast({
+              projectId: project.id,
+              sessionId: merged ? "" : s.id,
+              title: merged
+                ? tr(langRef.current, "병합했지만 작업 공간을 지우지 못했습니다", "Merged, but the workspace was not deleted")
+                : tr(langRef.current, "병합 실패", "Merge failed"),
+              body: String(err),
+              kind: "error",
+            });
+          });
+      })
+    );
+  /** End the task and delete its workspace. What was not merged is backed up first. */
+  const endWithWorkspace = (s: TerminalSession) => {
+    const project = projects.find((p) => p.id === s.projectId);
+    closeSession(s.id);
+    if (!project) return;
+    const toast = (title: string, body: string, kind: "done" | "error") => addToast({ projectId: project.id, sessionId: "", title, body, kind });
+    void removeGitWorktree(project.path, s.worktreePath!, s.worktreeBranch!).then(
+      (backedUp) => {
+        setGitRefreshTick((n) => n + 1);
+        if (backedUp)
+          toast(
+            tr(langRef.current, "작업 공간을 지웠습니다", "Workspace deleted"),
+            tr(langRef.current, "병합하지 않은 내용은 기록에 백업했습니다.", "Unmerged changes are backed up in History."),
+            "done"
+          );
+      },
+      (err) => toast(tr(langRef.current, "작업 공간을 지우지 못했습니다", "Workspace not deleted"), String(err), "error")
+    );
+  };
+  const discardWorkspace = (s: TerminalSession) => aloneInWorkspace(s, () => endTask(s, () => endWithWorkspace(s)));
   const requestClose = (sessionId: string) => {
     const session = sessions.find((s) => s.id === sessionId);
-    if (session) endTask(session, () => closeSession(sessionId));
+    if (!session) return;
+    endTask(session, () => void closeWithWorkspace(session));
   };
+  /** Nobody would find the workspace of a closed task again, so it goes too. Nothing is lost without asking. */
+  const closeWithWorkspace = async (s: TerminalSession) => {
+    const project = projects.find((p) => p.id === s.projectId);
+    if (!project || !hasWorkspace(s) || sharesWorkspace(s)) return closeSession(s.id);
+    let left: { unmerged: boolean; ignored: string[] };
+    try {
+      left = await gitWorktreeLeft(project.path, s.worktreePath!);
+    } catch {
+      // Its folder is gone, or Git can't read it: leave it as it is.
+      return closeSession(s.id);
+    }
+    if (!left.unmerged && left.ignored.length === 0) return endWithWorkspace(s);
+    const name = taskName(settings.language, s);
+    const files = left.ignored.slice(0, 3).join(", ") + (left.ignored.length > 3 ? tr(settings.language, ` 외 ${left.ignored.length - 3}개`, ` and ${left.ignored.length - 3} more`) : "");
+    setConfirmation({
+      title: left.unmerged
+        ? tr(settings.language, `${name}에 병합하지 않은 변경이 있습니다`, `${name} has unmerged changes`)
+        : tr(settings.language, `${name} 작업을 닫을까요?`, `Close ${name}?`),
+      body: [
+        left.unmerged && tr(settings.language, "닫으면 변경은 기록에 백업하고 작업 공간은 지웁니다. 프로젝트에 넣으려면 취소하고 병합하기를 누르세요.", "Closing backs the changes up in History and deletes the workspace. To put them into the project, cancel and press Merge."),
+        left.ignored.length > 0 && tr(settings.language, `Git이 무시하는 파일은 백업 없이 함께 지워집니다: ${files}`, `Files that Git ignores are deleted without a backup: ${files}`),
+      ].filter(Boolean).join(" "),
+      action: left.unmerged ? tr(settings.language, "백업하고 닫기", "Back up and close") : tr(settings.language, "닫기", "Close"),
+      onConfirm: () => endWithWorkspace(s),
+    });
+  };
+  const startUpdate = () => {
+    if (!updateInfo) return;
+    void canUpdate()
+      .catch(() => false)
+      .then((can) => (can ? setUpdating(true) : openExternalUrl(DOWNLOAD_PAGE)));
+  };
+
   const requestRemoveProject = (projectId: string) => {
     const running = sessions.filter((s) => s.projectId === projectId).length;
     const name = projects.find((p) => p.id === projectId)?.name ?? "";
@@ -749,7 +883,7 @@ export default function App() {
     void shutdownDaemon().then(() => {
       setSessions([]);
       setActiveSessionByProject({});
-      setSecondarySessionByProject({});
+      setSplits([]);
       setSettingsTab(null);
       addToast({
         projectId: activeProjectId ?? "",
@@ -928,16 +1062,10 @@ export default function App() {
       openAsChatRef.current(next);
       setSessions((prev) => [...prev, next]);
       setActiveProjectId(QUICK_CHAT_PROJECT_ID);
-      const currentPrimary = activeSessionByProject[QUICK_CHAT_PROJECT_ID];
-      const currentSecondary = secondarySessionByProject[QUICK_CHAT_PROJECT_ID];
-      if (splitByProject[QUICK_CHAT_PROJECT_ID] && currentPrimary && !currentSecondary) {
-        setSecondarySessionByProject((prev) => ({ ...prev, [QUICK_CHAT_PROJECT_ID]: id }));
-      } else {
-        setActiveSessionByProject((prev) => ({ ...prev, [QUICK_CHAT_PROJECT_ID]: id }));
-      }
+      setActiveSessionByProject((prev) => ({ ...prev, [QUICK_CHAT_PROJECT_ID]: id }));
       return id;
     },
-    [splitByProject, activeSessionByProject, secondarySessionByProject, quickFolder]
+    [quickFolder]
   );
 
   // Say so once a CLI is ready, and stop looking when its terminal is closed.
@@ -975,30 +1103,30 @@ export default function App() {
       : activeProjectSessions[0]?.id ?? null
     : null;
 
-  const split: SplitSide | null = (activeSessionId && activeWorkspaceId && splitByProject[activeWorkspaceId]) || null;
-  // Null while the second pane still asks which task to show.
-  const savedSecondary = activeWorkspaceId ? secondarySessionByProject[activeWorkspaceId] : null;
-  const effectiveSecondaryId =
-    split && savedSecondary && savedSecondary !== activeSessionId && activeProjectSessions.some((s) => s.id === savedSecondary)
-      ? savedSecondary
-      : null;
-  secondPaneRef.current = effectiveSecondaryId;
+  /** The tasks on screen with the one in front, which may be of other projects. Null when it is alone. */
+  const panes = panesOf(splits, activeSessionId);
+  panesRef.current = panes;
+  activeIdRef.current = activeSessionId;
+  const split: SplitSide | null = panes ? panes.side : null;
+  const grid = panes && panes.ids.length > 2 ? gridOf(panes.ids.length) : null;
 
-  // Bringing the task of the second pane to the front swaps the two, so that both stay on screen.
-  // Remembered for each project, for the other task can also be picked from outside of it.
-  const lastActiveRef = useRef(new Map<string, string | null>());
+  const lastActiveRef = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (!activeWorkspaceId) return;
-    const last = lastActiveRef.current.get(activeWorkspaceId) ?? null;
-    lastActiveRef.current.set(activeWorkspaceId, activeSessionId);
-    if (!split || !last || last === activeSessionId) return;
-    if (savedSecondary !== activeSessionId || !activeProjectSessions.some((s) => s.id === last)) return;
-    setSecondarySessionByProject((prev) => ({ ...prev, [activeWorkspaceId]: last }));
+    const last = lastActiveRef.current;
+    lastActiveRef.current = activeSessionId;
+    if (last === activeSessionId) return;
+    const project = (id: string | null) => sessions.find((s) => s.id === id)?.projectId;
+    const wanted = wantedRef.current;
+    wantedRef.current = null;
+    setSplits((prev) => brought(prev, last, activeSessionId, project(last) === project(activeSessionId), wanted));
   });
+  useEffect(() => {
+    const there = new Set(sessions.map((s) => s.id));
+    setSplits((prev) => pruned(prev, (id) => there.has(id)));
+  }, [sessions]);
 
-  const nextVisible = new Set<string>();
+  const nextVisible = new Set<string>(panes?.ids.filter((id) => id !== null));
   if (activeSessionId) nextVisible.add(activeSessionId);
-  if (effectiveSecondaryId) nextVisible.add(effectiveSecondaryId);
   visibleIdsRef.current = nextVisible;
 
   const handleUrlDetected = useCallback((sessionId: string, url: string) => {
@@ -1031,7 +1159,7 @@ export default function App() {
     activeProject && activeSession?.worktreePath
       ? {
           ...activeProject,
-          path: activeSession.worktreePath,
+          path: activeSession.cwd,
           branch: activeSession.worktreeBranch ?? activeProject.branch,
         }
       : activeProject;
@@ -1056,7 +1184,8 @@ export default function App() {
     sessions.some(
       (s) => (s.status === "working" || s.status === "blocked") && normalizePathKey(s.cwd) === normalizePathKey(path)
     );
-  const openNamed = (path: string, line?: number) => fileTabs.open(path, !line && hasPreview(path) ? "preview" : "edit", line);
+  const openNamed = (path: string, line?: number, outside?: boolean) =>
+    outside ? fileTabs.openOutside(path) : fileTabs.open(path, !line && hasPreview(path) ? "preview" : "edit", line);
   /** New tasks until their CLI can take a message, and whether it asks something before that. */
   const [starting, setStarting] = useState<ReadonlyMap<string, "loading" | "asks">>(new Map());
   const setStart = useCallback((sessionId: string, state: "loading" | "asks" | null) => {
@@ -1119,7 +1248,7 @@ export default function App() {
   }, []);
 
   const dialogOpen =
-    cloneInto !== null || installDialog !== null || renewing || updating || reporting || settingsTab !== null || paletteOpen || modalProjectId !== null || sessionDialog !== null || confirmation !== null;
+    cloneInto !== null || installDialog !== null || renewing || updating || reporting || usageOpen || settingsTab !== null || paletteOpen || modalProjectId !== null || sessionDialog !== null || confirmation !== null;
 
   const git = useGitStatus(inspectedPath, gitRefreshTick, (path, isGitRepo, branch) => {
     // An isolated workspace has its own branch; the sidebar shows the project's.
@@ -1158,7 +1287,7 @@ export default function App() {
   }, [git.path, git.files, gitRefreshTick, noteFiles]);
 
   // An answer without changes is done with once it has been on screen.
-  const onScreen = [activeSessionId, effectiveSecondaryId].filter(Boolean).join("\n");
+  const onScreen = [...nextVisible].join("\n");
   const unseenOnScreen =
     windowFocused && sessions.some((s) => s.unseenSince && onScreen.split("\n").includes(s.id));
   useEffect(() => {
@@ -1212,7 +1341,11 @@ export default function App() {
   const visibleTabs = fileTabs.tabs.filter((t) => t.root === filesRoot);
 
   // 다른 작업을 고르면 파일 대신 그 작업의 터미널을 보여 준다.
-  useEffect(() => showTerminal(), [activeSessionId, showTerminal]);
+  useEffect(() => {
+    if (pressedRef.current === activeSessionId) hideFiles();
+    else showTerminal();
+    pressedRef.current = null;
+  }, [activeSessionId, showTerminal, hideFiles]);
 
   const teamShown = Boolean(activeProject);
   useEffect(() => {
@@ -1267,7 +1400,7 @@ export default function App() {
     );
     const focusedId = pane?.dataset.sessionPane;
     const target =
-      focusedId && (focusedId === activeSessionId || focusedId === effectiveSecondaryId)
+      focusedId && nextVisible.has(focusedId)
         ? focusedId
         : activeSessionId;
     if (target) requestClose(target);
@@ -1338,27 +1471,73 @@ export default function App() {
     setRightOpen(!(rightOpen && rightTab === tab));
   };
   const splitAreaRef = useRef<HTMLElement | null>(null);
-  const newSplit = useStackedSplit(splitAreaRef, split === "right" ? activeWorkspaceId : null, () =>
+  useStackedSplit(splitAreaRef, split === "right" && !grid ? String(panes!.key) : null, () =>
     showNotice(
       tr(settings.language, "너비가 좁아 아래에 나눴습니다", "Split below, as there is little room"),
       tr(settings.language, "넓히면 오른쪽으로 옮겨집니다", "It moves to the right when there is more")
     )
   );
-  const setSplit = (side: SplitSide | null) => {
-    if (!activeWorkspaceId || !activeSessionId) return;
-    newSplit(activeWorkspaceId);
-    setSplitByProject((prev) => ({ ...prev, [activeWorkspaceId]: side }));
-    showTerminal();
-  };
-  const toggleSplit = (side: SplitSide) => setSplit(split === side ? null : side);
-  /** Show a task next to the one in front of its project. */
-  const openBeside = (s: TerminalSession, side: SplitSide) => {
-    if (splitByProject[s.projectId] !== side) newSplit(s.projectId);
+  const bring = (s: Pick<TerminalSession, "id" | "projectId">) => {
     setActiveProjectId(s.projectId);
-    setSecondarySessionByProject((prev) => ({ ...prev, [s.projectId]: s.id }));
-    setSplitByProject((prev) => ({ ...prev, [s.projectId]: side }));
+    setActiveSessionByProject((prev) => ({ ...prev, [s.projectId]: s.id }));
+  };
+  const pressedRef = useRef<string | null>(null);
+  /** A pane that was pressed is not given the keyboard: that would undo what the user is marking in it. */
+  const [pressed, setPressed] = useState<{ id: string; tick: number } | null>(null);
+  const pressPane = (s: TerminalSession) => {
+    if (s.id === activeSessionId) return;
+    pressedRef.current = s.id;
+    setPressed({ id: s.id, tick: focusTick });
+    bring(s);
+  };
+  const most = () => mostPanes(splitAreaRef.current?.clientWidth ?? 0, splitAreaRef.current?.clientHeight ?? 0);
+  const setSplit = (side: SplitSide | null, front = activeSessionId) => {
+    if (!front) return;
+    setSplits((prev) => (side ? splitTo(prev, front, side) : unsplit(prev, front)));
     showTerminal();
   };
+  const toggleSplit = (side: SplitSide) => setSplit(grid || split === side ? null : side);
+  const growTo = (count: number, front = activeSessionId) => {
+    if (!front) return;
+    setSplits((prev) => splitInto(prev, front, count));
+    showTerminal();
+  };
+  /** An agent started in an empty pane works in its own workspace too. The window asks when that leaves out changes. */
+  const startIn = async (pane: number, project: Project, title: string, command?: string) => {
+    const isolated = Boolean(command) && (await canHaveWorktree(project.path).catch(() => false));
+    if (isolated && (await getGitStatus(project.path).catch(() => null))?.files.length !== 0) {
+      setModalStart({ tool: clis.find((c) => c.command === command)?.id ?? null, pane });
+      return setModalProjectId(project.id);
+    }
+    void launchSession(project.id, title, command, undefined, { isolated, pane });
+  };
+  const growToRef = useRef(growTo);
+  growToRef.current = growTo;
+  /** Show a task next to the one in front, of whatever project they are. */
+  const openBeside = (s: TerminalSession, side: SplitSide) => {
+    if (!activeSessionId) return bring(s);
+    const front = activeSessionId;
+    const room = most();
+    setSplits((prev) => beside(prev, front, s.id, side, room));
+    showTerminal();
+  };
+  /** The project of a task, where tasks of several can be next to each other. */
+  const placeName = (s: TerminalSession) =>
+    s.projectId === QUICK_CHAT_PROJECT_ID ? tr(settings.language, "빠른 질문", "Quick Chat") : (projects.find((p) => p.id === s.projectId)?.name ?? "");
+  /** All tasks that one pane can show. One that is on screen already changes places with it. */
+  const paneChoices = (s: TerminalSession): MenuEntry[] =>
+    sessions
+      .filter((o) => o.id !== s.id)
+      .map((o) => ({
+        label: `${placeName(o)} · ${taskLabel(settings.language, o)}`,
+        onSelect: () => {
+          setSplits((prev) => {
+            const now = panesOf(prev, s.id);
+            return now ? putIn(prev, now, now.ids.indexOf(s.id), o.id) : prev;
+          });
+          bring(o);
+        },
+      }));
   const renameSession = (sessionId: string, name: string) => {
     const kept = saveTaskName(sessionId, name);
     setSessions((prev) => prev.map((s) => (s.id === sessionId ? { ...s, name: kept } : s)));
@@ -1389,6 +1568,11 @@ export default function App() {
     moveDraft(s.id, id);
     // The project folder may have to be trusted first.
     if (answerViews.has(s.id)) openAsChatRef.current(next);
+    // It stays where it was on the screen.
+    setSplits((prev) => {
+      const now = panesOf(prev, s.id);
+      return now ? putIn(prev, now, now.ids.indexOf(s.id), id) : prev;
+    });
     closeSession(s.id);
     setSessions((prev) => [...prev, next]);
     setActiveProjectId(projectId);
@@ -1457,21 +1641,48 @@ export default function App() {
     setActiveSessionByProject((prev) => ({ ...prev, [s.projectId]: id }));
     showTerminal();
   };
-  const swapPanes = () => {
-    if (!activeWorkspaceId || !activeSessionId || !effectiveSecondaryId) return;
-    setActiveSessionByProject((prev) => ({ ...prev, [activeWorkspaceId]: effectiveSecondaryId }));
-    setSecondarySessionByProject((prev) => ({ ...prev, [activeWorkspaceId]: activeSessionId }));
+  const swapPanes = (id: string) => setSplits((prev) => swapNext(prev, id));
+  const removePane = (s: TerminalSession) => {
+    const next = sessions.find((o) => o.id === neighbour(panes, s.id));
+    if (next && s.id === activeSessionId) bring(next);
+    setSplits((prev) => without(prev, s.id));
+    showTerminal();
   };
-  const splitMenu = (): MenuEntry[] => [
-    { label: shortcutLabel("split", settings.language), keys: split === "right" ? undefined : shortcutText("split"), disabled: split === "right", onSelect: () => setSplit("right") },
-    { label: shortcutLabel("splitDown", settings.language), keys: split === "down" ? undefined : shortcutText("splitDown"), disabled: split === "down", onSelect: () => setSplit("down") },
-    ...(split
-      ? [{ label: t(settings.language, "closeSplit"), keys: shortcutText(split === "right" ? "split" : "splitDown"), onSelect: () => setSplit(null) }]
-      : []),
-  ];
+  const splitMenu = (front: string | null): MenuEntry[] => {
+    const count = panes?.ids.length ?? 1;
+    const room = most();
+    const side = grid ? null : split;
+    return [
+      ...(grid
+        ? []
+        : [
+            { label: shortcutLabel("split", settings.language), keys: side === "right" ? undefined : shortcutText("split"), disabled: side === "right", onSelect: () => setSplit("right", front) },
+            { label: shortcutLabel("splitDown", settings.language), keys: side === "down" ? undefined : shortcutText("splitDown"), disabled: side === "down", onSelect: () => setSplit("down", front) },
+          ]),
+      ...(count > 1 && count < room ? [{ label: tr(settings.language, "칸 추가", "Add a pane"), onSelect: () => growTo(count + 1, front) }] : []),
+      ...(count < 4 ? [{ label: tr(settings.language, "4칸으로 나누기", "Split into 4"), onSelect: () => growTo(4, front) }] : []),
+      // On a small screen they would be too narrow to read.
+      ...(count < 8 && room === 8 ? [{ label: tr(settings.language, "8칸으로 나누기", "Split into 8"), onSelect: () => growTo(8, front) }] : []),
+      ...(split
+        ? [{ label: t(settings.language, "closeSplit"), keys: shortcutText(side === "down" ? "splitDown" : "split"), onSelect: () => setSplit(null, front) }]
+        : []),
+    ];
+  };
   const paneMenu = (s: TerminalSession): MenuEntry[] => [
-    ...splitMenu(),
-    ...(effectiveSecondaryId ? [{ label: tr(settings.language, "자리 바꾸기", "Swap places"), onSelect: swapPanes }] : []),
+    ...splitMenu(s.id),
+    ...(hasWorkspace(s)
+      ? [
+          { label: tr(settings.language, "병합하기", "Merge"), onSelect: () => mergeWorkspace(s) },
+          { label: tr(settings.language, "작업 공간 정리", "Discard workspace"), onSelect: () => discardWorkspace(s) },
+        ]
+      : []),
+    ...(panes
+      ? [
+          { label: tr(settings.language, "자리 바꾸기", "Swap places"), onSelect: () => swapPanes(s.id) },
+          // The task goes on, only its place on the screen is given up.
+          { label: tr(settings.language, "이 칸 치우기", "Remove this pane"), onSelect: () => removePane(s) },
+        ]
+      : []),
     "line",
     ...(s.projectId === QUICK_CHAT_PROJECT_ID
       ? [{ label: tr(settings.language, "프로젝트로 옮기기", "Move to a project"), disabled: !canMove(s), onSelect: () => setSessionDialog({ kind: "move" as const, id: s.id }) }]
@@ -1484,14 +1695,15 @@ export default function App() {
       : []),
     { label: tr(settings.language, "작업 닫기", "Close task"), onSelect: () => requestClose(s.id) },
   ];
-  const dragSplit = (e: React.PointerEvent<HTMLDivElement>) => {
+  const dragSplit = (e: React.PointerEvent<HTMLDivElement>, rows: boolean | null = null) => {
     if (e.button !== 0) return;
     e.preventDefault();
     const handle = e.currentTarget;
     const area = handle.parentElement!;
     const box = area.getBoundingClientRect();
-    const down = getComputedStyle(area).flexDirection === "column";
-    let now = ratio;
+    const down = rows ?? getComputedStyle(area).flexDirection === "column";
+    const set = rows ? setRowRatio : setRatio;
+    let now = rows ? rowRatio : ratio;
     handle.setPointerCapture(e.pointerId);
     handle.dataset.dragging = "";
     handle.onpointermove = (ev) => {
@@ -1499,14 +1711,24 @@ export default function App() {
       const least = down ? 0 : Math.min(0.5, 240 / box.width);
       const at = down ? (ev.clientY - box.top) / box.height : (ev.clientX - box.left) / box.width;
       now = clampRatio(Math.min(1 - least, Math.max(least, at)));
-      setRatio(now);
+      set(now);
     };
     handle.onlostpointercapture = () => {
       handle.onpointermove = null;
       handle.onlostpointercapture = null;
       delete handle.dataset.dragging;
-      saveRatio(now);
+      (rows ? saveRowRatio : saveRatio)(now);
     };
+  };
+  const paneStyle = (at: number): React.CSSProperties | undefined => {
+    if (!panes || at < 0) return undefined;
+    if (!grid) return { flex: `${at > 0 ? 1 - ratio : ratio} 1 0%` };
+    const { row, column, span } = grid.at(at);
+    return { gridRow: row, gridColumn: `${column} / span ${span}` };
+  };
+  const paneEdges = (at: number) => {
+    const place = grid && at >= 0 ? grid.at(at) : null;
+    return place ? `border-hairline ${place.column > 1 ? "border-l" : ""} ${place.row > 1 ? "border-t" : ""}` : "";
   };
 
   const actions: Record<ShortcutId, () => void> = {
@@ -1608,7 +1830,9 @@ export default function App() {
         activeProjectSessions,
         activeSession,
         activeSessionId,
-        split,
+        split: grid ? "right" : split,
+        mostPanes: most(),
+        growTo: (count) => growToRef.current(count),
         rightOpen,
         rightTab,
         nextQueued,
@@ -1616,6 +1840,7 @@ export default function App() {
         setRightTab,
         setModalProjectId,
         setReporting,
+        openUsage: () => setUsageOpen(true),
         setSettingsTab,
         setActiveProjectId,
         handleAddProject,
@@ -1623,6 +1848,7 @@ export default function App() {
         handleShutdownDaemon,
         updateFirstRun,
         saveCheckpoint,
+        handOver: (id) => setSessionDialog({ kind: "handoff", id }),
         run: (id) => actionsRef.current[id](),
         openSession: (session) => {
           setActiveProjectId(session.projectId);
@@ -1630,7 +1856,7 @@ export default function App() {
           showTerminal();
         },
       }),
-    [settings.language, activeProject, activeSessionId, ownShortcuts, activeSession, split, rightOpen, rightTab, projects, sessions, nextQueued, handleAddProject, startClone, handleShutdownDaemon]
+    [settings.language, activeProject, activeSessionId, ownShortcuts, activeSession, split, paletteOpen, rightOpen, rightTab, projects, sessions, nextQueued, handleAddProject, startClone, handleShutdownDaemon]
   );
 
   const resolvedTheme = resolveTheme(settings.theme);
@@ -1673,12 +1899,7 @@ export default function App() {
         previewUrl={activeProjectUrl}
         rightOpen={rightOpen}
         changedCount={changedCount}
-        onUpdate={() => {
-          if (!updateInfo) return;
-          void canUpdate()
-            .catch(() => false)
-            .then((can) => (can ? setUpdating(true) : openExternalUrl(DOWNLOAD_PAGE)));
-        }}
+        onUpdate={startUpdate}
         onPreview={() => {
           if (activeProject && activeProjectUrl) {
             setPreviewUrlByProject((prev) => ({ ...prev, [activeProject.id]: activeProjectUrl }));
@@ -1701,6 +1922,10 @@ export default function App() {
           lang={settings.language}
           width={leftWidth}
           projects={projects}
+          missing={folders.missing}
+          onFindFolder={(id) => void findFolder(id)}
+          updateInfo={updateInfo}
+          onUpdate={startUpdate}
           activeProjectId={activeProjectId}
           sessions={sessions}
           interrupted={interrupted}
@@ -1717,7 +1942,7 @@ export default function App() {
           onResumeInterrupted={(ids) => void resumeInterrupted(ids)}
           onDismissInterrupted={dismissInterrupted}
           activeSessionId={activeSessionId}
-          secondarySessionId={effectiveSecondaryId}
+          shownIds={onScreen}
           clis={clis}
           newTaskShortcut={shortcutText("newTask")}
           notificationsEnabled={notificationsEnabled}
@@ -1725,6 +1950,7 @@ export default function App() {
           onInstallCli={setInstallDialog}
           showUsage={settings.showUsage}
           usageRefresh={sessions.filter((s) => s.status === "working").length}
+          onOpenUsage={() => setUsageOpen(true)}
           onOpenSettings={() => setSettingsTab(outdated ? "general" : "look")}
           outdated={outdated && sessions.length > 0}
           onRenew={() => setRenewing(true)}
@@ -1822,7 +2048,25 @@ export default function App() {
               onClose={fileTabs.close}
             />
           )}
-          <main ref={splitAreaRef} className={`flex-1 flex min-w-0 min-h-0 relative ${split === "down" ? "flex-col" : split ? "@max-[560px]:flex-col" : ""}`}>
+          {activeProject && folders.missing.has(activeProject.id) && (
+            <FolderMissing
+              lang={settings.language}
+              project={activeProject}
+              onFind={() => void findFolder(activeProject.id)}
+              onRemove={() => requestRemoveProject(activeProject.id)}
+            />
+          )}
+          <main ref={splitAreaRef} data-panes={panes?.ids.length ?? 1}
+            className={`flex-1 min-w-0 min-h-0 relative ${grid ? "grid" : "flex"} ${grid ? "" : split === "down" ? "flex-col" : split ? "@max-[560px]:flex-col" : ""}`}
+            style={
+              grid
+                ? {
+                    gridTemplateColumns: grid.columns === 2 ? `minmax(0, ${ratio}fr) minmax(0, ${1 - ratio}fr)` : `repeat(${grid.columns}, minmax(0, 1fr))`,
+                    gridTemplateRows: `minmax(0, ${rowRatio}fr) minmax(0, ${1 - rowRatio}fr)`,
+                  }
+                : undefined
+            }
+          >
           {!activeWorkspaceId ? (
             <div className="reynr-glow flex-1 flex items-center justify-center p-6 text-zinc-100">
               <div className="max-w-md w-full space-y-5">
@@ -1951,26 +2195,28 @@ export default function App() {
 
           {/* Mount every session across all projects; toggle visibility via CSS so PTYs never die */}
           {sessions.map((s) => {
-            const isPrimary = activeWorkspaceId === s.projectId && s.id === activeSessionId;
-            const isSecondary =
-              activeWorkspaceId === s.projectId && s.id === effectiveSecondaryId;
-            const isVisible = isPrimary || isSecondary;
+            const isPrimary = s.id === activeSessionId;
+            const at = panes?.ids.indexOf(s.id) ?? -1;
+            const isVisible = isPrimary || at >= 0;
+            const isPressed = pressed?.id === s.id && pressed.tick === focusTick;
             // The chat of an agent that has ended stays until the user goes on.
             const cli = replyCli(s.command ?? s.ended?.command);
             const answers = cli !== null && answerViews.has(s.id) && starting.get(s.id) !== "asks";
-            const otherSessions = activeWorkspaceId
-              ? activeProjectSessions.filter((item) => item.id !== activeSessionId)
-              : [];
             return (
               <div
                 key={s.id}
                 data-session-pane={s.id}
-                className={`${
+                data-front={panes && isPrimary ? "" : undefined}
+                className={`relative ${
                   isVisible ? "flex" : "hidden"
-                } flex-1 flex-col min-h-0 ${split ? "min-w-60" : "min-w-0"} ${
-                  isSecondary ? "order-3" : "order-1"
-                }`}
-                style={split && isVisible ? { flex: `${isSecondary ? 1 - ratio : ratio} 1 0%` } : undefined}
+                } flex-1 flex-col min-h-0 ${split && !grid ? "min-w-60" : "min-w-0"} ${
+                  at > 0 ? "order-3" : "order-1"
+                } ${paneEdges(at)}`}
+                style={isVisible ? paneStyle(at) : undefined}
+                // What is in the right panel and in the bar on top goes with the pane that is used.
+                onPointerDownCapture={(e) => e.button === 2 && pressPane(s)}
+                onClickCapture={() => pressPane(s)}
+                onFocusCapture={() => pressPane(s)}
                 onContextMenu={(e) => {
                   if ((e.target as HTMLElement).closest("input, textarea, select")) return;
                   const picked = selectedText();
@@ -1982,6 +2228,7 @@ export default function App() {
                   ]);
                 }}
               >
+                {panes && isPrimary && <span aria-hidden className="absolute inset-x-0 top-0 z-[5] h-0.5 bg-blue-500 pointer-events-none" />}
                 <div
                   className="@container text-zinc-100 min-h-10 py-1.5 shrink-0 pl-3.5 pr-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs"
                   onClick={(e) => {
@@ -1997,7 +2244,7 @@ export default function App() {
                       title={s.title}
                       hasWorktree={Boolean(s.worktreePath)}
                     />
-                    {isSecondary && activeWorkspaceId && otherSessions.length > 1 ? (
+                    {panes && sessions.length > 1 ? (
                       <button
                         type="button"
                         aria-haspopup="menu"
@@ -2005,16 +2252,15 @@ export default function App() {
                         onClick={(e) =>
                           openMenuBelow(
                             e.currentTarget,
-                            otherSessions.map((opt) => ({
-                              label: taskLabel(settings.language, opt),
-                              disabled: opt.id === s.id,
-                              onSelect: () => setSecondarySessionByProject((prev) => ({ ...prev, [activeWorkspaceId]: opt.id })),
-                            }))
+                            paneChoices(s)
                           )
                         }
                         className="min-w-0 -mx-1 px-1 h-6 rounded-md flex items-center gap-1 font-medium hover:bg-zinc-800 transition"
                       >
-                        <span className="truncate">{taskLabel(settings.language, s)}</span>
+                        <span className="truncate">
+                          <span className="font-normal text-zinc-500">{placeName(s)} · </span>
+                          {taskLabel(settings.language, s)}
+                        </span>
                         <ChevronIcon open />
                       </button>
                     ) : (
@@ -2039,7 +2285,7 @@ export default function App() {
                       <LineIcon name="close" className="w-3 h-3" />
                     </button>
                     {s.worktreeBranch && (
-                      <span className="text-zinc-500 font-mono truncate">{s.worktreeBranch}</span>
+                      <span className="text-zinc-500 font-mono truncate @max-[560px]:hidden">{s.worktreeBranch}</span>
                     )}
                   </div>
 
@@ -2089,41 +2335,11 @@ export default function App() {
                         <LineIcon name="phone" />
                       </button>
                     )}
-                    {s.worktreePath && s.worktreeBranch && activeProject && (
+                    {hasWorkspace(s) && (
                       <>
                         <button
                           type="button"
-                          onClick={() => endTask(s, () => {
-                            const wtPath = s.worktreePath!;
-                            const wtBranch = s.worktreeBranch!;
-                            let merged = false;
-                            void mergeGitWorktree(activeProject.path, wtPath, wtBranch)
-                              .then(async () => {
-                                merged = true;
-                                closeSession(s.id);
-                                await removeGitWorktree(activeProject.path, wtPath, wtBranch);
-                                setGitRefreshTick((n) => n + 1);
-                                addToast({
-                                  projectId: activeProject.id,
-                                  sessionId: "",
-                                  title: tr(langRef.current, "독립 작업 병합 완료", "Isolated work merged"),
-                                  body: tr(langRef.current, `${wtBranch} 병합 완료 (메인 브랜치에 반영되고 작업 공간이 정리되었습니다.)`, `${wtBranch} was merged into the main branch and the workspace was cleaned up.`),
-                                  kind: "done",
-                                });
-                              })
-                              .catch((err) => {
-                                if (merged) setGitRefreshTick((n) => n + 1);
-                                addToast({
-                                  projectId: activeProject.id,
-                                  sessionId: merged ? "" : s.id,
-                                  title: merged
-                                    ? tr(langRef.current, "병합했지만 작업 공간을 지우지 못했습니다", "Merged, but the workspace was not deleted")
-                                    : tr(langRef.current, "병합 실패", "Merge failed"),
-                                  body: String(err),
-                                  kind: "error",
-                                });
-                              });
-                          })}
+                          onClick={() => mergeWorkspace(s)}
                           className="reynr-btn-soft"
                           title={tr(settings.language, "병합 전 자동 백업 후 메인 브랜치에 병합하고 작업 공간을 정리합니다", "Back up, merge into the main branch, and clean up the workspace")}
                         >
@@ -2131,38 +2347,19 @@ export default function App() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => endTask(s, () => {
-                            const wtPath = s.worktreePath!;
-                            const wtBranch = s.worktreeBranch!;
-                            closeSession(s.id);
-                            const toast = (title: string, body: string, kind: "done" | "error") => {
-                              addToast({ projectId: activeProject.id, sessionId: "", title, body, kind });
-                            };
-                            void removeGitWorktree(activeProject.path, wtPath, wtBranch).then(
-                              (backedUp) => {
-                                setGitRefreshTick((n) => n + 1);
-                                if (backedUp)
-                                  toast(
-                                    tr(langRef.current, "작업 공간을 지웠습니다", "Workspace deleted"),
-                                    tr(langRef.current, "병합하지 않은 내용은 기록에 백업했습니다.", "Unmerged changes are backed up in History."),
-                                    "done"
-                                  );
-                              },
-                              (err) => toast(tr(langRef.current, "작업 공간을 지우지 못했습니다", "Workspace not deleted"), String(err), "error")
-                            );
-                          })}
-                          className="reynr-icon-btn"
+                          onClick={() => discardWorkspace(s)}
+                          className="reynr-icon-btn @max-[560px]:hidden!"
                           title={tr(settings.language, "병합하지 않고 이 독립 작업 공간을 지웁니다. 바뀐 내용은 기록에 백업합니다", "Delete this isolated workspace without merging. Its changes are backed up in History")}
                         >
                           {tr(settings.language, "정리", "Discard")}
                         </button>
                       </>
                     )}
-                    {isSecondary && activeWorkspaceId && activeSessionId && (
+                    {at > 0 && !grid && (
                       <>
                         <button
                           type="button"
-                          onClick={swapPanes}
+                          onClick={() => swapPanes(s.id)}
                           className="reynr-icon-btn @max-[420px]:hidden!"
                           title={tr(settings.language, "자리 바꾸기", "Swap places")}
                         >
@@ -2172,14 +2369,14 @@ export default function App() {
                     )}
                     <button
                       type="button"
-                      onClick={(e) => openMenuBelow(e.currentTarget, splitMenu())}
+                      onClick={(e) => openMenuBelow(e.currentTarget, splitMenu(s.id))}
                       className={`reynr-icon-btn ${split ? "@max-[290px]:hidden!" : ""}`}
                       data-on={split !== null}
                       aria-haspopup="menu"
                       aria-label={t(settings.language, "splitView")}
                       title={tr(settings.language, "화면 나누기", "Split view")}
                     >
-                      <LineIcon name={split === "down" ? "splitDown" : "split"} />
+                      <LineIcon name={split === "down" && !grid ? "splitDown" : "split"} />
                     </button>
                   </div>
                 </div>
@@ -2208,9 +2405,9 @@ export default function App() {
                   lang={settings.language}
                   onOpenFile={openNamed}
                   visible={isVisible}
-                  layoutKey={`${split}-${rightOpen}-${rightTab}-${effectiveSecondaryId ?? ""}`}
+                  layoutKey={`${split}-${rightOpen}-${rightTab}-${panes?.ids.join() ?? ""}`}
                   focusRequest={
-                    s.id === activeSessionId && isVisible && !answers && !fileTabs.active && !dialogOpen
+                    s.id === activeSessionId && isVisible && !answers && !fileTabs.active && !dialogOpen && !isPressed
                       ? focusTick
                       : null
                   }
@@ -2250,11 +2447,13 @@ export default function App() {
                       sessionId={s.id}
                       cli={cli}
                       cwd={s.cwd}
+                      project={projects.find((p) => p.id === s.projectId)?.name ?? null}
+                      git={git.path === s.cwd ? { branch: git.isRepo ? git.branch : null, changed: git.files.length } : null}
                       status={s.status}
                       statusMessage={s.statusMessage ?? undefined}
                       agentBusy={isFolderBusy(s.cwd)}
                       jump={jump?.sessionId === s.id ? jump : null}
-                      focusRequest={s.id === activeSessionId && !fileTabs.active && !dialogOpen ? focusTick : null}
+                      focusRequest={s.id === activeSessionId && !fileTabs.active && !dialogOpen && !isPressed ? focusTick : null}
                       scale={fontSize / DEFAULT_SETTINGS.fontSize}
                       fresh={untouched.current.has(s.id)}
                       onTaken={() => setStart(s.id, null)}
@@ -2286,11 +2485,41 @@ export default function App() {
             );
           })}
 
-          {split && (
+          {grid && (
+            <>
+              {grid.columns === 2 && (
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  onPointerDown={(e) => dragSplit(e, false)}
+                  onDoubleClick={() => {
+                    setRatio(0.5);
+                    saveRatio(0.5);
+                  }}
+                  title={tr(settings.language, "끌어서 크기 조절 (두 번 누르면 반반)", "Drag to resize (double-click for equal halves)")}
+                  className="reynr-divider reynr-divider-grid"
+                  style={{ left: `${ratio * 100}%`, top: 0, width: 1, height: panes!.ids.length === 3 ? `${rowRatio * 100}%` : "100%" }}
+                />
+              )}
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                onPointerDown={(e) => dragSplit(e, true)}
+                onDoubleClick={() => {
+                  setRowRatio(0.5);
+                  saveRowRatio(0.5);
+                }}
+                title={tr(settings.language, "끌어서 크기 조절 (두 번 누르면 반반)", "Drag to resize (double-click for equal halves)")}
+                className="reynr-divider reynr-divider-down reynr-divider-grid"
+                style={{ top: `${rowRatio * 100}%`, left: 0, height: 1, width: "100%" }}
+              />
+            </>
+          )}
+          {split && !grid && (
             <div
               role="separator"
               aria-orientation={split === "down" ? "horizontal" : "vertical"}
-              onPointerDown={dragSplit}
+              onPointerDown={(e) => dragSplit(e)}
               onDoubleClick={() => {
                 setRatio(0.5);
                 saveRatio(0.5);
@@ -2300,32 +2529,51 @@ export default function App() {
             />
           )}
 
-          {/* The second pane asks what to show in it. */}
-          {split && !effectiveSecondaryId && (
+          {/* An empty pane asks what to show in it. */}
+          {panes?.ids.map((id, at) => id === null && (
             <div
-              className="order-3 flex flex-col min-w-60 min-h-0 text-zinc-100"
-              style={{ flex: `${1 - ratio} 1 0%` }}
-              onContextMenu={(e) => openMenu(e, splitMenu())}
+              key={`empty-${at}`}
+              data-empty-pane={at}
+              className={`order-3 flex flex-col min-h-0 text-zinc-100 ${grid ? "min-w-0" : "min-w-60"} ${paneEdges(at)}`}
+              style={paneStyle(at)}
+              onContextMenu={(e) => openMenu(e, splitMenu(activeSessionId))}
             >
               <div className="min-h-10 shrink-0 pl-3.5 pr-2 flex items-center justify-end text-xs">
-                <button type="button" onClick={() => setSplit(null)} className="reynr-icon-btn">
-                  {t(settings.language, "closeSplit")}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const now = panes;
+                    setSplits((prev) => (prev.includes(now) ? withoutPane(prev, now, at) : prev));
+                    focusTerminal();
+                  }}
+                  className="reynr-icon-btn"
+                >
+                  {grid ? tr(settings.language, "이 칸 치우기", "Remove this pane") : t(settings.language, "closeSplit")}
                 </button>
               </div>
               <div className="flex-1 min-h-0 overflow-y-auto px-6 pb-6 flex">
                 <div className="m-auto w-full max-w-xs">
                   <h2 className="px-2.5 mb-2 text-[13px] font-medium">{t(settings.language, "pickSecondaryHint")}</h2>
-                  {activeProjectSessions
-                    .filter((s) => s.id !== activeSessionId)
+                  {/* Those of the project in front first. */}
+                  {sessions
+                    .filter((s) => !panes.ids.includes(s.id))
+                    .sort((a, b) => Number(b.projectId === activeWorkspaceId) - Number(a.projectId === activeWorkspaceId))
                     .map((s) => (
                       <button
                         key={s.id}
                         type="button"
-                        onClick={() => openBeside(s, split)}
+                        onClick={() => {
+                          setSplits((prev) => putIn(prev, prev.find((p) => p.key === panes.key) ?? panes, at, s.id));
+                          bring(s);
+                          showTerminal();
+                        }}
                         className="w-full h-8 px-2.5 rounded-lg flex items-center gap-2 text-left text-[13px] text-zinc-200 hover:bg-zinc-800 transition"
                       >
                         <SessionKindIcon command={s.command} title={s.title} hasWorktree={Boolean(s.worktreePath)} />
-                        <span className="flex-1 truncate">{taskLabel(settings.language, s)}</span>
+                        <span className="flex-1 truncate">
+                          <span className="text-zinc-500">{placeName(s)} · </span>
+                          {taskLabel(settings.language, s)}
+                        </span>
                         <StatusMark status={s.status} lang={settings.language} unknown={isStatusUnknown(s)} />
                       </button>
                     ))}
@@ -2337,9 +2585,11 @@ export default function App() {
                     <button
                       key={title}
                       type="button"
-                      onClick={() =>
-                        activeProject ? void launchSession(activeProject.id, title, command) : void launchQuickChat(title, command)
-                      }
+                      onClick={() => {
+                        if (activeProject) return void startIn(at, activeProject, title, command);
+                        wantedRef.current = at;
+                        void launchQuickChat(title, command);
+                      }}
                       className="w-full h-8 px-2.5 rounded-lg flex items-center gap-2 text-left text-[13px] text-zinc-200 hover:bg-zinc-800 transition"
                     >
                       <SessionKindIcon command={command} />
@@ -2350,7 +2600,7 @@ export default function App() {
                 </div>
               </div>
             </div>
-          )}
+          ))}
             {/* Open files cover the terminals, which keep running and keep their size underneath. */}
             {fileTabs.tabs.length > 0 && (
               <div
@@ -2374,6 +2624,14 @@ export default function App() {
                         onName={(at, from) => void followName(at, from)}
                         backTo={fileTabs.backTo}
                         onBack={fileTabs.back}
+                      />
+                    ) : tab.outside ? (
+                      <OutsideDocumentPane
+                        key={tab.id}
+                        lang={settings.language}
+                        tab={tab}
+                        visible={tab.id === fileTabs.active?.id}
+                        onOpen={fileTabs.openOutside}
                       />
                     ) : isImage(tab.path) ? (
                       <ImageTabPane
@@ -2555,6 +2813,14 @@ export default function App() {
                   projectId={activeProject.id}
                   sessions={activeProjectSessions}
                   collab={collabIds.includes(activeProject.id)}
+                  agent={activeSession && replyCli(activeSession.command) ? activeSession : null}
+                  other={(clis.find((c) => c.installed && c.id !== activeSession?.command) ?? clis.find((c) => c.installed))?.name ?? "Codex CLI"}
+                  onHandOver={(id) => setSessionDialog({ kind: "handoff", id })}
+                  onWrite={(id, text) => {
+                    showAnswers(id, true);
+                    showTerminal();
+                    writeMessage(id, text);
+                  }}
                   onCollab={(on) => setProjectCollab(activeProject.id, on)}
                   onOpenSession={(id) => {
                     setActiveSessionByProject((prev) => ({ ...prev, [activeProject.id]: id }));
@@ -2602,7 +2868,7 @@ export default function App() {
                   onSendToAgent={(prompt) =>
                     sendToActiveAgent(prompt, tr(settings.language, "에이전트에 전달됨", "Sent to agent"))
                   }
-                  activePath={fileTabs.active?.path ?? null}
+                  activePath={fileTabs.active?.outside ? null : (fileTabs.active?.path ?? null)}
                   onOpenFile={openNamed}
                 />
               ) : rightTab === "history" && inspectedProject && git.isRepo ? (
@@ -2652,7 +2918,7 @@ export default function App() {
                   onSendFeedback={(prompt) =>
                     sendToActiveAgent(prompt, tr(settings.language, "의견 전송됨", "Comments sent"))
                   }
-                  activePath={fileTabs.active?.checkpoint ? null : (fileTabs.active?.path ?? null)}
+                  activePath={fileTabs.active?.checkpoint || fileTabs.active?.outside ? null : (fileTabs.active?.path ?? null)}
                   onOpenDiff={(path, line) => fileTabs.open(path, "diff", line)}
                   onCrossReview={(prompt) => {
                     if (!activeProject || !reviewerCli) return;
@@ -2663,22 +2929,21 @@ export default function App() {
                         (!reviewRole?.model || s.modelArgs?.includes(reviewRole.model))
                     );
                     if (existingReviewer) {
-                      setSecondarySessionByProject((prev) => ({
-                        ...prev,
-                        [activeProject.id]: existingReviewer.id,
-                      }));
-                      setSplitByProject((prev) => ({ ...prev, [activeProject.id]: prev[activeProject.id] ?? "right" }));
+                      openBeside(existingReviewer, split ?? "right");
                       sendPrompt(existingReviewer.id, prompt);
                     } else {
                       // The reviewer comes to the front with the reviewed task beside it.
-                      setSecondarySessionByProject((prev) => ({ ...prev, [activeProject.id]: activeSessionId }));
-                      setSplitByProject((prev) => ({ ...prev, [activeProject.id]: prev[activeProject.id] ?? "right" }));
+                      if (activeSessionId && (panes?.ids.length ?? 1) < most()) growTo((panes?.ids.length ?? 1) + 1);
                       launchSession(
                         activeProject.id,
                         `${reviewerCli.name} (${tr(langRef.current, "리뷰", "Review")})`,
                         reviewerCli.command,
                         `${prompt}\r`,
-                        reviewRole && { modelArgs: modelArgs(reviewRole) }
+                        {
+                          modelArgs: reviewRole && modelArgs(reviewRole),
+                          // It reads what the reviewed task changed, so it works in the same folder.
+                          beside: activeSession ?? undefined,
+                        }
                       );
                     }
                   }}
@@ -2707,10 +2972,14 @@ export default function App() {
           setModalProjectId(null);
           setInstallDialog(id);
         }}
-        onClose={() => setModalProjectId(null)}
+        tool={modalStart?.tool ?? null}
+        onClose={() => {
+          setModalProjectId(null);
+          setModalStart(null);
+        }}
         onLaunch={(title, command, initialInput, options) => {
           if (modalProject) {
-            void launchSession(modalProject.id, title, command, initialInput, options);
+            void launchSession(modalProject.id, title, command, initialInput, { ...options, pane: modalStart?.pane });
           }
         }}
         onLaunchPreset={(preset) => {
@@ -2759,7 +3028,7 @@ export default function App() {
         />
       )}
       {dialogSession && sessionDialog?.kind === "remote" && (
-        <RemoteDialog lang={settings.language} session={dialogSession} onClose={closeSessionDialog} onFailed={(err) => showNotice(tr(settings.language, "보내지 못했습니다", "Not sent"), err, "error")} />
+        <RemoteDialog lang={settings.language} session={dialogSession} works={() => sessionsRef.current.find((s) => s.id === dialogSession.id)?.status === "working"} onClose={closeSessionDialog} onFailed={(err) => showNotice(tr(settings.language, "보내지 못했습니다", "Not sent"), err, "error")} />
       )}
 
       {/* Command Palette (⌘K / Ctrl+K) */}
@@ -2826,6 +3095,14 @@ export default function App() {
       )}
       {updating && updateInfo && (
         <UpdateDialog lang={settings.language} info={updateInfo} sessions={sessions} onClose={() => setUpdating(false)} />
+      )}
+      {usageOpen && (
+        <UsageWindow
+          lang={settings.language}
+          refresh={sessions.filter((s) => s.status === "working").length}
+          copilots={sessions.filter((s) => replyCli(s.command) === "copilot").map((s) => s.id)}
+          onClose={() => setUsageOpen(false)}
+        />
       )}
       {reporting && <ReportDialog lang={settings.language} onClose={() => setReporting(false)} />}
       {renewing && (

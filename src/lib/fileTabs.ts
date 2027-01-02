@@ -26,6 +26,8 @@ export interface FileTab {
   /** Line to jump to; `seq` makes a repeated jump to the same line count. */
   jump: { line: number; seq: number } | null;
   checkpoint?: CheckpointCompare;
+  /** A document that is not in the project; `path` is its whole path. It can only be looked at. */
+  outside?: boolean;
 }
 
 export const MAX_FILE_TABS = 10;
@@ -80,7 +82,7 @@ export function pruneTabs(tabs: FileTab[], activeId: string, limit = MAX_FILE_TA
 
 export function openTab(
   tabs: FileTab[],
-  file: { root: string; path: string; view: FileView; line?: number; checkpoint?: CheckpointCompare },
+  file: { root: string; path: string; view: FileView; line?: number; checkpoint?: CheckpointCompare; outside?: boolean },
   now: number
 ): FileTab[] {
   const id = fileTabId(file.root, file.path, file.checkpoint);
@@ -100,6 +102,7 @@ export function openTab(
     usedAt: now,
     jump,
     checkpoint: file.checkpoint,
+    outside: file.outside,
   };
   return pruneTabs([...tabs, tab], id);
 }

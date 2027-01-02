@@ -25,7 +25,7 @@ fn guide() -> String {
         format!("{cmd} list: who is there and what they are doing."),
         format!("{cmd} read ID: the last answer of another agent."),
         format!("{cmd} send ID MESSAGE: ask another agent."),
-        format!("{cmd} start WHO MESSAGE: start a new agent, where WHO is claude, codex, copilot, omp or a role shown by list."),
+        format!("{cmd} start WHO MESSAGE: start a new agent, where WHO is claude, codex, copilot, omp, agy or a role shown by list."),
         "Add --isolated after start to give it its own copy of the last commit, so that several agents can edit files at once.".into(),
         format!("{cmd} notes: what all agents of this project should know. Read them before larger work."),
         format!("{cmd} note TEXT: save a short decision the others need. Never put secrets there."),
@@ -50,6 +50,11 @@ pub fn claude_dir() -> Option<PathBuf> {
         Some(dir) => Some(dir),
         None => Some(home()?.join(".claude")),
     }
+}
+
+/// Where Antigravity CLI keeps its settings and conversations.
+pub fn agy_dir() -> Option<PathBuf> {
+    Some(home()?.join(".gemini").join("antigravity-cli"))
 }
 
 /// Settings that put `reynr usage` where the user's status line is. It runs theirs in turn.
@@ -135,6 +140,28 @@ pub fn extras(command: Option<&str>, collab: bool, usage: bool) -> Extras {
                 } else {
                     extras.args.push("\"$REYNR_GUIDE\"".into());
                     extras.env.push(("REYNR_GUIDE".into(), value));
+                }
+            }
+        }
+        Some("agy") => {
+            // It reads AGENTS.md of every folder it is given.
+            if guide_saved {
+                extras.args.extend(["--add-dir".into(), shown("guide")]);
+                extras.guided = true;
+            }
+            let own = agy_dir().and_then(|d| read_json(&d.join("settings.json")));
+            let own = own.as_ref().and_then(|s| s.get("statusLine"));
+            let bin = if cfg!(windows) { shown("bin/reynr.cmd").replace('\\', "/") } else { shown("bin/reynr") };
+            // The same line also tells which conversation is open.
+            if usage && (!cfg!(windows) || (own.is_none() && !bin.contains(' '))) {
+                let mut settings = usage_settings(own, &format!("{bin} usage"));
+                if own.is_none() {
+                    // Ours writes nothing, so the built-in line stays.
+                    settings["statusLine"]["stack_with_default"] = json!(true);
+                }
+                let file = endpoint_file_path().with_file_name("agy.json");
+                if write_private(&file, &settings.to_string()).is_ok() {
+                    extras.args.extend(["--settings".into(), shown("agy.json")]);
                 }
             }
         }

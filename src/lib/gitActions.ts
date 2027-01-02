@@ -30,8 +30,22 @@ export interface GitPreview {
 }
 export type GitUndo = Record<string, unknown>;
 
-export const runGitAction = (projectDir: string, action: GitAction) =>
-  invoke<{ doing: Doing | null; undo: GitUndo | null }>("git_act", { projectDir, action });
+export const runGitAction = async (projectDir: string, action: GitAction) => {
+  if (action.kind === "fetch" || action.kind === "pull" || action.kind === "push") await afterLook(projectDir);
+  return invoke<{ doing: Doing | null; undo: GitUndo | null }>("git_act", { projectDir, action });
+};
+const LOOK_MS = 60_000;
+const looked = new Map<string, { at: number; done: Promise<void> }>();
+/** New branches and commits on the remote, at most once a minute. Null when that was done just now. */
+export function lookAtRemote(projectDir: string): Promise<void> | null {
+  if (Date.now() - (looked.get(projectDir)?.at ?? 0) < LOOK_MS) return null;
+  const done = invoke<void>("git_look", { projectDir });
+  looked.set(projectDir, { at: Date.now(), done });
+  return done;
+}
+/** Git refuses to fetch twice at once. A remote that does not answer holds nothing up for long. */
+const afterLook = (projectDir: string) =>
+  Promise.race([looked.get(projectDir)?.done.catch(() => {}), new Promise((done) => setTimeout(done, 10_000))]);
 export const previewGitAction = (projectDir: string, action: GitAction) => invoke<GitPreview>("git_act_preview", { projectDir, action });
 export const undoGitAction = (projectDir: string, undo: GitUndo) => invoke<void>("git_act_undo", { projectDir, undo });
 
@@ -83,11 +97,26 @@ interface Around {
   local: Set<string>;
 }
 
+/** `origin/fix` is `fix` here. */
+const ownName = (remote: string) => remote.slice(remote.indexOf("/") + 1);
+
+/** Why a branch can't be switched to. */
+export function branchNote(branch: GitBranch, all: GitBranches, lang: UiLanguage): string | null {
+  const own = branch.kind === "remote" ? ownName(branch.name) : branch.name;
+  const folder = all.folders.find((f) => f.branch === own);
+  if (!folder) return null;
+  return folder.root === all.root ? tr(lang, `지금 ${own} 브랜치에 있습니다`, `You are on ${own} now`) : tr(lang, `${own} 브랜치는 다른 작업 공간에서 쓰고 있습니다`, `${own} is in use in another workspace`);
+}
+
 function ofBranch({ name, remote, mine }: { name: string; remote: boolean; mine: boolean }, { current, into, open, local }: Around, lang: UiLanguage) {
   const go: Choice[] = [];
   const join: Choice[] = [];
   const manage: Choice[] = [];
-  if (remote ? !local.has(name.slice(name.indexOf("/") + 1)) : !open.has(name))
+  const own = ownName(name);
+  // Theirs is here already under its own name, and that is the one to work in.
+  if (remote && local.has(own)) {
+    if (!open.has(own)) go.push({ does: "run", label: tr(lang, `${own} 브랜치로 이동`, `Switch to ${own}`), short: tr(lang, `내 ${own} 브랜치로 이동`, `Switch to local ${own}`), action: { kind: "switch", name: own, remote: false } });
+  } else if (remote || !open.has(name))
     go.push({ does: "run", label: tr(lang, `${name} 브랜치로 이동`, `Switch to ${name}`), short: tr(lang, "이 브랜치로 이동", "Switch to it"), action: { kind: "switch", name, remote } });
   if (!mine) {
     const target = `refs/${remote ? "remotes" : "heads"}/${name}`;
@@ -130,7 +159,8 @@ export function choicesFor(graph: GitGraph, commit: GraphCommit, lang: UiLanguag
   const manage: Choice[] = [];
   for (const { name, kind } of branches) {
     const of = ofBranch({ name, remote: kind === "remote", mine }, { current, into, open, local }, lang);
-    go.push(...of.go);
+    // A branch and the remote one it follows are often at the same commit.
+    go.push(...of.go.filter((c) => !go.some((x) => x.label === c.label)));
     join.push(...of.join);
     manage.push(...of.manage);
   }

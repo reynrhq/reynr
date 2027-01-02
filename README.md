@@ -4,7 +4,7 @@
 
 **Undo one AI task. Keep all the others.**
 
-Run Claude Code, Codex, Copilot and omp side by side, in their real terminals or as a chat, see what every task changed, and take back only the one you don't want. Free and open source, for macOS and Windows.
+Run Claude Code, Codex, Copilot, omp and Antigravity side by side, in their real terminals or as a chat, see what every task changed, and take back only the one you don't want. Free and open source, for macOS and Windows.
 
 **[Download](https://reynr.dev/download/)** · [Website](https://reynr.dev) · [Docs](https://reynr.dev/docs/)
 
@@ -12,7 +12,7 @@ Run Claude Code, Codex, Copilot and omp side by side, in their real terminals or
 
 ![Reynr with the tasks of a project on the left, a Claude Code chat in the middle and the history with "Undo only this task" on the right](site/img/en-hero.webp)
 
-> **한국어:** Claude Code, Codex, Copilot, omp에 일을 맡기고, 작업마다 바뀐 것을 확인하고, 마음에 안 드는 작업만 되돌리는 데스크톱 앱입니다. 앱과 [홈페이지](https://reynr.dev), [설명서](https://reynr.dev/docs/)를 모두 한국어로 볼 수 있습니다. Windows와 Codex, Copilot, omp는 아직 시험 중입니다.
+> **한국어:** Claude Code, Codex, Copilot, omp, Antigravity에 일을 맡기고, 작업마다 바뀐 것을 확인하고, 마음에 안 드는 작업만 되돌리는 데스크톱 앱입니다. 앱과 [홈페이지](https://reynr.dev), [설명서](https://reynr.dev/docs/)를 모두 한국어로 볼 수 있습니다. Windows와 Codex, Copilot, omp, Antigravity는 아직 시험 중입니다.
 
 ## What it does
 
@@ -32,18 +32,19 @@ Run Claude Code, Codex, Copilot and omp side by side, in their real terminals or
 - **Several projects and agents in one window.** Tasks waiting for you come first, with notifications. Drag projects and tasks into your own order.
 - **Split right or down.** Watch two tasks at once and drag the line between them to resize. Right-click almost anything for more.
 - **Work goes on when you close the window.** After a reboot, reopen interrupted tasks in the same folders.
-- **Subscription usage.** See how much of each plan you have used, as Claude Code, Codex, Copilot and omp report it.
+- **Subscription usage.** See how much of each plan you have used, as Claude Code, Codex, Copilot, omp and Antigravity report it.
 - **Get a project from GitHub.** Paste the address of a repository and start working in it, with the Git login you already have.
-- **Isolated workspaces.** Give a task its own branch and folder, with your `.env` files copied in.
+- **Isolated workspaces.** Each new AI task gets its own branch and folder, with your `.env` files copied in. Turn it off when you start a task.
+- **Up to eight panes.** Tasks of different projects and quick questions next to each other.
 - **Preview.** See your `localhost` page beside the agent and point at what to change.
 
 Korean and English, seven colour themes, and [keyboard shortcuts](https://reynr.dev/docs/shortcuts/) you can change. The [docs](https://reynr.dev/docs/) cover the rest.
 
 ## Install
 
-You need **Git 2.38 or later** and an account with **Claude Code, Codex or Copilot**, or a set-up **[omp](https://github.com/can1357/oh-my-pi)**. If you have no CLI yet, Reynr can install one for you (npm is needed for all but omp).
+You need **Git 2.38 or later** and an account with **Claude Code, Codex, Copilot or Antigravity**, or a set-up **[omp](https://github.com/can1357/oh-my-pi)**. If you have no CLI yet, Reynr can install one for you (npm is needed for all but omp and Antigravity).
 
-> **In testing:** Windows, Codex, Copilot and omp are still in testing. macOS and Claude Code are checked first. Please [report](https://github.com/reynrhq/reynr/issues) what does not work.
+> **In testing:** Windows, Codex, Copilot, omp and Antigravity are still in testing. macOS and Claude Code are checked first. Please [report](https://github.com/reynrhq/reynr/issues) what does not work.
 
 **[Download for macOS or Windows](https://reynr.dev/download/)**, or use Homebrew on macOS:
 

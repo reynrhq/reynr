@@ -84,6 +84,34 @@ function messages(r) {
   ];
 }
 
+/** What the user said last in Antigravity, which wraps it and adds notes of its own, and where that stands. */
+function ownWords(r) {
+  const said = (c) => (c.parts ?? []).filter((p) => p.text && !p.thought).map((p) => p.text).join(" ");
+  const own = (t) => strip([...t.matchAll(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/g)].at(-1)?.[1] ?? "");
+  const contents = r.contents ?? [];
+  const at = contents.findLastIndex((c) => c.role === "user" && own(said(c)));
+  return { contents, at, last: at < 0 ? strip(contents.map(said).at(-1) ?? "") : own(said(contents[at])) };
+}
+/** What "ASK:one;;" and "ASK:many;;" make Antigravity ask. */
+const ASKS = {
+  one: { question: "어떤 작업을 할까요?", options: ["버그 고치기", "새 기능", "문서 정리"] },
+  many: { question: "무엇을 할까요?", options: ["테스트", "문서", "정리"], is_multi_select: true },
+};
+/** The Gemini API, for Antigravity: each event is a whole part of the answer. */
+function gemini(r) {
+  const { contents, at, last } = ownWords(r);
+  const names = (r.tools ?? []).flatMap((t) => t.functionDeclarations ?? []).map((f) => f.name);
+  const step = contents.slice(at + 1).flatMap((c) => c.parts ?? []).filter((p) => p.functionResponse).length;
+  const runs = [...last.matchAll(/RUN:(.*?);;/g)].map((m) => m[1]);
+  const tool = names.includes("run_command");
+  const call = (command) => ({ functionCall: { name: "run_command", args: { CommandLine: command, WaitMsBeforeAsync: 10000, toolSummary: "Run a command" } } });
+  // "CHANGE:<path>|<text>|<new text>;;" changes a file, "ASK:one;;" asks the user.
+  const change = /CHANGE:(.*?)\|(.*?)\|(.*?);;/.exec(last), ask = ASKS[/ASK:(\w+);;/.exec(last)?.[1]];
+  const other = change ? { name: "edit_file", args: { Path: change[1], Target: change[2], Replacement: change[3] } } : ask && { name: "ask_question", args: { questions: [ask] } };
+  const parts = tool && step < runs.length ? [call(runs[step])] : other && names.includes(other.name) && step === 0 ? [{ functionCall: other }] : [{ text: reply(last) }];
+  return [{ candidates: [{ content: { role: "model", parts }, finishReason: "STOP", index: 0 }], usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 }, modelVersion: "gemini" }];
+}
+
 export function startFakeModels(port, log) {
   const server = http.createServer((req, res) => {
     const chunks = [];
@@ -97,8 +125,19 @@ export function startFakeModels(port, log) {
         return json({ data: [], models: [] });
       }
       const path = req.url.split("?")[0];
-      const tools = (r.tools ?? []).map((t) => t.name).join();
-      appendFileSync(log, `${path} [${tools.slice(0, 160)}] ${JSON.stringify(r.messages ?? r.input ?? "").slice(-1500)}\n`);
+      const google = /:(stream)?[gG]enerateContent$/.exec(path);
+      const tools = (google ? (r.tools ?? []).flatMap((t) => t.functionDeclarations ?? []) : (r.tools ?? [])).map((t) => t.name).join();
+      const pictures = google ? (r.contents ?? []).flatMap((c) => c.parts ?? []).filter((p) => p.inlineData).length : 0;
+      appendFileSync(log, `${path} [${tools.slice(0, 160)}]${pictures ? ` pictures:${pictures}` : ""} ${JSON.stringify(r.messages ?? r.input ?? r.contents ?? "").slice(-1500)}\n`);
+      if (google) {
+        const events = gemini(r);
+        const answer = JSON.stringify(events);
+        if (answer.includes("functionCall")) await new Promise((r) => setTimeout(r, 1500));
+        if (/ANSWER<[^"]*SLOW/.test(answer)) await new Promise((r) => setTimeout(r, 6000));
+        if (!google[1]) return json(events[0]);
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        return res.end(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""));
+      }
       const events = path.endsWith("responses")
         ? responses(r)
         : path.endsWith("messages")

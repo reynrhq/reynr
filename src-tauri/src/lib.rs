@@ -22,6 +22,7 @@ mod osc;
 mod pty;
 mod replies;
 mod report;
+mod spending;
 mod symbols;
 mod update;
 mod usage;
@@ -269,6 +270,7 @@ pub fn run() {
             graph::git_graph,
             graph::git_branches,
             gitops::git_act,
+            gitops::git_look,
             gitops::git_act_preview,
             gitops::git_act_undo,
             git::git_checkpoint_changes,
@@ -276,7 +278,9 @@ pub fn run() {
             git::git_delete_checkpoint,
             git::git_undelete_checkpoint,
             history::git_undo_turn,
+            git::git_can_have_worktree,
             git::git_create_worktree,
+            git::git_worktree_left,
             git::git_merge_worktree,
             git::git_remove_worktree,
             git::git_commit_and_push,
@@ -293,6 +297,7 @@ pub fn run() {
             files::list_project_files,
             files::read_project_file,
             files::project_file_stamp,
+            files::read_outside_document,
             files::search_project_text,
             symbols::find_symbol,
             files::search_project_files,
@@ -307,6 +312,7 @@ pub fn run() {
             replies::read_earlier_replies,
             pty::get_default_cwd,
             pty::is_directory,
+            git::git_repair_worktrees,
             daemon_client::list_sessions,
             daemon_client::list_interrupted_sessions,
             daemon_client::take_interrupted_sessions,
@@ -323,6 +329,8 @@ pub fn run() {
             daemon_client::team_board,
             usage::read_usage,
             usage::shown_model,
+            spending::read_activity,
+            spending::conversation_meter,
             usage::show_copilot_usage,
             daemon_client::shutdown_daemon,
             daemon_client::daemon_outdated,

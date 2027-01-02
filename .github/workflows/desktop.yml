@@ -3,11 +3,14 @@ name: Desktop CI
 on:
   push:
     branches: [main]
+  # A draft is still being worked on. Every failed run sends a mail, so it is checked once it is ready.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 jobs:
   frontend-and-rust:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     strategy:
       fail-fast: false
       matrix:

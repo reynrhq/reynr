@@ -1264,6 +1264,90 @@ await Promise.all([
     if (pictures) await page.screenshot({ path: join(pictures, "places-quick.png") });
   }),
 
+  // A document opens in Reynr by its name alone, and also when it is not in the project.
+  test("places-documents", { setup: `const at = (path, inside) => ({ path, inside, is_dir: false }); window.__demo.found = { "README.md": at("/Users/me/projects/shop/README.md", "README.md"), "/tmp/out/report.md": at("/tmp/out/report.md", null), "/tmp/out/run.sh": at("/tmp/out/run.sh", null), "next.md": at("/tmp/out/next.md", "next.md") };
+    window.__demo.outside = { "/tmp/out/report.md": "# Report\\n\\nGo on in [the next one](next.md#part).", "/tmp/out/next.md": "# Next one" };
+    window.__demo.screens.s3 = "\\r\\n  See README.md for more"; window.__demo.talk = [{ prompt: "Write it", reply: "See README.md, [the report](/tmp/out/report.md), \`/tmp/out/run.sh\` and MISSING.md.", at: "2026-09-23T10:10:00Z", from: 0, steps: [], more_steps: 0 }];` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await t.button("Chat").click();
+    const place = (name) => page.locator(".reynr-place").filter({ hasText: name, visible: true }).first();
+    const rows = async () => (await page.getByRole("menuitem").allInnerTexts()).map((r) => r.trim()).join("|");
+    const shown = page.locator("[data-outside-document]").filter({ visible: true });
+    await place("README.md").waitFor();
+    ok("only what exists can be pressed", (await page.locator(".reynr-place").filter({ visible: true }).allInnerTexts()).join() === "README.md,the report,/tmp/out/run.sh");
+    await place("run.sh").click();
+    await page.waitForTimeout(150);
+    ok("a program elsewhere does not open", !(await rows()).includes("Open in Reynr") && (await rows()).includes("Copy path"), await rows());
+    await page.keyboard.press("Escape");
+    await place("the report").click();
+    await page.getByRole("menuitem", { name: "Open in Reynr" }).click();
+    ok("a document elsewhere is shown", await until(() => shown.getByRole("heading", { name: "Report" }).isVisible()));
+    ok("only to be read", (await shown.getByText("read-only").isVisible()) && (await shown.locator(".cm-content, textarea, input").count()) === 0);
+    if (pictures) await page.screenshot({ path: join(pictures, "places-documents.png") });
+    await shown.locator(".reynr-place").click();
+    await page.getByRole("menuitem", { name: "Open in Reynr" }).click();
+    ok("its link leads on", await until(() => shown.getByRole("heading", { name: "Next one" }).isVisible()));
+    ok("nothing is read as a file of the project, or written", (await t.calls("read_project_file")).length === 0 && (await t.calls("write_project_file")).length === 0);
+    await page.evaluate(() => (window.__demo.outside["/tmp/out/next.md"] = "# Changed"));
+    ok("what an agent changes is seen", await until(() => shown.getByRole("heading", { name: "Changed" }).isVisible(), 6));
+    await page.evaluate(() => delete window.__demo.outside["/tmp/out/next.md"]);
+    ok("one that is gone says so", await until(() => shown.getByRole("alert").isVisible(), 6), await shown.innerText());
+  }),
+  test("places-document-of-project", { setup: `window.__demo.found = { "README.md": { path: "/Users/me/projects/shop/README.md", inside: "README.md", is_dir: false } }; window.__demo.talk = [{ prompt: "Write it", reply: "See README.md.", at: "2026-09-23T10:10:00Z", from: 0, steps: [], more_steps: 0 }];` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await t.button("Chat").click();
+    await page.locator(".reynr-place").filter({ visible: true }).first().click();
+    await page.getByRole("menuitem", { name: "Open in Reynr" }).click();
+    ok("opens in the project's own tab", await until(async () => (await t.calls("read_project_file")).some((a) => a.relPath === "README.md")));
+    ok("where it can be edited", await until(() => page.getByRole("button", { name: "Edit", exact: true }).filter({ visible: true }).isVisible()));
+  }),
+  // A project folder that was moved: an agent must not start in the home folder instead.
+  test("folder-missing", { setup: `window.__demo.gone = []` }, async (t) => {
+    const { page, ok } = t;
+    const notice = page.locator("[data-folder-missing]");
+    const shop = page.locator('[data-project="p1"]');
+    await t.row("s3").click();
+    ok("nothing to say while it is there", (await notice.count()) === 0);
+    await page.evaluate(() => (window.__demo.gone = ["/Users/me/projects/shop"]));
+    ok("is noticed without doing anything", await until(() => notice.isVisible(), 8));
+    ok("in the list too", await shop.getByText("Folder is missing").isVisible());
+    ok("says where it was", (await notice.innerText()).includes("/Users/me/projects/shop"));
+    await t.look("notice");
+    const before = (await t.calls("spawn_session")).length;
+    await shop.getByRole("button", { name: /New task/i }).first().click();
+    await page.waitForTimeout(300);
+    ok("no window for a new task", (await page.locator(".reynr-overlay").count()) === 0);
+    ok("nothing is started", (await t.calls("spawn_session")).length === before);
+    const find = notice.getByRole("button", { name: "Find the folder…" });
+    await find.click();
+    await page.waitForTimeout(200);
+    ok("choosing nothing changes nothing", await notice.isVisible());
+    await page.evaluate(() => (window.__demo.pick = "/Users/me/projects/docs"));
+    await find.click();
+    ok("a folder that is listed is not taken", await until(() => page.getByText("This folder is in the list already").isVisible()));
+    await page.evaluate(() => (window.__demo.pick = "/Users/me/work/store"));
+    await find.click();
+    ok("goes once it was found", await until(async () => (await notice.count()) === 0));
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("reynr.projects.v1")).find((p) => p.id === "p1"));
+    ok("is the same project in the new place", saved.path === "/Users/me/work/store" && saved.name === "store", saved);
+    ok("its tasks are still there", await t.row("s3").isVisible());
+    ok("its workspaces are told", (await t.calls("git_repair_worktrees"))[0]?.projectDir === "/Users/me/work/store");
+  }),
+  // It may go between two looks, just before a task is started.
+  test("folder-missing-start", { setup: `window.__demo.gone = []` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await page.locator('[data-project="p1"]').getByRole("button", { name: /New task/i }).first().click();
+    const overlay = page.locator(".reynr-overlay");
+    await overlay.waitFor();
+    const before = (await t.calls("spawn_session")).length;
+    await page.evaluate(() => (window.__demo.gone = ["/Users/me/projects/shop"]));
+    await page.keyboard.press("Enter");
+    ok("says so", await until(() => page.locator("[data-folder-missing]").isVisible(), 8));
+    ok("nothing is started", (await t.calls("spawn_session")).length === before);
+  }),
   // A project begins with a repository that is not on this computer yet.
   test("clone", {}, async (t) => {
     const { page, ok } = t;
@@ -2051,6 +2135,43 @@ await Promise.all([
     if (process.env.TIMES) console.log(`     page-sent took ${Date.now() - from} ms`);
     ok("Close closes it, also when that takes two keys, and presses no more", gone && (await page.evaluate(() => window.__keys.filter((k) => k === "\x1b").length)) === 2, { took: Date.now() - from, open: await said.count(), keys: await page.evaluate(() => window.__keys) });
   }),
+  // As Claude Code draws it with a subscription: on, its menu, and off.
+  ...[["remote-en", EN], ["remote-ko", KO]].map(([name, names]) => test(name, { lang: names === KO ? "ko" : undefined, setup: `const quick = window.__TAURI_INTERNALS__.invoke; const rule = "─".repeat(60), url = "https://claude.ai/code/session_01TEST"; window.__keys = [];
+    let said = [], page = null, at = 2; const choices = ["Disconnect this session", "Show QR code   Scan with your phone to open this session", "Continue"];
+    const draw = () => window.__demo.out("s3", "\\x1b[2J\\x1b[H" + [...said, ...(page === "menu" ? ["▔".repeat(60), "  Remote Control", "", "  This session is available in the Claude mobile app and at", "  " + url + ".", "", ...choices.map((c, i) => (i === at ? "  ❯ " : "    ") + c), "", "  ↑/↓ to navigate · enter to select · esc to close"] : page === "code" ? ["▔".repeat(60), "  Remote Control", "", "  ██ ▄▄▄ █▀█ ██", "  ██ █ █ ▄▀▄ ██", "", "  ❯ Back", "", "  enter to select · esc to close"] : [rule, "❯ ", rule])].join("\\r\\n"));
+    window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => {
+      if (c === "prompt_session") { said.push("❯ " + a.text, ""); setTimeout(() => { if (said.some((l) => l.includes("is active"))) { page = "menu"; at = 2; } else said.push("  /remote-control is active · Continue here, on your phone, or at", "  " + url, ""); draw(); }, 900); draw(); return null; }
+      if (c === "write_session" && a.sessionId === "s3" && !a.data.startsWith("\\x1b[?")) { window.__keys.push(a.data); if (/^\\x1b.A$/.test(a.data)) at = Math.max(0, at - 1); if (/^\\x1b.B$/.test(a.data)) at = Math.min(2, at + 1); if (a.data === "\\x1b") page = null; if (a.data === "\\r" && page === "menu") { if (at === 0) { said[said.length - 1] = "  ⎿  Remote Control disconnected."; said.push(""); } page = at === 1 ? "code" : null; } setTimeout(draw, 20); return null; }
+      return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t, ko = names === KO;
+    await chat(t, names);
+    const box = page.getByRole("textbox", { name: names.box }).filter({ visible: true });
+    const send = async () => { await box.fill("/remote-control "); await box.press("Enter"); };
+    const text = () => page.locator(".reynr-chat").filter({ visible: true }).innerText();
+    await send();
+    const address = page.locator("[data-remote-address]").filter({ visible: true });
+    ok("the chat says that it is on", await until(async () => (ko ? /원격 연결을 켰습니다/ : /Remote control is on/).test(await text()) && (await address.count()) === 1, 8), (await text()).slice(-300));
+    ok("and does not lead to the terminal for it", !(ko ? /터미널 보기/ : /Show the terminal/).test(await text()));
+    await address.click();
+    ok("the address opens in the browser or is copied", await until(() => page.getByRole("menuitem", { name: ko ? "브라우저에서 열기" : "Open in browser" }).isVisible(), 3));
+    await t.look("on");
+    await page.keyboard.press("Escape");
+    await send();
+    const card = page.locator("[data-list-card]");
+    ok("pressed again its menu is in the chat", await until(async () => (await card.locator("li").count()) === 3, 6), await text());
+    await t.look("menu");
+    await page.waitForTimeout(600);
+    await card.getByRole("button", { name: ko ? /QR 코드 보기/ : /Show QR code/ }).click();
+    ok("its code is left to the terminal", await until(async () => (await page.locator("[data-open-in-terminal]").filter({ visible: true }).count()) === 1 && (await card.count()) === 0, 6));
+    await page.locator("[data-open-in-terminal]").filter({ visible: true }).getByRole("button", { name: ko ? "닫기" : "Close", exact: true }).click();
+    await until(async () => (await page.locator("[data-open-in-terminal]").count()) === 0, 10);
+    await page.waitForTimeout(1200);
+    await send();
+    await until(async () => (await card.locator("li").count()) === 3, 6);
+    await page.waitForTimeout(600);
+    await card.getByRole("button", { name: ko ? /연결 끊기/ : /Disconnect/ }).click();
+    ok("and that it is off", await until(async () => (ko ? /원격 연결을 끊었습니다/ : /Remote Control disconnected/).test(await text()), 8), [(await text()).slice(-300), await page.evaluate(() => window.__keys)]);
+  })),
   // A page that the chat does not show is only named, with a button to the terminal.
   test("page", { setup: `let open = true, tab = 0, at = 0; const tabs = ["Status", "Config"]; const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + "▔".repeat(60) + "\\r\\n  Settings  " + tabs.map((n, i) => (i === tab ? "\\x1b[7m " + n + " \\x1b[27m" : " " + n + " ")).join(" ") + "\\r\\n\\r\\n" + ["Show tips", "Verbose"].map((n, i) => (at === i + 1 ? "  ❯ " : "    ") + n.padEnd(24) + "on").join("\\r\\n") + "\\r\\n\\r\\n  " + (at ? "↑/↓ to navigate · space to toggle" : "↓ to navigate · ←/→ to switch") + " · esc to close" : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60)); window.__demo.screens.s3 = draw(); window.__open = () => { open = true; at = 0; window.__demo.out("s3", draw()); };
     const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { if (a.data === "\\x1b") open = false; else if (/^\\x1b.C$/.test(a.data)) tab = 1; else if (/^\\x1b.B$/.test(a.data)) at++; setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
@@ -2103,6 +2224,97 @@ await Promise.all([
     await t.look("usage");
   }),
   // A company often has a plan without a limit. Copilot then writes no figure.
+  ...["ko", "en"].map((lang) => {
+    const ko = lang === "ko";
+    return test(`usage-window-${lang}`, { lang, settings: { showUsage: true }, setup: `const now = Date.now(), at = Math.floor(now / 1000), day = 86400000; const l = (minutes, used_percent, ends) => ({ minutes, used_percent, resets_at: at + ends });
+      window.__demo.usage = [{ cli: "claude", at: at - 60, limits: [l(300, 92, 4320), l(10080, 61, 266400)] }, { cli: "codex", at: at - 60, limits: [l(300, 24, 13200), l(10080, 38, 439200)] }];
+      window.__demo.work = { since: now - 80 * day, hours: Array.from({ length: 80 }, (_, i) => ({ at: now - i * day, cli: ["claude", "codex", "omp"][i % 3], turns: (i * 7) % 11, usd: i % 3 === 1 ? 0 : 1.5 })) };` }, async (t) => {
+      await t.page.getByRole("button", { name: ko ? "사용량 자세히 보기" : "Show usage in detail" }).click();
+      const box = t.page.getByRole("dialog");
+      await box.waitFor();
+      t.ok("the amount is of all CLIs in Reynr", await until(async () => /Reynr/.test(await box.innerText()) && (await box.innerText()).includes("$30.00")), await box.innerText());
+      t.ok("it says which CLI gives no amount", (await box.innerText()).includes(ko ? "빠진 CLI: Codex CLI." : "no amount was reported: Codex CLI."), await box.innerText());
+      t.ok("the limit that is nearest comes first", /92%/.test((await box.innerText()).split(ko ? "구독 한도" : "Subscription limits")[0]));
+      t.ok("each limit has its line", (await box.getByRole("meter").count()) === 4);
+      const days = await box.locator("[data-level]").evaluateAll((all) => all.map((e) => ({ level: Number(e.dataset.level), width: e.getBoundingClientRect().width, height: e.getBoundingClientRect().height })));
+      t.ok("the year has a square for each day", days.length > 364 && days.length <= 371 && days.every((d) => d.width > 6 && Math.abs(d.width - d.height) < 1), [days.length, days[0]]);
+      t.ok("only days with work are filled", days.slice(0, 280).every((d) => d.level === 0) && days.slice(-80).filter((d) => d.level > 0).length > 60);
+      const inside = await box.evaluate((e) => [e.scrollWidth - e.clientWidth, e.scrollHeight - e.clientHeight]);
+      t.ok("all of it fits", inside[0] <= 0 && inside[1] <= 0, inside);
+      await t.page.waitForTimeout(300);
+      await t.look("open");
+      await t.page.keyboard.press("Escape");
+      t.ok("Esc closes it", await until(async () => (await box.count()) === 0));
+    });
+  }),
+  // A new user has no limits and no work yet.
+  test("usage-window-empty", { lang: "ko" }, async (t) => {
+    await t.page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+    await t.page.getByRole("dialog").locator("input").fill("사용량");
+    await t.page.keyboard.press("Enter");
+    const box = t.page.getByRole("dialog");
+    t.ok("it says that there is nothing yet", await until(async () => /한도가 아직 없습니다/.test(await box.innerText()) && /다음 지시부터 기록합니다/.test(await box.innerText())), await box.innerText().catch(() => ""));
+    await t.look("open");
+  }),
+  ...[["wide", 1440], ["narrow", 1000]].map(([size, width]) =>
+    test(`box-facts-${size}`, { lang: "ko", width, setup: `window.__demo.model = "Opus 5.6 · high"; window.__demo.meter = { claude: { percent: 42.4, usd: 1.84 } };` }, async (t) => {
+      await chat(t, KO);
+      const pane = t.page.locator('[data-session-pane="s3"]');
+      const meter = pane.locator("[data-meter]"), place = pane.locator("[data-place]");
+      await meter.waitFor();
+      t.ok("it says how full the conversation is", (await meter.innerText()).includes("42%"), await meter.innerText());
+      t.ok("what does not fit is still said at the mouse", /\$1\.84/.test(await meter.getAttribute("title")) && /구독/.test(await meter.getAttribute("title")));
+      if (size === "wide") t.ok("the branch and the changed files are there", await until(async () => /main\s*\+\d/.test(await place.innerText())), await place.innerText());
+      const row = pane.locator(".reynr-composer .reynr-btn-primary").last().locator("..");
+      const edges = await row.evaluate((e) => [e.scrollWidth - e.clientWidth, Math.max(...[...e.children].map((c) => c.getBoundingClientRect().height))]);
+      t.ok("the row stays one line", edges[0] <= 0 && edges[1] <= 33, edges);
+      if (size === "wide") t.ok("folder and cost are shown", (await place.innerText()).includes("shop") && (await meter.innerText()).includes("$1.84"));
+      await t.look("box");
+    })
+  ),
+  // The line of what the agent does is not shown in the chat. It took its room all the same, and its cards even more.
+  ...["idle", "helpers"].map((kind) =>
+    test(`box-low-${kind}`, { lang: "ko", settings: { showActivity: true }, width: 1440, setup: `window.__demo.model = "Opus 5.6 · high"; window.__demo.meter = { claude: { percent: 62, usd: 589.08 } };${kind === "helpers" ? ` window.__demo.metas[2].status.status = "working"; const at = new Date().toISOString(); window.__demo.talk = [{ prompt: "Where is it?", reply: "", at, ended: null, from: 0, tools: 1, steps: [{ kind: "agent", label: "Look around", detail: null, at, ended: at, failed: false }], helpers: [{ id: "h1", name: "Look around", role: "Explore", model: null, tools: 2, done: true, at, ended: at, steps: [] }] }];` : ""}` }, async (t) => {
+      await chat(t, KO, kind === "helpers" ? "working" : undefined);
+      await t.page.waitForTimeout(1800);
+      const box = t.page.locator('[data-session-pane="s3"] .reynr-composer');
+      const size = await box.evaluate((e) => {
+        const bar = [...document.querySelectorAll("button")].find((b) => /빠른 지시/.test(b.textContent));
+        return { below: bar.getBoundingClientRect().top - e.getBoundingClientRect().bottom, terminal: e.closest("[data-session-pane]").querySelector(".xterm").getBoundingClientRect().height };
+      });
+      t.ok("the box stands right above the quick requests", size.below > 0 && size.below <= 24, size);
+      await t.look("box");
+    })
+  ),
+  // As in the user's picture: a long branch, a mode and a suggestion in one line. The model was cut to "Opus 5.6 · …".
+  ...[1440, 1240, 1000].map((width) =>
+    test(`box-full-${width}`, { lang: "ko", width, setup: `window.__demo.model = "Opus 5.6 · high"; window.__demo.meter = { claude: { percent: 62, usd: 589.08 } }; window.__demo.branch = "docs/remove-the-old-name-everywhere"; window.__demo.screens.s3 += '${"─".repeat(40)}\\r\\n❯ \x1b[7mr\x1b[27m\x1b[2mun the tests\x1b[0m\\r\\n${"─".repeat(40)}\\r\\n  ⏵⏵ auto mode on (shift+tab to cycle)\\r\\n';` }, async (t) => {
+      await chat(t, KO);
+      const pane = t.page.locator('[data-session-pane="s3"]');
+      await pane.getByRole("button", { name: "Tab으로 채우기" }).waitFor();
+      await pane.locator("[data-meter]").waitFor();
+      await t.page.waitForTimeout(300);
+      const names = await pane.locator(".reynr-composer .reynr-icon-btn .truncate").evaluateAll((all) => all.map((e) => ({ text: e.textContent, cut: e.scrollWidth - e.clientWidth })));
+      // What is on the first line, which is the one that is seen.
+      const seen = await pane.locator("[data-place]").evaluate((e) => [...e.querySelectorAll("[data-branch], [data-project]")].filter((c) => c.getBoundingClientRect().top < e.getBoundingClientRect().bottom - 4).map((c) => Object.keys(c.dataset)[0]));
+      if (width === 1440) t.ok("the branch is there, shorter", seen.includes("branch"), seen);
+      if (width > 1000) t.ok("the model and the mode are not cut", names.length === 2 && names.every((n) => n.cut <= 0), names);
+      const row = await pane.locator(".reynr-composer .reynr-btn-primary").last().locator("..").evaluate((e) => {
+        const all = [...e.children].map((c) => c.getBoundingClientRect()).filter((r) => r.width > 0);
+        return { out: e.scrollWidth - e.clientWidth, over: all.slice(1).filter((r, i) => r.left < all[i].right - 1).length, high: Math.max(...all.map((r) => r.height)) };
+      });
+      t.ok("nothing in the line lies over another", row.out <= 0 && row.over === 0 && row.high <= 33, row);
+      await t.look("box");
+    })
+  ),
+  // Codex gives no amount, and the box must not make one up.
+  test("box-facts-unknown", { lang: "ko" }, async (t) => {
+    await chat(t, KO);
+    const pane = t.page.locator('[data-session-pane="s3"]');
+    await pane.locator("[data-place]").waitFor();
+    await t.page.waitForTimeout(600);
+    t.ok("nothing is shown that the CLI does not say", (await pane.locator("[data-meter]").count()) === 0);
+  }),
   test("usage-no-limit", { settings: { showUsage: true }, setup: `localStorage.setItem("reynr.copilotPlan.v1", JSON.stringify({ used: "no limit", at: Date.now() / 1000 })); localStorage.setItem("reynr.copilotUsageShown.v1", JSON.stringify({ asked: true })); window.__demo.usage = []; window.__demo.metas[2].command = "copilot";` }, async (t) => {
     const { page, ok } = t;
     ok("it says that there is no limit", await until(() => page.getByText("No limit", { exact: true }).isVisible()));
@@ -2575,6 +2787,159 @@ await Promise.all([
     ok("another project is alone", await until(async () => (await shown()) === "s9"), await shown());
     await t.row("s1").click();
     ok("both are back", await until(async () => (await shown()) === "s1,s2"), await shown());
+  }),
+
+  // An agent works on its own copy, unless the user says otherwise. What the copy lacks is said before it starts.
+  test("own-copy", { width: 1400, setup: `window.__demo.own = () => true; window.__demo.files = [];` }, async (t) => {
+    const { page, ok } = t;
+    const dialog = page.locator(".reynr-overlay .reynr-dialog");
+    const open = () => page.locator("aside").first().getByRole("button", { name: /^shop: / }).click();
+    const own = dialog.getByRole("checkbox", { name: /isolated workspace/ });
+    const made = () => t.calls("git_create_worktree");
+    const alert = page.getByRole("alertdialog");
+    const close = async () => page.locator("[data-session-pane]").filter({ visible: true }).getByRole("button", { name: /^Close Claude Code/ }).click();
+    await open();
+    ok("an agent starts in its own", await until(() => own.isChecked()));
+    ok("nothing is said without changes", (await dialog.getByRole("status").count()) === 0);
+    await dialog.getByRole("radio", { name: /Terminal/ }).click();
+    ok("a terminal does not", !(await own.isChecked()));
+    await dialog.getByRole("radio", { name: /Claude Code/ }).click();
+    await dialog.getByRole("button", { name: "Start Task" }).click();
+    ok("the copy is made", await until(async () => (await made()).length === 1), await made());
+    const spawned = async () => (await t.calls("spawn_session")).at(-1);
+    ok("and the agent runs in it", await until(async () => JSON.stringify(await spawned()).includes('"/w/task-7"')), await spawned());
+    // Nothing to keep: it goes without a question.
+    await close();
+    ok("an unused one goes with its task", await until(async () => (await t.calls("git_remove_worktree")).length === 1));
+    ok("without a question", (await alert.count()) === 0);
+
+    await page.evaluate(() => { window.__demo.files = undefined; window.__demo.left = { unmerged: true, ignored: ["app.db"] }; });
+    await open();
+    ok("what it will not see is said", await until(() => dialog.getByRole("status").filter({ hasText: "Uncommitted changes (files: 6)" }).isVisible()), await dialog.innerText());
+    await t.look("says");
+    await dialog.getByRole("button", { name: "Start Task" }).click();
+    await until(async () => (await made()).length === 2);
+    await until(() => page.getByRole("button", { name: "Merge", exact: true }).isVisible());
+    await close();
+    ok("closing asks when work would be left", await until(() => alert.filter({ hasText: "unmerged changes" }).filter({ hasText: "app.db" }).isVisible()));
+    await t.look("asks");
+    await alert.getByRole("button", { name: "Cancel" }).click();
+    ok("cancel keeps it", (await t.calls("git_remove_worktree")).length === 1 && (await page.getByRole("button", { name: "Merge", exact: true }).isVisible()));
+    await close();
+    await alert.getByRole("button", { name: "Back up and close" }).click();
+    ok("and the other closes it", await until(async () => (await t.calls("git_remove_worktree")).length === 2));
+    ok("with word of the backup", await until(() => page.getByText("backed up in History").first().isVisible()));
+
+    await open();
+    await until(() => own.isChecked());
+    await own.uncheck();
+    ok("turned off, nothing is said", (await dialog.getByRole("status").count()) === 0);
+    await dialog.getByRole("button", { name: "Start Task" }).click();
+    ok("it runs in the project", await until(async () => JSON.stringify(await spawned()).includes('"/Users/me/projects/shop"')), await spawned());
+    ok("without a copy", (await made()).length === 2);
+  }),
+  // The same from an empty pane, which has no window of its own.
+  test("own-copy-pane", { width: 1500, setup: `window.__demo.own = () => true;` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s1").click();
+    await page.locator('[data-session-pane="s1"]').getByRole("button", { name: "Split", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Split into 4" }).click();
+    const last = page.locator('[data-empty-pane="3"]');
+    await last.getByRole("button", { name: "Codex CLI" }).click();
+    const dialog = page.locator(".reynr-overlay .reynr-dialog");
+    ok("with changes the window opens, with that agent", await until(() => dialog.getByRole("radio", { name: /Codex CLI/, checked: true }).isVisible()));
+    await until(() => dialog.getByRole("status").isVisible());
+    await dialog.getByRole("button", { name: "Start Task" }).click();
+    ok("and the task comes into the pane that was pressed", await until(async () => (await page.locator('[data-empty-pane="3"]').count()) === 0 && (await page.locator('[data-empty-pane="1"]').count()) === 1));
+    await page.evaluate(() => { window.__demo.files = []; });
+    await page.locator('[data-empty-pane="1"]').getByRole("button", { name: "Claude Code" }).click();
+    ok("without changes it starts at once, in its own copy", await until(async () => (await t.calls("git_create_worktree")).length === 2 && (await page.locator('[data-empty-pane="1"]').count()) === 0));
+    ok("no window", (await dialog.count()) === 0);
+    await t.look("panes");
+    const title = page.locator("[data-session-pane][data-front] button[aria-haspopup=menu]").first();
+    ok("the name can be read", (await title.innerText()).includes("Claude Code") && (await title.locator("span").first().evaluate((e) => e.scrollWidth <= e.clientWidth)), await title.innerText());
+  }),
+  // Tasks of several projects next to each other, and what goes with the one that is used.
+  test("panes-four", { width: 1500, setup: `window.__demo.metas.push({ ...window.__demo.metas[0], session_id: "s9", project_id: "p2", title: "Elsewhere", cwd: "/Users/me/projects/docs" });` }, async (t) => {
+    const { page, ok } = t;
+    const shown = () => page.evaluate(() => [...document.querySelectorAll("[data-session-pane], [data-empty-pane]")].filter((e) => e.checkVisibility() && e.getBoundingClientRect().width > 0).map((e) => { const r = e.getBoundingClientRect(); return { id: e.dataset.sessionPane ?? "?", x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), front: "front" in e.dataset }; }).sort((a, b) => a.y - b.y || a.x - b.x));
+    const names = async () => (await shown()).map((p) => p.id).join();
+    const front = async () => (await shown()).filter((p) => p.front).map((p) => p.id).join();
+    const project = () => page.locator("header").first().innerText();
+    const pane = (id) => page.locator(`[data-session-pane="${id}"]`);
+    await t.row("s1").click();
+    await pane("s1").getByRole("button", { name: "Split", exact: true }).click();
+    ok("eight are not offered with little room", (await page.getByRole("menuitem", { name: "Split into 8" }).count()) === 0);
+    await page.getByRole("menuitem", { name: "Split into 4" }).click();
+    ok("four panes, three of them ask", await until(async () => (await names()) === "s1,?,?,?"), await names());
+    await t.look("asks");
+    const size = await shown();
+    ok("all are of the same size", new Set(size.map((p) => `${Math.round(p.w / 4)}x${Math.round(p.h / 4)}`)).size <= 2 && size[0].y === size[1].y && size[0].x === size[2].x, size);
+    await page.locator('[data-empty-pane="3"]').getByRole("button", { name: /docs · Elsewhere/ }).click();
+    ok("the one that was pressed shows the task of another project", await until(async () => (await names()) === "s1,?,?,s9"), await names());
+    ok("which is in front", (await front()) === "s9" && /docs/.test(await project()), [await front(), await project()]);
+    await t.row("s2").click();
+    ok("one from the list fills an empty one", await until(async () => (await names()) === "s1,s2,?,s9"), await names());
+    await page.locator("[data-empty-pane]").getByRole("button", { name: /shop · Fix checkout error/ }).click();
+    ok("all four are taken", await until(async () => (await names()) === "s1,s2,s3,s9"), await names());
+    await t.look("full");
+    await pane("s9").locator(".xterm").click();
+    ok("a press in a pane brings its project", await until(async () => (await front()) === "s9" && /docs/.test(await project())), [await front(), await project()]);
+    ok("and moves none of them", (await names()) === "s1,s2,s3,s9", await names());
+    ok("the keyboard is in the one that was pressed", await until(() => page.evaluate(() => document.activeElement?.closest("[data-session-pane]")?.dataset.sessionPane === "s9")));
+    await pane("s1").locator('button[aria-haspopup="menu"]').first().click();
+    await page.getByRole("menuitem", { name: /docs · Elsewhere/ }).click();
+    ok("one that is shown already changes places", await until(async () => (await names()) === "s9,s2,s3,s1"), await names());
+    const line = page.locator('.reynr-divider-grid[aria-orientation="horizontal"]');
+    const at = await line.boundingBox();
+    const before = await shown();
+    await page.mouse.move(at.x + 60, at.y);
+    await page.mouse.down();
+    await page.mouse.move(at.x + 60, at.y + 90, { steps: 4 });
+    await page.mouse.up();
+    ok("the rows can be resized", await until(async () => (await shown())[0].h > before[0].h + 60), [before, await shown()]);
+    await t.row("s2").click();
+    await pane("s2").getByRole("button", { name: /^Close Rewrite pricing/ }).click();
+    const sure = page.getByRole("button", { name: "End task", exact: true });
+    if (await sure.isVisible().catch(() => false)) await sure.click();
+    ok("closing one leaves the others", await until(async () => (await names()) === "s9,s3,s1"), await names());
+    ok("and the next one is in front", (await front()) === "s3", await front());
+    const three = await shown();
+    ok("the last one has the whole row", three[2].w > three[0].w + 100, three);
+    await pane("s3").getByRole("button", { name: "Split", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Close split" }).click();
+    ok("closing the split leaves the one in front", await until(async () => (await names()) === "s3"), await names());
+  }),
+  test("panes-eight", { width: 2300 }, async (t) => {
+    const { page, ok } = t;
+    await page.setViewportSize({ width: 2300, height: 1180 });
+    await t.row("s1").click();
+    await page.locator('[data-session-pane="s1"]').getByRole("button", { name: "Split", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Split into 8" }).click();
+    const boxes = () => page.evaluate(() => [...document.querySelectorAll("[data-session-pane], [data-empty-pane]")].filter((e) => e.checkVisibility() && e.getBoundingClientRect().width > 0).map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.y)]; }));
+    ok("there are eight in two rows", await until(async () => { const b = await boxes(); return b.length === 8 && new Set(b.map((x) => x[1])).size === 2; }), await boxes());
+    ok("each can be read", (await boxes()).every(([w]) => w >= 360), await boxes());
+    await t.look("eight");
+    await page.locator("[data-empty-pane]").first().getByRole("button", { name: "Remove this pane" }).click();
+    ok("an empty one can be taken away", await until(async () => (await boxes()).length === 7), await boxes());
+  }),
+  // What is marked in the chat of another pane stays marked: the press must not move the keyboard away.
+  test("panes-mark", { width: 1500 }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    await t.row("s1").click();
+    await t.row("s3").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Open on the right" }).click();
+    const words = page.locator('[data-session-pane="s3"] .reynr-chat article').last().locator("p").filter({ hasText: "All tests pass" }).first();
+    await words.waitFor();
+    const box = await words.boundingBox();
+    await page.mouse.move(box.x + 3, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 90, box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForTimeout(500);
+    ok("what was marked is still marked", (await page.evaluate(() => String(getSelection()))).length > 3, await page.evaluate(() => String(getSelection())));
+    ok("and its pane is in front", (await page.locator('[data-session-pane="s3"][data-front]').count()) === 1);
   }),
 
   // Next to another task the chat is narrow. What the agent suggests must stay readable.
@@ -3186,6 +3551,93 @@ await Promise.all([
 
   // Branches and commits from the graph: the line above it, the menu of a commit, what is asked first, and a conflict.
   // Everything with branches, from the name of the branch at the top.
+  // A remote branch that is here already leads to the one here, and new ones are found by opening the menu.
+  test("branch-menu-remote", { setup: `const id = (x) => x.repeat(40), sync = { remote: true, upstream: "origin/main", ahead: 0, behind: 0 };
+      __demo.graph = () => ({ more: false, doing: null, sync, commits: [], folders: [], running: [] });
+      window.__remote = ["origin/main", "origin/fix", "origin/busy"];
+      __demo.look = () => new Promise((yes, no) => { window.__looked = (fails) => (fails ? no("fatal: unable to access") : yes(null)); });
+      __demo.branches = () => ({ root: __demo.P, head: id("b"), doing: null, sync,
+        folders: [{ root: __demo.P, head: id("b"), branch: "main" }, { root: "/w/busy", head: id("c"), branch: "busy" }],
+        branches: [...["main", "fix", "busy"].map((name) => ({ name, kind: "branch", id: id("b"), mine: true })), ...window.__remote.map((name) => ({ name, kind: "remote", id: id("e"), mine: false }))] });` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s1").click();
+    const top = page.locator("[data-branch-button]"), menu = page.getByRole("menu", { name: "Branches and Git actions" }), side = page.locator("[data-branch-side]");
+    const row = (n) => menu.locator(`[data-branch="${n}"]`), looking = page.locator("[data-branch-look]");
+    await top.click();
+    await row("origin/fix").waitFor();
+    ok("the branches do not wait for the remote", /Looking for new branches/.test(await looking.innerText()));
+
+    // Pointing at a branch is enough.
+    await row("origin/fix").hover();
+    ok("pointing opens the menu at the side", await until(() => side.isVisible(), 3));
+    ok("without taking the cursor from the search", await menu.locator("input").evaluate((e) => e === document.activeElement));
+    ok("it leads to the local one", await side.getByRole("menuitem", { name: "Switch to local fix" }).isVisible(), await side.innerText());
+    await t.look("side");
+    await row("origin/busy").hover();
+    ok("it follows the pointer, and says why it can't switch", await until(async () => /busy is in use in another workspace/.test(await side.innerText()), 3), await side.innerText());
+    await row("origin/main").hover();
+    ok("also for the one in use", await until(async () => /You are on main now/.test(await side.innerText()), 3), await side.innerText());
+    await menu.getByRole("menuitem", { name: /^New branch/ }).hover();
+    ok("it closes over something else", await until(async () => !(await side.isVisible()), 3));
+
+    await page.evaluate(() => { window.__remote.push("origin/new"); window.__looked(); });
+    ok("a new one appears", await until(() => row("origin/new").isVisible(), 3));
+    ok("and the line goes", (await looking.count()) === 0);
+    await row("origin/new").hover();
+    await until(() => side.isVisible(), 3);
+    ok("it can be switched to", await side.getByRole("menuitem", { name: "Switch to it" }).isVisible(), await side.innerText());
+    await row("origin/fix").hover();
+    await side.getByRole("menuitem", { name: "Switch to local fix" }).click();
+    const acts = async () => (await t.calls("git_act")).map((c) => c.action);
+    ok("goes to the local branch", await until(async () => { const a = (await acts()).at(-1); return a?.kind === "switch" && a.name === "fix" && a.remote === false; }, 3), await acts());
+    await top.click();
+    await row("main").waitFor();
+    ok("the remote is not asked again at once", (await t.calls("git_look")).length === 1);
+  }),
+  // The rows did nothing for a quarter of a second, and nothing at all while the pointer moved on.
+  test("branch-menu-quick", { setup: `const id = (x) => x.repeat(40), sync = { remote: true, upstream: "origin/main", ahead: 0, behind: 0 };
+      __demo.look = () => Promise.resolve(null);
+      __demo.branches = () => ({ root: __demo.P, head: id("b"), doing: null, sync, folders: [{ root: __demo.P, head: id("b"), branch: "main" }],
+        branches: ["branch", "remote"].flatMap((kind) => Array.from({ length: 200 }, (_, i) => ({ name: (kind === "remote" ? "origin/" : "") + (i ? "feature/" + i : "main"), kind, id: id("b"), mine: false }))) });` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s1").click();
+    await page.locator("[data-branch-button]").click();
+    const menu = page.getByRole("menu", { name: "Branches and Git actions" }), side = page.locator("[data-branch-side]");
+    await menu.locator('[data-branch="feature/8"]').waitFor();
+    await page.waitForTimeout(400);
+    await page.evaluate(() => {
+      window.__took = [];
+      document.addEventListener("pointermove", (e) => {
+        const row = e.target.closest?.("[data-branch]");
+        // Counted in frames, which a busy computer draws later but not more of.
+        let frames = 0;
+        if (!row || row === window.__row) return;
+        window.__row = row;
+        const look = () => (document.querySelector("[data-branch-side]")?.getAttribute("aria-label") === row.dataset.branch ? window.__took.push(frames) : ++frames < 60 && requestAnimationFrame(look));
+        requestAnimationFrame(look);
+      }, true);
+    });
+    const at = async (n) => { const b = await menu.locator(`[data-branch="${n}"]`).boundingBox(); return [b.x + 60, b.y + b.height / 2]; };
+    for (const n of [1, 2, 3, 4, 5, 6]) await page.mouse.move(...(await at(`feature/${n}`)));
+    await page.waitForTimeout(300);
+    const took = await page.evaluate(() => window.__took);
+    ok("each branch opens at once, also while the pointer goes on", took.length === 6 && Math.max(...took) <= 2, took);
+    const lit = await menu.locator('[data-branch="feature/6"]').evaluate((e) => getComputedStyle(e).backgroundColor);
+    ok("the row is marked", lit !== "rgba(0, 0, 0, 0)", lit);
+    // To the last entry at the side, over the branches below.
+    const from = await at("feature/6"), to = await side.getByRole("menuitem").last().boundingBox();
+    await page.mouse.move(to.x + 30, to.y + 10, { steps: 12 });
+    ok("the way to the side does not change it", (await side.getAttribute("aria-label")) === "feature/6", [from, await side.getAttribute("aria-label")]);
+  }),
+  test("branch-menu-offline", { setup: `const sync = { remote: true, upstream: "origin/main", ahead: 0, behind: 0 };
+      __demo.look = () => Promise.reject("fatal: unable to access");
+      __demo.branches = () => ({ root: __demo.P, head: "b".repeat(40), doing: null, sync, folders: [{ root: __demo.P, head: "b".repeat(40), branch: "main" }], branches: [{ name: "main", kind: "branch", id: "b".repeat(40), mine: true }] });` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s1").click();
+    await page.locator("[data-branch-button]").click();
+    ok("says that the remote could not be asked", await until(async () => /could not be reached/.test(await page.locator("[data-branch-look]").innerText()), 3));
+    ok("and the branches stay", await page.locator('[data-branch="main"]').isVisible());
+  }),
   // Something fails while the menu is open again: what it says must not take the branches away.
   test("branch-menu-fails", { setup: `const id = (x) => x.repeat(40), sync = { remote: true, upstream: "origin/main", ahead: 1, behind: 0 };
       __demo.graph = () => ({ more: false, doing: null, sync, commits: [], folders: [], running: [] });
@@ -3551,6 +4003,86 @@ await Promise.all([
     await page.evaluate(() => window.__demo.failUpdate());
     ok("says when it failed", await until(async () => /Could not update: bad signature/.test(await dialog.innerText())), await dialog.innerText());
     ok("offers the download page", await dialog.getByRole("button", { name: "Download it yourself" }).isVisible());
+  }),
+
+  // Once for each version, where it covers nothing.
+  test("update-notice", { settings: { checkUpdates: true }, setup: "__demo.canUpdate=true" }, async (t) => {
+    const { page, ok } = t, notice = page.locator("[data-update-notice]");
+    await until(() => notice.isVisible(), 5);
+    ok("says which version is out", /99\.0\.0/.test(await notice.innerText()), await notice.innerText());
+    ok("it stands in the list at the left", await notice.evaluate((e) => Boolean(e.closest("aside"))));
+    await t.look("shown");
+    await notice.getByRole("button", { name: "What's new" }).click();
+    ok("shows what changed", await until(async () => /releases\/tag\/v99/.test((await t.calls("plugin:opener|open_url"))[0]?.url ?? ""), 3));
+    await notice.getByRole("button", { name: "Later" }).click();
+    ok("goes when put off", await until(async () => (await notice.count()) === 0, 2));
+    ok("the button at the top stays", await t.button("Update v99.0.0").isVisible());
+    await page.evaluate(() => localStorage.setItem("kept", localStorage.getItem("reynr.updateNoticed.v1")));
+    ok("nothing was downloaded", (await t.calls("install_update")).length === 0);
+    ok("it is remembered for this version", (await page.evaluate(() => localStorage.getItem("kept"))) === '"99.0.0"');
+  }),
+  test("update-notice-start", { settings: { checkUpdates: true }, setup: "__demo.canUpdate=true" }, async (t) => {
+    const notice = t.page.locator("[data-update-notice]");
+    await notice.getByRole("button", { name: "Update", exact: true }).click();
+    t.ok("opens the same question as the button at the top", await until(() => t.page.getByRole("dialog").isVisible(), 3));
+    t.ok("and goes", (await notice.count()) === 0);
+  }),
+  test("update-notice-again", { settings: { checkUpdates: true }, setup: `localStorage.setItem("reynr.updateNoticed.v1", '"99.0.0"')` }, async (t) => {
+    await t.button("Update v99.0.0").waitFor();
+    t.ok("a version that was put off says nothing again", (await t.page.locator("[data-update-notice]").count()) === 0);
+  }),
+
+  // A task in its own workspace is refused another one, so that is not suggested there.
+  test("team-own-copy", { setup: `localStorage.setItem("reynr.collab.v1", '["p1"]'); window.__demo.own = () => true; window.__demo.files = []; window.__demo.guided = ["s1"]` }, async (t) => {
+    const { page, ok } = t, examples = page.locator("[data-team-examples] button");
+    await t.row("s1").click();
+    await t.button("Team").click();
+    ok("three in the project folder", await until(async () => (await examples.count()) === 3, 5), await examples.count());
+    await page.locator("aside").first().getByRole("button", { name: /^shop: / }).click();
+    const dialog = page.locator(".reynr-overlay .reynr-dialog");
+    await until(() => dialog.getByRole("checkbox", { name: /isolated workspace/ }).isChecked());
+    await dialog.getByRole("button", { name: "Start Task" }).click();
+    await until(async () => (await t.calls("spawn_session")).some((c) => JSON.stringify(c).includes('"/w/task-7"')));
+    const id = JSON.stringify((await t.calls("spawn_session")).at(-1)).match(/"session_?[iI]d":"([^"]+)"/)?.[1];
+    await page.evaluate((id) => window.__demo.guided.push(id), id);
+    await t.button("Team").click();
+    ok("two in a workspace", await until(async () => (await examples.count()) === 2, 6), [id, await examples.allInnerTexts()]);
+    ok("none asks for a workspace", !(await examples.allInnerTexts()).join().includes("isolated"));
+  }),
+
+  // Work can be handed over from where it is explained, and the examples go into the message box.
+  ...["en", "ko"].map((lang) => test(`team-${lang}`, { lang, setup: `localStorage.setItem("reynr.collab.v1", '["p1"]'); window.__demo.guided = ["s1"]` }, async (t) => {
+    const { page, ok } = t, w = (k, e) => (lang === "ko" ? k : e);
+    await t.row("s1").click();
+    await t.button(w("협업", "Team")).click();
+    await page.getByRole("button", { name: w("지금 작업에서 맡기기…", "Hand over from this task…") }).click();
+    ok("the window to hand over opens", await until(() => page.getByRole("dialog", { name: w("다른 작업에 맡기기", "Hand over to another task") }).isVisible(), 3));
+    await page.keyboard.press("Escape");
+    const first = page.locator("[data-team-examples] button").first();
+    await until(() => first.isVisible(), 3);
+    const text = (await first.innerText()).trim();
+    await t.look("examples");
+    const typed = (await t.calls("write_session")).length;
+    await first.click();
+    const box = page.getByRole("textbox", { name: (lang === "ko" ? KO : EN).box }).filter({ visible: true });
+    ok("an example goes into the message box", await until(async () => (await box.inputValue()) === text, 3), [text, await box.inputValue().catch(() => null)]);
+    ok("and is not sent", (await t.calls("prompt_session")).length === 0 && (await t.calls("write_session")).slice(typed).every((c) => !JSON.stringify(c).includes(text.slice(0, 12))));
+  })),
+
+  // The model was read from a file more than once a second while nothing happened.
+  test("rest", {}, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await t.button("Chat").click();
+    await until(async () => (await t.calls("shown_model")).length > 0, 5);
+    ok("the model is read", (await t.calls("shown_model")).length > 0);
+    await page.waitForTimeout(5000);
+    const before = (await t.calls("shown_model")).length;
+    await page.waitForTimeout(5000);
+    ok("hardly again while the screen stands still", (await t.calls("shown_model")).length - before <= 1, (await t.calls("shown_model")).length - before);
+    const still = (await t.calls("shown_model")).length;
+    await page.evaluate(() => window.__demo.out("s3", " "));
+    ok("soon again once it changed", await until(async () => (await t.calls("shown_model")).length > still, 3));
   }),
 
   test("update-by-hand", { settings: { checkUpdates: true } }, async (t) => {

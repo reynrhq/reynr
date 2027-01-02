@@ -121,6 +121,21 @@ export function SessionKindIcon({
     );
   }
 
+  // Antigravity CLI: the arch it draws when it starts
+  if (/(^|[\\/])agy(\.exe)?$/.test(cmd)) {
+    return (
+      <svg viewBox="0 0 16 16" fill="none" className={`${className} text-zinc-300 shrink-0`} aria-hidden="true">
+        <path
+          d="M2.500 13c2.500-1 2.500-10 5.500-10s3 9 5.500 10"
+          stroke="currentColor"
+          strokeWidth="1.500"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+
   // omp: the pi it shows in its own prompt
   if (/(^|[\\/])omp(\.exe)?$/.test(cmd)) {
     return (

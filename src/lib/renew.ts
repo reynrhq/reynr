@@ -16,6 +16,8 @@ export function conversationArgs(command: string | undefined, conversation: stri
       return ["resume", id];
     case "copilot":
       return [`--resume=${id}`];
+    case "agy":
+      return ["--conversation", id];
     default:
       return null;
   }
@@ -37,6 +39,8 @@ export function movedArgs(command: string | undefined, conversation: string | un
       return ["resume", "-C", folder, id];
     case "copilot":
       return ["-C", folder, `--resume=${id}`];
+    case "agy":
+      return ["--conversation", id];
     default:
       return [];
   }

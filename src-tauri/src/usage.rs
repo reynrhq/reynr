@@ -6,7 +6,7 @@
 
 use crate::daemon::{endpoint_file_path, write_private};
 use crate::cli::run_quietly;
-use crate::launch::claude_dir;
+use crate::launch::{agy_dir, claude_dir};
 use crate::replies::newest_codex_sessions;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -71,7 +71,7 @@ struct ClaudeUsage {
 /// Takes what one conversation reports. Every open Claude Code repeats the figures of its own last
 /// answer whenever it draws its screen, so an idle one says what has long changed. Once its five hours
 /// are over it leaves them out and still repeats the old week, so each limit is looked at by itself.
-fn take_claude(kept: &mut ClaudeUsage, id: &str, limits: Vec<Limit>, now: u64) -> bool {
+fn take_claude(kept: &mut ClaudeUsage, cli: &str, id: &str, limits: Vec<Limit>, now: u64) -> bool {
     const KEPT: usize = 50;
     let before = kept.said.iter().position(|(of, _)| of == id).map(|i| kept.said.remove(i).1);
     kept.said.push((id.to_string(), limits.clone()));
@@ -99,7 +99,7 @@ fn take_claude(kept: &mut ClaudeUsage, id: &str, limits: Vec<Limit>, now: u64) -
     }
     if news {
         shown.sort_by_key(|l| l.minutes);
-        kept.usage = Some(Usage { cli: "claude".into(), provider: None, limits: shown, at: now });
+        kept.usage = Some(Usage { cli: cli.into(), provider: None, limits: shown, at: now });
     }
     true
 }
@@ -108,6 +108,44 @@ fn is_older(new: &Limit, shown: &Limit) -> bool {
     const SAME: u64 = 600;
     let (new_end, shown_end) = (new.resets_at.unwrap_or(0), shown.resets_at.unwrap_or(0));
     new_end + SAME < shown_end || (new_end <= shown_end + SAME && new.used_percent < shown.used_percent)
+}
+
+/// Seconds since 1970 of a time such as `2027-01-02T10:27:27Z`.
+fn utc_seconds(time: &str) -> Option<u64> {
+    let (date, clock) = time.strip_suffix('Z')?.split_once('T')?;
+    let numbers = |text: &str, by: char| -> Option<[u64; 3]> {
+        let parts: Vec<u64> = text.split(by).map(|p| p.parse().ok()).collect::<Option<_>>()?;
+        parts.try_into().ok()
+    };
+    let [year, month, day] = numbers(date, '-')?;
+    let [hour, minute, second] = numbers(clock.split('.').next()?, ':')?;
+    if year < 1970 || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Years that begin in March have the leap day at their end.
+    let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 1 - 719_468;
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
+fn agy_file() -> PathBuf {
+    endpoint_file_path().with_file_name("usage-agy.json")
+}
+
+/// Of the limits Antigravity passes to its status line, those of Gemini. It counts the models of other
+/// companies apart. One without a time to start over was not used yet.
+fn agy_limits(status: &Value) -> Vec<Limit> {
+    [("gemini-5h", 300), ("gemini-weekly", 10_080)]
+        .into_iter()
+        .filter_map(|(name, minutes)| {
+            let bucket = status.get("quota")?.get(name)?;
+            Some(Limit {
+                minutes,
+                used_percent: ((1.0 - bucket.get("remaining_fraction")?.as_f64()?) * 1000.0).round() / 10.0,
+                resets_at: bucket["reset_time"].as_str().and_then(utc_seconds),
+            })
+        })
+        .collect()
 }
 
 fn codex_limits(line: &str) -> Vec<Limit> {
@@ -226,9 +264,9 @@ pub async fn show_copilot_usage() -> Result<(), String> {
 
 fn read_usage_sync() -> Vec<Usage> {
     crate::collab::repair_command(endpoint_file_path().with_file_name("bin"));
-    let claude = fs::read_to_string(claude_file()).ok().and_then(|raw| serde_json::from_str(&raw).ok());
+    let kept = |file: PathBuf| fs::read_to_string(file).ok().and_then(|raw| serde_json::from_str(&raw).ok());
     let codex = newest_codex_sessions(5).iter().filter_map(|p| codex_usage(p)).max_by_key(|u| u.at);
-    [claude, codex].into_iter().flatten().chain(ask_omp()).collect()
+    [kept(claude_file()), codex, kept(agy_file())].into_iter().flatten().chain(ask_omp()).collect()
 }
 
 #[tauri::command]
@@ -241,7 +279,7 @@ fn shown_file(task: &str) -> Option<PathBuf> {
     is_plain_id(task).then(|| endpoint_file_path().with_file_name("shown").join(task))
 }
 
-fn is_plain_id(id: &str) -> bool {
+pub fn is_plain_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
@@ -315,6 +353,7 @@ pub fn forget_shown(task: Option<&str>) {
     let _ = match task {
         Some(task) => {
             let _ = model_file(task).map(fs::remove_file);
+            crate::spending::forget_meter(task);
             shown_file(task).map(fs::remove_file)
         }
         None => Some(fs::remove_dir_all(endpoint_file_path().with_file_name("shown"))),
@@ -335,7 +374,12 @@ fn own_status_line(project: Option<&str>) -> Option<String> {
     })
 }
 
-/// `reynr usage`: Claude Code runs this as its status line. Keep the figures, then show the
+fn agy_status_line() -> Option<String> {
+    let settings: Value = serde_json::from_str(&fs::read_to_string(agy_dir()?.join("settings.json")).ok()?).ok()?;
+    settings["statusLine"]["command"].as_str().map(String::from)
+}
+
+/// `reynr usage`: Claude Code and Antigravity run this as its status line. Keep the figures, then show the
 /// user's own line, if there is one, exactly as it would look without Reynr.
 pub fn run_usage_command() -> i32 {
     let mut input = Vec::new();
@@ -346,23 +390,32 @@ pub fn run_usage_command() -> i32 {
     if let Ok(task) = std::env::var("REYNR_TASK") {
         note_shown(&task, &status);
         note_model(&task, &status);
+        crate::spending::note_meter(&task, &crate::spending::claude_meter(&status));
+        if let (Some(id), Some(usd)) = (status["session_id"].as_str(), status["cost"]["total_cost_usd"].as_f64()) {
+            crate::spending::note_claude(id, usd);
+        }
     }
-    let limits = claude_limits(&status);
+    let agy = status["product"] == "antigravity";
+    let (cli, file, limits) = if agy {
+        ("agy", agy_file(), agy_limits(&status))
+    } else {
+        ("claude", claude_file(), claude_limits(&status))
+    };
     if !limits.is_empty() {
         // Several Claude Codes can report at once. Each must see what the one before it wrote.
         let lock = fs::File::create(claude_file().with_extension("lock"));
         let _held = lock.as_ref().map(fs::File::lock);
         let mut kept: ClaudeUsage =
-            fs::read_to_string(claude_file()).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+            fs::read_to_string(&file).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
         let id = status["session_id"].as_str().unwrap_or_default();
-        if take_claude(&mut kept, id, limits, seconds(SystemTime::now())) {
-            let _ = write_private(&claude_file(), &serde_json::to_string(&kept).unwrap_or_default());
+        if take_claude(&mut kept, cli, id, limits, seconds(SystemTime::now())) {
+            let _ = write_private(&file, &serde_json::to_string(&kept).unwrap_or_default());
         }
     }
     if cfg!(windows) {
         return 0;
     }
-    let own = own_status_line(status["workspace"]["project_dir"].as_str());
+    let own = if agy { agy_status_line() } else { own_status_line(status["workspace"]["project_dir"].as_str()) };
     let Some(command) = own.filter(|c| !c.contains(".reynr/bin/reynr")) else { return 0 };
     let Ok(mut child) = Command::new("/bin/sh").arg("-c").arg(command).stdin(Stdio::piped()).spawn() else {
         return 0;
@@ -400,34 +453,34 @@ mod tests {
         let limits = |used: f64, end: u64| vec![Limit { minutes: 300, used_percent: used, resets_at: Some(end) }];
         let mut kept = ClaudeUsage::default();
         let shown = |kept: &ClaudeUsage| kept.usage.as_ref().map(|u| (u.limits[0].used_percent, u.at));
-        take_claude(&mut kept, "a", limits(10.0, 9_000), 1);
-        take_claude(&mut kept, "b", limits(15.0, 9_000), 2);
+        take_claude(&mut kept, "claude", "a", limits(10.0, 9_000), 1);
+        take_claude(&mut kept, "claude", "b", limits(15.0, 9_000), 2);
         // Drawn again, but nothing new.
-        assert!(!take_claude(&mut kept, "a", limits(10.0, 9_000), 3));
+        assert!(!take_claude(&mut kept, "claude", "a", limits(10.0, 9_000), 3));
         assert_eq!(shown(&kept), Some((15.0, 2)));
         // Not heard before, and older.
-        take_claude(&mut kept, "c", limits(12.0, 9_001), 4);
+        take_claude(&mut kept, "claude", "c", limits(12.0, 9_001), 4);
         assert_eq!(shown(&kept), Some((15.0, 2)));
-        take_claude(&mut kept, "a", limits(16.0, 9_000), 5);
+        take_claude(&mut kept, "claude", "a", limits(16.0, 9_000), 5);
         assert_eq!(shown(&kept), Some((16.0, 5)));
         // The window started over.
-        take_claude(&mut kept, "d", limits(1.0, 27_000), 6);
+        take_claude(&mut kept, "claude", "d", limits(1.0, 27_000), 6);
         assert_eq!(shown(&kept), Some((1.0, 6)));
-        take_claude(&mut kept, "e", limits(16.0, 9_000), 7);
+        take_claude(&mut kept, "claude", "e", limits(16.0, 9_000), 7);
         assert_eq!(shown(&kept), Some((1.0, 6)));
         // Lowered by Anthropic: said by one that said something else before.
-        take_claude(&mut kept, "d", limits(0.0, 27_000), 8);
+        take_claude(&mut kept, "claude", "d", limits(0.0, 27_000), 8);
         assert_eq!(shown(&kept), Some((0.0, 8)));
 
         // Its five hours are over, so an idle one leaves them out. It still repeats its old week.
         let week = |used: f64| Limit { minutes: 10_080, used_percent: used, resets_at: Some(90_000) };
         let five = |used: f64, end: u64| Limit { minutes: 300, used_percent: used, resets_at: Some(end) };
         let mut both = ClaudeUsage::default();
-        take_claude(&mut both, "a", vec![five(40.0, 9_000), week(89.0)], 1);
-        take_claude(&mut both, "b", vec![five(41.0, 27_000), week(91.0)], 2);
-        take_claude(&mut both, "a", vec![week(89.0)], 3);
+        take_claude(&mut both, "claude", "a", vec![five(40.0, 9_000), week(89.0)], 1);
+        take_claude(&mut both, "claude", "b", vec![five(41.0, 27_000), week(91.0)], 2);
+        take_claude(&mut both, "claude", "a", vec![week(89.0)], 3);
         assert_eq!(both.usage.as_ref().unwrap().limits, [five(41.0, 27_000), week(91.0)]);
-        take_claude(&mut both, "a", vec![five(43.0, 27_000), week(92.0)], 4);
+        take_claude(&mut both, "claude", "a", vec![five(43.0, 27_000), week(92.0)], 4);
         assert_eq!(both.usage.as_ref().unwrap().limits, [five(43.0, 27_000), week(92.0)]);
 
         // The file of earlier versions, and the app reads the new one.
@@ -445,6 +498,28 @@ mod tests {
         assert_eq!(conversation_of(&dir, "7,42").as_deref(), Some("abc-1"));
         assert_eq!(conversation_of(&dir, "7"), None);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reads_what_antigravity_passes_to_its_status_line() {
+        let status = json!({ "product": "antigravity", "email": "a@b.c", "quota": {
+            "gemini-5h": { "remaining_fraction": 0.765, "reset_time": "2027-01-02T10:27:27Z" },
+            "gemini-weekly": { "remaining_fraction": 1 },
+            "3p-5h": { "remaining_fraction": 0.1, "reset_time": "2027-01-02T10:27:27Z" },
+        }});
+        let limits = agy_limits(&status);
+        assert_eq!(limits, [
+            Limit { minutes: 300, used_percent: 23.5, resets_at: Some(1_798_885_647) },
+            Limit { minutes: 10_080, used_percent: 0.0, resets_at: None },
+        ]);
+        assert_eq!(utc_seconds("2024-02-29T00:00:00.5Z"), Some(1_709_164_800));
+        assert_eq!(utc_seconds("1970-01-01T00:00:01Z"), Some(1));
+        assert!(["", "soon", "2027-13-02T10:27:27Z", "2027-01-02T10:27:27+09:00"].into_iter().all(|t| utc_seconds(t).is_none()));
+        assert!(claude_limits(&status).is_empty());
+        let mut kept = ClaudeUsage::default();
+        take_claude(&mut kept, "agy", "one", limits, 1);
+        let saved = serde_json::to_string(&kept).unwrap();
+        assert!(saved.contains(r#""cli":"agy""#) && !saved.contains('@'), "{saved}");
     }
 
     #[test]

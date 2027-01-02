@@ -30,6 +30,7 @@ export function codexBox(screen: string): string {
 /** Whether the box holds exactly this text, as far as the CLI shows it. */
 export function boxHolds(screen: string, cli: ReplyCli, text: string): boolean {
   if (cli === "claude") return handedBack(claudeBox(screen), [text]) !== undefined;
+  if (cli === "agy") return plainText(text) !== "" && claudeBox(screen, ">") === plainText(text);
   if (cli === "omp") return ompHandedBack(ompBox(screen), [text]) !== undefined;
   return plainText(text) !== "" && (cli === "copilot" ? copilotBox(screen) : codexBox(screen)) === plainText(text);
 }

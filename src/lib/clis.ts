@@ -44,6 +44,14 @@ export const AGENT_CLIS: {
     docs: "https://github.com/can1357/oh-my-pi",
     desc: { ko: "여러 회사의 모델을 쓰는 오픈소스 코딩 에이전트", en: "Open source coding agent for models of many companies" },
   },
+  {
+    id: "agy",
+    name: "Antigravity CLI",
+    short: "Antigravity",
+    install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    docs: "https://antigravity.google/docs/cli/getting-started",
+    desc: { ko: "Google의 코딩 에이전트", en: "Google's coding agent" },
+  },
 ];
 
 /** The short name of an agent, or the command itself for one the user added. */
@@ -54,6 +62,7 @@ export function cliName(command: string | null | undefined): string {
 /** PowerShell may refuse npm's script but not its .cmd. */
 export function installCommand(id: CliId, windows: boolean): string {
   if (id === "omp" && windows) return "irm https://omp.sh/install.ps1 | iex";
+  if (id === "agy" && windows) return "irm https://antigravity.google/cli/install.ps1 | iex";
   const command = AGENT_CLIS.find((c) => c.id === id)!.install;
   return windows ? command.replace(/^npm /, "npm.cmd ") : command;
 }
@@ -62,5 +71,6 @@ export function installCommand(id: CliId, windows: boolean): string {
 export function remoteCommand(cli: string | null): { command: string; via: string } | null {
   if (cli === "claude") return { command: "/remote-control", via: "Anthropic" };
   if (cli === "copilot") return { command: "/remote", via: "GitHub" };
+  if (cli === "agy") return { command: "/remote-control", via: "Google" };
   return null;
 }

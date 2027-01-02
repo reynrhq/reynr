@@ -277,7 +277,24 @@ pub fn record_session(
                 Err(e) => eprintln!("reynr-daemon failed to record a task: {e}"),
             }
         };
+        let mut counted: Option<(String, u64)> = None;
         while let Ok(event) = rx.recv() {
+            // Counted in every folder, also in those without Git.
+            if event == TurnEvent::End {
+                if let Some((cli, began)) = counted.take() {
+                    let folder = cwd.clone();
+                    std::thread::spawn(move || {
+                        // The CLI writes the end of its work a moment after it says so.
+                        std::thread::sleep(std::time::Duration::from_millis(1500));
+                        crate::spending::count_cost(&cli, &folder, began);
+                    });
+                }
+            } else if counted.is_none() {
+                if let Some(cli) = command.lock().ok().and_then(|c| c.clone()).filter(|c| crate::collab::AGENT_CLIS.contains(&c.as_str())) {
+                    crate::spending::count_turn(&cli);
+                    counted = Some((cli, now_ms()));
+                }
+            }
             if event == TurnEvent::End {
                 close(&mut open);
             } else if open.is_none() {

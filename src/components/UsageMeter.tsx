@@ -1,68 +1,27 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { SessionKindIcon } from "./Icons";
 import { AGENT_CLIS } from "../lib/clis";
 import { tr } from "../lib/i18n";
 import type { UiLanguage } from "../lib/settings";
-import {
-  copilotUsageAsked,
-  currentUsage,
-  providerName,
-  readCopilotUsage,
-  readUsage,
-  showCopilotUsage,
-  untilReset,
-  windowName,
-  type CliUsage,
-} from "../lib/usage";
-
-const REFRESH_MS = 15_000;
-/** Claude Code reports a moment after it has answered. */
-const SETTLE_MS = 2_000;
-const HIGH = 80;
+import { copilotUsageAsked, HIGH, providerName, showCopilotUsage, untilReset, windowName } from "../lib/usage";
+import { useUsage } from "../lib/useUsage";
 
 /** How much of each subscription is used, as the CLIs last reported it. */
-export function UsageMeter({ lang, refresh, copilots }: { lang: UiLanguage; refresh: number; copilots: string[] }) {
+export function UsageMeter({ lang, refresh, copilots, onOpen }: { lang: UiLanguage; refresh: number; copilots: string[]; onOpen: () => void }) {
   const isKo = lang === "ko";
-  const copilotsRef = useRef(copilots);
-  copilotsRef.current = copilots;
   const [asks, setAsks] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [asked, setAsked] = useState(copilotUsageAsked);
-  const [usage, setUsage] = useState<CliUsage[]>([]);
-  const [now, setNow] = useState(() => Date.now() / 1000);
-
-  useEffect(() => {
-    let cancelled = false;
-    const load = () => {
-      if (document.hidden) return;
-      void readUsage()
-        .then((next) => {
-          if (cancelled) return;
-          const time = Date.now() / 1000;
-          const copilot = readCopilotUsage(copilotsRef.current, time);
-          setUsage(copilot ? [...next, copilot] : next);
-          setNow(time);
-        })
-        .catch(() => {});
-    };
-    load();
-    const settled = setTimeout(load, SETTLE_MS);
-    const timer = setInterval(load, REFRESH_MS);
-    return () => {
-      cancelled = true;
-      clearTimeout(settled);
-      clearInterval(timer);
-    };
-  }, [refresh]);
-
-  const shown = currentUsage(usage, now);
+  const { shown, now } = useUsage(refresh, copilots);
   const missing = copilots.length > 0 && !shown.some((u) => u.cli === "copilot");
   const offers = missing && !asked;
   if (shown.length === 0 && !missing) return null;
   const several = shown.filter((u) => u.cli === "omp").length > 1;
   return (
     <div className="px-3 py-2 space-y-1.5 shrink-0" aria-label={isKo ? "구독 사용량" : "Subscription usage"}>
+      {shown.length > 0 && (
+      <button type="button" onClick={onOpen} aria-label={tr(lang, "사용량 자세히 보기", "Show usage in detail")} aria-haspopup="dialog" className="-mx-1.5 px-1.5 py-1 w-[calc(100%+12px)] block space-y-1.5 rounded-lg text-left hover:bg-zinc-800/60">
       {shown.map((u) => {
         const cli = AGENT_CLIS.find((c) => c.id === u.cli)?.name ?? u.cli;
         const provider = u.provider ? providerName(u.provider) : null;
@@ -106,6 +65,8 @@ export function UsageMeter({ lang, refresh, copilots }: { lang: UiLanguage; refr
           </div>
         );
       })}
+      </button>
+      )}
       {offers && (
         <button type="button" onClick={() => setAsks(true)} className="flex items-center gap-2 text-[11px] text-zinc-400 hover:text-zinc-200">
           <SessionKindIcon command="copilot" />

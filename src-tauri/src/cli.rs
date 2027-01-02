@@ -177,7 +177,8 @@ fn fallback_cli_dirs() -> Vec<PathBuf> {
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         dirs.push(PathBuf::from(&local).join("Programs"));
         dirs.push(PathBuf::from(&local).join("Volta").join("bin"));
-        dirs.push(PathBuf::from(local).join("omp"));
+        dirs.push(PathBuf::from(&local).join("omp"));
+        dirs.push(PathBuf::from(local).join("agy").join("bin"));
     }
     if let Ok(profile) = std::env::var("USERPROFILE") {
         let p = PathBuf::from(profile);
@@ -238,6 +239,7 @@ pub async fn detect_clis() -> Vec<DetectedCli> {
             ("codex", "Codex CLI", "codex"),
             ("copilot", "Copilot CLI", "copilot"),
             ("omp", "omp", "omp"),
+            ("agy", "Antigravity CLI", "agy"),
         ];
 
         candidates
@@ -320,6 +322,15 @@ pub fn run_quietly(id: &str, args: &[&str]) -> Option<String> {
     cmd.output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
+/// `agy models`: a name for the option, a tab, and a name to read. How long it thinks is part of both.
+fn agy_models(out: &str) -> Vec<CliModel> {
+    out.lines()
+        .filter_map(|l| Some(l.split_once('\t')?.0.trim()))
+        .filter(|id| !id.is_empty() && !id.contains(' '))
+        .map(|id| CliModel { id: id.to_string(), efforts: Vec::new() })
+        .collect()
+}
+
 /// Models a CLI itself lists. Empty when it does not, e.g. in another version.
 #[tauri::command]
 pub async fn cli_models(id: String) -> Vec<CliModel> {
@@ -327,6 +338,7 @@ pub async fn cli_models(id: String) -> Vec<CliModel> {
         "codex" => (&["debug", "models"], codex_models),
         "copilot" => (&["help", "config"], copilot_models),
         "omp" => (&["models", "--json"], omp_models),
+        "agy" => (&["models"], agy_models),
         _ => return Vec::new(),
     };
     let run = tauri::async_runtime::spawn_blocking(move || {
@@ -372,6 +384,9 @@ mod tests {
             efforts: efforts.into_iter().map(String::from).collect(),
         });
         assert_eq!(omp_models(omp), expected);
+        let agy = "Fetching available models...\nm-1-high\tM One (High)\nm-1-low\tM One (Low)\n";
+        let ids: Vec<String> = agy_models(agy).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["m-1-high", "m-1-low"]);
     }
 
     #[test]

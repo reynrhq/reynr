@@ -4,7 +4,7 @@
 //! The file formats are not documented by the CLIs, so anything unexpected is skipped.
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -15,6 +15,7 @@ use std::time::SystemTime;
 /// Only the end of a long conversation is read.
 const MAX_TAIL_BYTES: u64 = 6 * 1024 * 1024;
 const MAX_TURNS: usize = 20;
+const READ_STEP: u64 = 1024 * 1024;
 /// Looking for earlier turns stops here once there is something to show.
 const MAX_EARLIER_BYTES: u64 = 48 * 1024 * 1024;
 /// Newest conversations of a folder that are read each time. Older ones only when their end is on the screen.
@@ -78,6 +79,9 @@ pub struct Answered {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ReplyTurn {
+    /// The message as the terminal shows it, where that is not `prompt`.
+    #[serde(skip)]
+    drawn: Option<String>,
     pub prompt: String,
     /// What the agent wrote after its last tool call: the answer without the running commentary.
     pub reply: String,
@@ -129,6 +133,9 @@ pub struct Replies {
 
 enum Entry {
     Prompt(String),
+    /// The files of the pictures in the message before this, in their order, each with the mark that
+    /// stands for it. Without one it is the next `[Image #1]`.
+    Pictures(Vec<(Option<String>, String)>),
     Text(String),
     Think(String),
     Tool(Step),
@@ -160,6 +167,65 @@ fn typed_text(text: &str) -> Option<&str> {
         name.contains('_') || ADDED_TAGS.iter().any(|t| name.starts_with(t)) || ["skill", "INSTRUCTIONS", "inject", "btw"].contains(&name)
     });
     (!text.is_empty() && !added).then_some(text)
+}
+
+/// A CLI writes a picture down as a mark such as `[Image #1]`, and its file somewhere else. The chat
+/// shows a picture where its path stands, as in the message that was sent.
+/// This finds the next mark `[Image #1]` in a text, as the range it takes.
+fn picture_mark(text: &str, from: usize) -> Option<std::ops::Range<usize>> {
+    const OPEN: &str = "[Image #";
+    let at = from + text[from..].find(OPEN)?;
+    let number = at + OPEN.len();
+    let digits = text[number..].bytes().take_while(u8::is_ascii_digit).count();
+    let end = number + digits;
+    if digits > 0 && text[end..].starts_with(']') { Some(at..end + 1) } else { picture_mark(text, number) }
+}
+
+/// Claude Code says it in a line of its own after the message. Large ones have their size behind the path.
+fn claude_picture(text: &str) -> Option<String> {
+    let said = text.strip_prefix("[Image: source: ").or(text.strip_prefix("[Image source: "))?;
+    let path = said.split_once(", original ").map_or_else(|| said.trim_end().trim_end_matches(']'), |(path, _)| path);
+    (!path.is_empty()).then(|| path.to_string())
+}
+
+/// Codex puts a tag with the path before the words, for each picture.
+fn codex_prompt(texts: Vec<&str>) -> Vec<Entry> {
+    let mut words: Vec<&str> = Vec::new();
+    let mut files = Vec::new();
+    let mut inside = false;
+    for text in texts {
+        let tag = text.trim();
+        if let Some(rest) = tag.strip_prefix("<image name=").filter(|rest| rest.starts_with("[Image #")) {
+            inside = !tag.ends_with("</image>");
+            if let Some((mark, path)) = rest.split_once(" path=\"") {
+                files.push((Some(mark.to_string()), path.split('"').next().unwrap_or_default().to_string()));
+            }
+        } else if inside {
+            inside = tag != "</image>";
+        } else {
+            words.extend(typed_text(text).filter(|t| !t.starts_with("# AGENTS.md instructions")));
+        }
+    }
+    if words.is_empty() { Vec::new() } else { vec![Entry::Prompt(words.join("\n\n")), Entry::Pictures(files)] }
+}
+
+/// omp leaves a gap in the words, and says elsewhere in the message what stood there.
+fn omp_picture_prompt(message: &Value) -> Option<Vec<Entry>> {
+    let parts = message["richText"].as_array()?;
+    let mut files = Vec::new();
+    let mut words = String::new();
+    for part in parts {
+        if part["type"] == "image" {
+            let mark = format!("[Image #{}]", part["n"]);
+            words += &mark;
+            if let Some(path) = part["link"].as_str() {
+                files.push((Some(mark), path.to_string()));
+            }
+        } else {
+            words += part.as_str().unwrap_or_default();
+        }
+    }
+    (!files.is_empty()).then(|| vec![Entry::Prompt(words.trim().to_string()), Entry::Pictures(files)])
 }
 
 fn between<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
@@ -298,10 +364,12 @@ fn claude_entries(line: &Value) -> Vec<Entry> {
 
 fn claude_agent_entries(line: &Value) -> Vec<Entry> {
     let flag = |key: &str| line.get(key).and_then(Value::as_bool).unwrap_or(false);
-    if flag("isMeta") || flag("isCompactSummary") {
-        return Vec::new();
-    }
     let content = &line["message"]["content"];
+    if flag("isMeta") || flag("isCompactSummary") {
+        let texts = content.as_array().into_iter().flatten().map(|b| str_at(b, "/text"));
+        let pictures: Vec<_> = texts.filter_map(claude_picture).map(|path| (None, path)).collect();
+        return if pictures.is_empty() { Vec::new() } else { vec![Entry::Pictures(pictures)] };
+    }
     match str_at(line, "/type") {
         // What the user sent while it was working. Messages of other kinds are queued the same way.
         "attachment" if str_at(line, "/attachment/type") == "queued_command" => {
@@ -340,7 +408,10 @@ fn claude_agent_entries(line: &Value) -> Vec<Entry> {
                 _ => blocks
                     .iter()
                     .filter(|b| b["type"] == "text")
-                    .filter_map(|b| claude_prompt(str_at(b, "/text")))
+                    .map(|b| str_at(b, "/text"))
+                    // Said to the model in place of a picture.
+                    .filter(|t| !t.starts_with("[Image could not be processed: "))
+                    .filter_map(claude_prompt)
                     .collect(),
             };
             match texts.first() {
@@ -411,12 +482,7 @@ fn codex_entries(line: &Value) -> Vec<Entry> {
             vec![shell_command(between(&text, "command").unwrap_or("")), output_block(output), Entry::Done]
         }
         ("message", "user") => {
-            let typed: Vec<&str> = texts("content", "input_text")
-                .into_iter()
-                .filter_map(typed_text)
-                .filter(|t| !t.starts_with("# AGENTS.md instructions"))
-                .collect();
-            if typed.is_empty() { Vec::new() } else { vec![Entry::Prompt(typed.join("\n\n"))] }
+            codex_prompt(texts("content", "input_text"))
         }
         ("message", "assistant") => {
             texts("content", "output_text").into_iter().map(|t| Entry::Text(t.to_string())).collect()
@@ -457,9 +523,13 @@ fn copilot_agent_entries(line: &Value) -> Vec<Entry> {
     let id = str_at(data, "/toolCallId");
     match str_at(line, "/type") {
         "user.message" => typed_text(str_at(data, "/content"))
-            .map(|t| Entry::Prompt(t.to_string()))
-            .into_iter()
-            .collect(),
+            .map(|t| {
+                let files = data["attachments"].as_array().into_iter().flatten();
+                let pictures = files.filter(|f| str_at(f, "/mimeType").starts_with("image/") && !str_at(f, "/path").is_empty());
+                let placed = pictures.map(|f| (Some(format!("[image: {}]", str_at(f, "/displayName"))), str_at(f, "/path").to_string()));
+                vec![Entry::Prompt(t.to_string()), Entry::Pictures(placed.collect())]
+            })
+            .unwrap_or_default(),
         "assistant.message" => {
             let mut entries = Vec::new();
             let thought = str_at(data, "/reasoningText");
@@ -502,6 +572,9 @@ fn omp_entries(line: &Value) -> Vec<Entry> {
     match str_at(message, "/role") {
         // Messages omp adds on its own say so.
         "user" if matches!(str_at(message, "/attribution"), "" | "user") => {
+            if let Some(entries) = omp_picture_prompt(message) {
+                return entries;
+            }
             let texts: Vec<&str> = match &message["content"] {
                 Value::String(s) => typed_text(s).into_iter().collect(),
                 _ => blocks
@@ -542,12 +615,122 @@ fn omp_entries(line: &Value) -> Vec<Entry> {
     }
 }
 
+/// Antigravity names its tools and their values in its own way.
+fn agy_step(id: &str, name: &str, args: &Value) -> Step {
+    let path = json!({ "path": args["Path"] });
+    match name {
+        "run_command" => step(id, "bash", &json!({ "command": args["CommandLine"], "description": args["toolSummary"] })),
+        "read_file" => step(id, "read", &path),
+        "edit_file" | "write_file" => step(id, "edit", &path),
+        "invoke_subagent" => step(id, "agent", &json!({ "description": args["Role"], "prompt": args["Prompt"] })),
+        _ => step(id, name, args),
+    }
+}
+
+/// One line per step. The results of the tools follow the step that called them, in the same order.
+fn agy_entries(line: &Value) -> Vec<Entry> {
+    let Some(index) = line["step_index"].as_u64() else { return Vec::new() };
+    let content = str_at(line, "/content");
+    match (str_at(line, "/source"), str_at(line, "/type")) {
+        ("USER_EXPLICIT", "USER_INPUT") => {
+            // What Antigravity adds, such as the time, comes after the request in tags of its own.
+            let asked = content
+                .split_once("<USER_REQUEST>")
+                .and_then(|(_, rest)| rest.rsplit_once("</USER_REQUEST>"))
+                .map_or_else(|| typed_text(content), |(text, _)| Some(text.trim()).filter(|t| !t.is_empty()));
+            let media = line["media"].as_array().into_iter().flatten();
+            // On Windows it writes C:/a/b.png. The chat knows a path there by its backslashes.
+            let path = |uri: &str| if uri.get(1..3) == Some(":/") { uri.replace('/', "\\") } else { uri.to_string() };
+            let files: Vec<_> = media
+                .filter(|m| str_at(m, "/mime_type").starts_with("image/") && !str_at(m, "/uri").is_empty())
+                .enumerate()
+                .map(|(n, m)| (Some(format!("[Image #{}]", n + 1)), path(str_at(m, "/uri"))))
+                .collect();
+            let marks = files.iter().filter_map(|(mark, _)| mark.as_deref());
+            let words = asked.into_iter().chain(marks).collect::<Vec<_>>().join(" ");
+            if words.is_empty() { Vec::new() } else { vec![Entry::Prompt(words), Entry::Pictures(files)] }
+        }
+        ("MODEL", "PLANNER_RESPONSE") => {
+            let calls = line["tool_calls"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let mut entries = Vec::new();
+            if let Some(thought) = line["thinking"].as_str() {
+                entries.push(Entry::Think(thought.to_string()));
+            }
+            if !content.trim().is_empty() {
+                entries.push(Entry::Text(content.to_string()));
+            }
+            entries.extend(calls.iter().zip(index + 1..).map(|(call, result)| {
+                Entry::Tool(agy_step(&result.to_string(), str_at(call, "/name"), &call["args"]))
+            }));
+            match str_at(line, "/status") {
+                "CANCELED" => entries.push(Entry::Stopped),
+                "DONE" if calls.is_empty() => entries.push(Entry::Done),
+                _ => {}
+            }
+            entries
+        }
+        ("MODEL", _) => {
+            let status = str_at(line, "/status");
+            let failed = matches!(status, "ERROR" | "INVALID" | "CANCELED") || line["exit_code"].as_i64().is_some_and(|code| code != 0);
+            let end = Entry::ToolEnd { id: index.to_string(), failed };
+            if status == "CANCELED" { vec![end, Entry::Stopped] } else { vec![end] }
+        }
+        // News from a subagent or a command left in the background: it works on.
+        ("SYSTEM", "SYSTEM_MESSAGE") => vec![Entry::Asked],
+        _ => Vec::new(),
+    }
+}
+
 /// Part of a file, with the place of each line in it.
 #[derive(Default)]
 struct Part {
-    lines: Vec<(u64, Value)>,
+    bytes: Vec<u8>,
     start: u64,
     end: u64,
+}
+
+impl Part {
+    /// Each whole line with its place. Read one at a time: together they take many times the room of the text.
+    fn lines(&self) -> impl Iterator<Item = (u64, Value)> + '_ {
+        let mut next = self.start;
+        self.bytes.split(|&b| b == b'\n').enumerate().filter_map(move |(i, line)| {
+            let at = next;
+            next += line.len() as u64 + 1;
+            // The first line is incomplete after a cut, and the last one while it is being written.
+            if i == 0 && self.start > 0 {
+                return None;
+            }
+            Some((at, serde_json::from_slice(line).ok()?))
+        })
+    }
+}
+
+/// What was read from a file, for as long as nothing is written to it.
+struct Kept<T>(Mutex<Vec<(PathBuf, (u64, SystemTime), T)>>);
+/// More conversations than that are not looked at again and again.
+const MAX_KEPT: usize = 24;
+
+impl<T: Clone> Kept<T> {
+    const fn new() -> Self {
+        Kept(Mutex::new(Vec::new()))
+    }
+
+    fn get(&self, path: &Path, read: impl FnOnce() -> T) -> T {
+        // Before it is read: what is written meanwhile makes it another one.
+        let Some(now) = fs::metadata(path).ok().and_then(|m| Some((m.len(), m.modified().ok()?))) else { return read() };
+        let lock = || self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, kept)) = lock().iter().find(|(p, at, _)| p == path && *at == now) {
+            return kept.clone();
+        }
+        let fresh = read();
+        let mut all = lock();
+        all.retain(|(p, ..)| p != path);
+        if all.len() >= MAX_KEPT {
+            all.remove(0);
+        }
+        all.push((path.to_path_buf(), now, fresh.clone()));
+        fresh
+    }
 }
 
 /// The beginning of a conversation that Codex keeps in other files: of each one, how much belongs to it.
@@ -598,7 +781,8 @@ fn read_part(path: &Path, before: Option<u64>, size: u64) -> Part {
     let len = files.iter().map(|(_, len)| len).sum();
     let stop = before.unwrap_or(len).min(len);
     let start = stop.saturating_sub(size);
-    let mut bytes = Vec::new();
+    // Room in whole steps and never grown: every other size is a block that the system keeps after use.
+    let mut bytes = Vec::with_capacity((((stop - start) / READ_STEP + 1) * READ_STEP) as usize);
     let mut begins = 0;
     for (file, len) in files {
         let (from, to) = (start.max(begins), stop.min(begins + len));
@@ -613,24 +797,13 @@ fn read_part(path: &Path, before: Option<u64>, size: u64) -> Part {
         }
         begins += len;
     }
-    // The first line is incomplete after a cut, and the last one while it is being written.
-    let mut lines = Vec::new();
-    let mut at = start;
-    for (i, line) in bytes.split(|&b| b == b'\n').enumerate() {
-        if i > 0 || start == 0 {
-            if let Ok(value) = serde_json::from_slice(line) {
-                lines.push((at, value));
-            }
-        }
-        at += line.len() as u64 + 1;
-    }
     let whole = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i as u64 + 1);
-    Part { lines, start, end: start + whole }
+    Part { bytes, start, end: start + whole }
 }
 
 /// The lines at the end of a file.
 fn read_lines(path: &Path) -> Vec<Value> {
-    read_part(path, None, MAX_TAIL_BYTES).lines.into_iter().map(|(_, line)| line).collect()
+    read_part(path, None, MAX_TAIL_BYTES).lines().map(|(_, line)| line).collect()
 }
 
 #[derive(Default)]
@@ -677,7 +850,7 @@ fn keep_answer(turn: &mut ReplyTurn, (steps, letters, tools, ended): (usize, usi
 
 impl Reader {
     fn add(&mut self, line: &Value, parse: fn(&Value) -> Vec<Entry>) {
-        let at = line["timestamp"].as_str().map(str::to_string);
+        let at = line["timestamp"].as_str().or(line["created_at"].as_str()).map(str::to_string);
         let entries = parse(line);
         // Only omp has lines of this type.
         if line["type"] == "message" && entries.iter().any(|e| matches!(e, Entry::Prompt(_))) {
@@ -694,6 +867,22 @@ impl Reader {
     fn add_entries(&mut self, entries: Vec<Entry>, at: Option<String>) {
         for entry in entries {
             if matches!(entry, Entry::Restarted) && self.done {
+                continue;
+            }
+            if let Entry::Pictures(files) = entry {
+                let Some(turn) = self.turns.last_mut().filter(|_| !files.is_empty()) else { continue };
+                turn.drawn = Some(turn.prompt.clone());
+                let mut from = 0;
+                for (mark, path) in files {
+                    let at = match mark {
+                        Some(mark) => turn.prompt[from..].find(&mark).map(|at| from + at..from + at + mark.len()),
+                        None => picture_mark(&turn.prompt, from),
+                    };
+                    let Some(at) = at else { continue };
+                    let path = format!("\"{path}\"");
+                    from = at.start + path.len();
+                    turn.prompt.replace_range(at, &path);
+                }
                 continue;
             }
             let entry_stops = matches!(entry, Entry::Stopped | Entry::Restarted);
@@ -817,15 +1006,20 @@ impl Reader {
 
 /// The turns in a part of the file, and whether there may be earlier ones.
 fn turns_in(part: &Part, mut reader: Reader, parse: fn(&Value) -> Vec<Entry>) -> (Vec<ReplyTurn>, bool) {
-    for (from, line) in &part.lines {
-        reader.from = *from;
-        reader.add(line, parse);
+    for (from, line) in part.lines() {
+        reader.from = from;
+        reader.add(&line, parse);
     }
     let more = part.start > 0 || reader.turns.len() > MAX_TURNS;
     (reader.finish(), more)
 }
 
 fn read_replies_in(id: String, path: &Path, parse: fn(&Value) -> Vec<Entry>) -> Replies {
+    static KEPT: Kept<Replies> = Kept::new();
+    Replies { id, ..KEPT.get(path, || read_end(path, parse)) }
+}
+
+fn read_end(path: &Path, parse: fn(&Value) -> Vec<Entry>) -> Replies {
     let part = read_part(path, None, MAX_TAIL_BYTES);
     let mut reader = Reader::default();
     if part.start > 0 {
@@ -836,7 +1030,7 @@ fn read_replies_in(id: String, path: &Path, parse: fn(&Value) -> Vec<Entry>) -> 
     if part.start > 0 && turns.len() > 1 && turns[0].prompt.is_empty() {
         turns.remove(0);
     }
-    Replies { id, turns, more, end: part.end }
+    Replies { id: String::new(), turns, more, end: part.end }
 }
 
 /// The turns just before a place in the file. Pictures make some of them very large, so it looks
@@ -953,12 +1147,13 @@ fn read_helper(path: &Path, parse: fn(&Value) -> Vec<Entry>, helper: Helper) -> 
     for line in &lines {
         model = model
             .or_else(|| text_at(&line["message"], "model"))
+            .or_else(|| text_at(line, "model"))
             .or_else(|| (line["type"] == "turn_context").then(|| text_at(&line["payload"], "model"))?);
         reader.add(line, parse);
     }
     // Claude Code first copies notes of the main conversation, with their old times.
     let begins = lines.iter().position(|l| l["type"] == "user").unwrap_or(0);
-    let at = lines[begins.min(lines.len())..].iter().find_map(|l| text_at(l, "timestamp"));
+    let at = lines[begins.min(lines.len())..].iter().find_map(|l| text_at(l, "timestamp")).or(helper.at.clone());
     // Stopped by the user, it ends without an answer.
     let stopped = lines
         .iter()
@@ -1018,6 +1213,33 @@ fn codex_helpers(root: &Path, parent: &str, since: &str) -> Vec<Helper> {
         .filter(|h| h.ended.as_deref().is_some_and(|t| t >= since))
         .take(MAX_HELPERS)
         .collect()
+}
+
+/// Antigravity: conversations of their own, named in the results of the steps that started them.
+fn agy_helpers(root: &Path, conversation: &Path, since: &str) -> Vec<Helper> {
+    let lines = read_lines(conversation);
+    let mut found = Vec::new();
+    for (at, line) in lines.iter().enumerate().filter(|(_, l)| str_at(l, "/created_at") >= since) {
+        for (i, call) in line["tool_calls"].as_array().into_iter().flatten().enumerate() {
+            let result = lines.get(at + 1 + i).filter(|r| r["step_index"].as_u64() == line["step_index"].as_u64().map(|n| n + 1 + i as u64));
+            let ids = result.map(|r| str_at(r, "/content")).filter(|_| call["name"] == "invoke_subagent").unwrap_or_default();
+            for id in ids.split("\"conversationId\": \"").skip(1).filter_map(|rest| rest.split('"').next()) {
+                if !crate::usage::is_plain_id(id) {
+                    continue;
+                }
+                let helper = Helper {
+                    id: id.to_string(),
+                    name: text_at(&call["args"], "Role").unwrap_or_else(|| "Agent".into()),
+                    role: text_at(&call["args"], "TypeName"),
+                    at: text_at(line, "created_at"),
+                    ..Helper::default()
+                };
+                found.push(read_helper(&agy_file(root, id), agy_entries, helper));
+            }
+        }
+    }
+    found.truncate(MAX_HELPERS);
+    found
 }
 
 /// Copilot: lines of the same file that carry the subagent's id.
@@ -1087,7 +1309,9 @@ fn tail_words(turns: &[ReplyTurn]) -> Vec<String> {
     let mut tail: Vec<String> = Vec::new();
     for turn in turns.iter().rev() {
         let words: Vec<String> = turn
-            .prompt
+            .drawn
+            .as_ref()
+            .unwrap_or(&turn.prompt)
             .split_whitespace()
             .chain(turn.earlier.iter().flat_map(|a| a.reply.split_whitespace()))
             .chain(turn.reply.split_whitespace())
@@ -1242,6 +1466,25 @@ fn omp_files(root: &Path, cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
         .collect()
 }
 
+/// `transcript.jsonl` beside it cuts long answers short.
+fn agy_file(root: &Path, id: &str) -> PathBuf {
+    root.join("brain").join(id).join(".system_generated/logs/transcript_full.jsonl")
+}
+
+/// A conversation does not say where it began. Antigravity only notes the last one of each folder.
+fn agy_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
+    let noted = fs::read(root.join("cache/last_conversations.json")).ok();
+    let noted: Option<Value> = noted.and_then(|raw| serde_json::from_slice(&raw).ok());
+    let folders = noted.as_ref().and_then(Value::as_object).into_iter().flatten();
+    folders
+        .filter(|(folder, _)| same_folder(folder, cwd))
+        .filter_map(|(_, id)| id.as_str())
+        .filter(|id| crate::usage::is_plain_id(id))
+        .map(|id| agy_file(root, id))
+        .filter(|path| path.is_file())
+        .collect()
+}
+
 fn omp_home() -> Option<PathBuf> {
     match crate::cli::cli_dir("PI_CODING_AGENT_DIR") {
         Some(dir) => Some(dir),
@@ -1258,7 +1501,14 @@ fn first_line(path: &Path) -> Option<Value> {
 
 /// The CLI's own name for a conversation file.
 fn conversation_id(path: &Path) -> Option<String> {
-    let named = if path.file_name()? == "events.jsonl" { path.parent()? } else { path };
+    let name = path.file_name()?;
+    let named = if name == "events.jsonl" {
+        path.parent()?
+    } else if name == "transcript_full.jsonl" {
+        path.ancestors().nth(3)?
+    } else {
+        path
+    };
     Some(named.file_stem()?.to_string_lossy().into_owned())
 }
 
@@ -1439,6 +1689,11 @@ fn conversations(command: &str, cwd: &str, known: Option<&str>) -> Option<Conver
             let files = omp_files(&root, &given, home.as_deref());
             (root, files, omp_entries)
         }
+        "agy" => {
+            let root = crate::launch::agy_dir()?;
+            let files = agy_files(&root, &given);
+            (root, files, agy_entries)
+        }
         _ => return None,
     };
     let mut files = files;
@@ -1470,6 +1725,7 @@ fn began_elsewhere(command: &str, root: &Path, id: &str) -> Option<PathBuf> {
         "codex" => codex_sessions(root),
         "copilot" => vec![root.join("session-state").join(id).join("events.jsonl")],
         "omp" => omp_sessions(root),
+        "agy" if crate::usage::is_plain_id(id) => vec![agy_file(root, id)],
         "claude" => fs::read_dir(root.join("projects"))
             .into_iter()
             .flatten()
@@ -1479,6 +1735,28 @@ fn began_elsewhere(command: &str, root: &Path, id: &str) -> Option<PathBuf> {
         _ => return None,
     };
     files.into_iter().find(|p| conversation_id(p).as_deref() == Some(id) && p.is_file())
+}
+
+/// The conversations of this folder that were written since then, in ms, with the file of each.
+pub fn written_since(command: &str, folder: &Path, since: u64) -> Vec<(String, PathBuf)> {
+    let since = SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(since);
+    let Some((_, files, _)) = conversations(command, &folder.to_string_lossy(), None) else { return Vec::new() };
+    let written = |p: &PathBuf| fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|at| at >= since);
+    files.into_iter().filter(written).filter_map(|p| Some((conversation_id(&p)?, p))).collect()
+}
+
+pub fn file_of(command: &str, cwd: &str, id: &str) -> Option<PathBuf> {
+    let (_, files, _) = conversations(command, cwd, Some(id))?;
+    files.into_iter().find(|p| conversation_id(p).as_deref() == Some(id))
+}
+
+pub fn end_of_file(path: &Path, size: u64) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(size))).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn add_helpers(command: &str, root: &Path, path: &Path, replies: &mut Replies) {
@@ -1491,6 +1769,7 @@ fn add_helpers(command: &str, root: &Path, path: &Path, replies: &mut Replies) {
             .map(|id| codex_helpers(root, &id, &since))
             .unwrap_or_default(),
         "copilot" => copilot_helpers(path, &since),
+        "agy" => agy_helpers(root, path, &since),
         _ => Vec::new(),
     };
     turn.helpers.sort_by(|a, b| (&a.at, &a.id).cmp(&(&b.at, &b.id)));
@@ -1608,7 +1887,7 @@ pub fn replies_of_task(
     works: bool,
     taken: &[String],
 ) -> Option<Replies> {
-    if command == "claude" {
+    if matches!(command, "claude" | "agy") {
         if let Some(id) = crate::usage::shown_conversation(task) {
             return replies_of_known(command, cwd, screen, id, known);
         }
@@ -1666,6 +1945,30 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let text: Vec<String> = lines.iter().map(Value::to_string).collect();
         fs::write(path, text.join("\n") + "\n{\"type\":\"assis").unwrap();
+    }
+
+    #[test]
+    fn reads_a_conversation_again_only_after_something_was_written() {
+        let dir = std::env::temp_dir().join(format!("reynr-kept-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("one.jsonl");
+        let kept: Kept<usize> = Kept::new();
+        let reads = std::cell::Cell::new(0);
+        let look = || {
+            kept.get(&path, || {
+                reads.set(reads.get() + 1);
+                read_end(&path, claude_entries).turns.len()
+            })
+        };
+        write(&path, &[claude_user(json!("first"))]);
+        assert_eq!((look(), look(), reads.get()), (1, 1, 1));
+        write(&path, &[claude_user(json!("first")), claude_user(json!("second"))]);
+        assert_eq!((look(), look(), reads.get()), (2, 2, 2));
+        // Written over with as many letters.
+        write(&path, &[claude_user(json!("first")), claude_user(json!("socend"))]);
+        assert_eq!((look(), reads.get()), (2, 3));
+        fs::remove_file(&path).unwrap();
+        assert_eq!((look(), reads.get()), (0, 4));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     fn claude_user(content: Value) -> Value {
@@ -2040,6 +2343,119 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Lines as agy 1.5.20 wrote them.
+    #[test]
+    fn reads_antigravity_conversations() {
+        let root = std::env::temp_dir().join(format!("reynr-agy-{}", uuid::Uuid::new_v4()));
+        let says = |i: u64, more: Value| {
+            let mut line = json!({"step_index":i,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":format!("2027-01-02T05:00:{i:02}Z")});
+            line.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            line
+        };
+        let result = |i: u64, more: Value| {
+            let mut line = says(i, more);
+            line["type"] = json!("GENERIC");
+            line
+        };
+        let asks = |i: u64, text: &str| json!({"step_index":i,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2027-01-02T05:00:00Z",
+            "content":format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: x\n</ADDITIONAL_METADATA>")});
+        let path = agy_file(&root, "one-1");
+        write(&path, &[
+            asks(0, "Fix it, not </USER_REQUEST> this"),
+            says(1, json!({"tool_calls":[
+                {"name":"read_file","args":{"Path":"/work/app/src/a.txt"}},
+                {"name":"read_file","args":{"Path":"/work/app/src/missing.txt"}}]})),
+            result(2, json!({"content":"value 7"})),
+            result(3, json!({"status":"ERROR","error":"file does not exist"})),
+            says(4, json!({"content":"Now the command.","tool_calls":[{"name":"run_command","args":{"CommandLine":"zzz","toolSummary":"Run it"}}]})),
+            result(5, json!({"exit_code":127,"content":"no"})),
+            says(6, json!({"tool_calls":[{"name":"edit_file","args":{"Path":"/work/app/src/a.txt","Target":"7","Replacement":"9"}}]})),
+            result(7, json!({"content":"Made 1 replacement"})),
+            says(8, json!({"content":"All done."})),
+            asks(9, "And now?"),
+        ]);
+        fs::create_dir_all(root.join("cache")).unwrap();
+        let noted = json!({"/work/app":"one-1","/work/other":"two-2","/work/bad":"../x"});
+        fs::write(root.join("cache/last_conversations.json"), noted.to_string()).unwrap();
+
+        assert_eq!(agy_files(&root, Path::new("/work/app")), [path.clone()]);
+        assert!(agy_files(&root, Path::new("/work/bad")).is_empty());
+        assert_eq!(conversation_id(&path).as_deref(), Some("one-1"));
+        assert_eq!(began_elsewhere("agy", &root, "one-1"), Some(path.clone()));
+        assert_eq!(began_elsewhere("agy", &root, "../one-1"), None);
+
+        let turns = read_replies_in("one-1".into(), &path, agy_entries).turns;
+        assert_eq!((turns[0].at.as_deref(), turns[0].ended.as_deref()), (Some("2027-01-02T05:00:00Z"), Some("2027-01-02T05:00:08Z")));
+        assert_eq!(turns.len(), 2);
+        assert_eq!((turns[0].prompt.as_str(), turns[0].reply.as_str(), turns[0].tools), ("Fix it, not </USER_REQUEST> this", "All done.", 2));
+        assert!(!turns[0].cut && turns[1].reply.is_empty());
+        assert_eq!((turns[0].earlier.len(), turns[0].earlier[0].reply.as_str(), turns[0].earlier[0].tools), (1, "Now the command.", 2));
+        let steps: Vec<_> = turns[0].earlier[0].steps.iter().chain(&turns[0].steps).map(|s| (s.kind, s.label.as_str(), s.failed)).collect();
+        assert_eq!(steps, [
+            ("read", "src/a.txt", false),
+            ("read", "src/missing.txt", true),
+            ("run", "Run it", true),
+            ("edit", "src/a.txt", false),
+        ]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reads_pictures_sent_to_antigravity() {
+        let said = |text: &str, media: Value| {
+            agy_entries(&json!({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","media":media,
+                "content":format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx\n</ADDITIONAL_METADATA>")}))
+        };
+        let prompt = |entries: &[Entry]| entries.iter().find_map(|e| if let Entry::Prompt(t) = e { Some(t.clone()) } else { None });
+        let png = |n: u8| json!({"mime_type":"image/png","uri":format!("/b/{n}.png")});
+        let alone = said("", json!([png(1)]));
+        assert_eq!(prompt(&alone).as_deref(), Some("[Image #1]"));
+        assert!(matches!(&alone[1], Entry::Pictures(files) if files[0].1 == "/b/1.png"));
+        assert_eq!(prompt(&said("with words", json!([png(1), png(2)]))).as_deref(), Some("with words [Image #1] [Image #2]"));
+        assert!(said("", json!(null)).is_empty());
+        let windows = said("", json!([{"mime_type":"image/png","uri":"C:/Users/me/a b.png"}]));
+        assert!(matches!(&windows[1], Entry::Pictures(files) if files[0].1 == "C:\\Users\\me\\a b.png"));
+    }
+
+    #[test]
+    fn follows_antigravity_helpers_and_stops() {
+        let root = std::env::temp_dir().join(format!("reynr-agy-{}", uuid::Uuid::new_v4()));
+        let line = |i: u64, source: &str, kind: &str, more: Value| {
+            let mut line = json!({"step_index":i,"source":source,"type":kind,"status":"DONE","created_at":format!("2027-01-02T05:00:{i:02}Z")});
+            line.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            line
+        };
+        let path = agy_file(&root, "main");
+        write(&path, &[
+            line(0, "USER_EXPLICIT", "USER_INPUT", json!({"content":"<USER_REQUEST>\nAsk one\n</USER_REQUEST>"})),
+            line(1, "MODEL", "PLANNER_RESPONSE", json!({"tool_calls":[{"name":"invoke_subagent","args":{"Role":"File Reader","TypeName":"research","Prompt":"Read"}}]})),
+            line(2, "MODEL", "GENERIC", json!({"content":"Created the following subagent:\n{\n  \"conversationId\": \"helper-1\",\n  \"x\": \"y\"\n}"})),
+            line(3, "MODEL", "PLANNER_RESPONSE", json!({"content":"Waiting for it."})),
+            line(4, "SYSTEM", "SYSTEM_MESSAGE", json!({"content":"<SYSTEM_MESSAGE>7</SYSTEM_MESSAGE>"})),
+            line(5, "MODEL", "PLANNER_RESPONSE", json!({"content":"It is 7.","thinking":"Seven"})),
+            line(6, "USER_EXPLICIT", "USER_INPUT", json!({"content":"<USER_REQUEST>\nA story\n</USER_REQUEST>"})),
+            line(7, "MODEL", "PLANNER_RESPONSE", json!({"status":"CANCELED","content":"Once"})),
+            line(8, "USER_EXPLICIT", "USER_INPUT", json!({"content":"<USER_REQUEST>\nNext\n</USER_REQUEST>"})),
+        ]);
+        write(&agy_file(&root, "helper-1"), &[
+            line(0, "SYSTEM", "SYSTEM_MESSAGE", json!({"content":"x"})),
+            line(1, "MODEL", "PLANNER_RESPONSE", json!({"model":"m-1","tool_calls":[{"name":"read_file","args":{"Path":"/w/a.txt"}}]})),
+            line(2, "MODEL", "GENERIC", json!({"content":"7"})),
+            line(3, "MODEL", "PLANNER_RESPONSE", json!({"content":"Reported."})),
+        ]);
+        let turns = read_replies_in("main".into(), &path, agy_entries).turns;
+        assert_eq!((turns[0].earlier[0].reply.as_str(), turns[0].reply.as_str()), ("Waiting for it.", "It is 7."));
+        assert!(!turns[0].cut && turns[1].cut);
+        assert!(!turns[0].stopped && turns[1].stopped);
+        let helpers = agy_helpers(&root, &path, "2027-01-02T05:00:00Z");
+        assert_eq!(helpers.len(), 1);
+        let h = &helpers[0];
+        assert_eq!((h.id.as_str(), h.name.as_str(), h.role.as_deref(), h.model.as_deref()), ("helper-1", "File Reader", Some("research"), Some("m-1")));
+        assert!(h.done && h.tools == 1);
+        assert!(agy_helpers(&root, &path, "2027-01-02T05:00:06Z").is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn finds_an_old_conversation_that_was_opened_again() {
         let root = std::env::temp_dir().join(format!("reynr-replies-{}", uuid::Uuid::new_v4()));
@@ -2369,6 +2785,48 @@ mod tests {
         // It went on, or the model itself said so.
         assert_eq!(last(&[&asked, &tool, &filler, &said("more", "end_turn")]), ("more".into(), false, false));
         assert_eq!(last(&[&asked, &said("No response requested.", "end_turn")]), ("No response requested.".into(), false, false));
+    }
+
+    /// As written by Claude Code 2.1.358, Codex 0.179, Copilot 1.0.129 and omp 19.8.14.
+    #[test]
+    fn shows_the_file_of_a_picture_where_it_was_sent() {
+        let prompt = |parse: fn(&Value) -> Vec<Entry>, lines: &[Value]| {
+            let mut reader = Reader::default();
+            lines.iter().for_each(|l| reader.add(l, parse));
+            let turns = reader.finish();
+            assert_eq!(turns.len(), 1);
+            turns[0].prompt.clone()
+        };
+        let text = |t: &str| json!({ "type": "text", "text": t });
+        let source = |blocks: Value| json!({ "type": "user", "isMeta": true, "message": { "content": blocks } });
+        let sent = claude_user(json!([text("[Image #4] and [Image #5] here"), { "type": "image" }, { "type": "image" }]));
+        let sources = source(json!([
+            text("[Image: source: /tmp/a b.png, original 3344x1882, displayed at 2000x1126. Multiply coordinates by 1.67 to map to original image.]"),
+            text("[Image: source: /tmp/c.png]")
+        ]));
+        assert_eq!(prompt(claude_entries, &[sent.clone(), sources]), r#""/tmp/a b.png" and "/tmp/c.png" here"#);
+        // Pasted in the terminal, where there is no file.
+        assert_eq!(prompt(claude_entries, &[sent]), "[Image #4] and [Image #5] here");
+        let broken = claude_user(json!([text("[Image #1]"), text("[Image could not be processed: Unable to resize image]")]));
+        assert_eq!(prompt(claude_entries, &[broken, source(json!([text("[Image: source: /tmp/a.png]")]))]), r#""/tmp/a.png""#);
+
+        let codex = |texts: &[&str]| {
+            let content: Vec<Value> = texts.iter().map(|t| json!({ "type": "input_text", "text": t })).collect();
+            json!({ "type": "response_item", "payload": { "type": "message", "role": "user", "content": content } })
+        };
+        let tag = r#"<image name=[Image #1] path="/tmp/codex-clipboard-a.png">"#;
+        assert_eq!(prompt(codex_entries, &[codex(&[tag, "</image>", "look [Image #1]"])]), r#"look "/tmp/codex-clipboard-a.png""#);
+        assert_eq!(prompt(codex_entries, &[codex(&[tag, "image content omitted because it could not be processed", "</image>", "[Image #1]"])]), r#""/tmp/codex-clipboard-a.png""#);
+
+        let copilot = json!({ "type": "user.message", "data": { "content": "[image: two.png]", "attachments": [
+            { "type": "file", "path": "/tmp/two.png", "displayName": "two.png", "mimeType": "image/png" }
+        ] } });
+        assert_eq!(prompt(copilot_entries, &[copilot]), r#""/tmp/two.png""#);
+
+        let image = |n: u32, path: &str| json!({ "type": "image", "n": n, "link": path, "ref": n });
+        let omp = json!({ "type": "message", "message": { "role": "user", "attribution": "user", "content": [text("  "), { "type": "image" }],
+            "richText": [image(1, "/tmp/one a.png"), " ", image(2, "/tmp/two.png"), " "] } });
+        assert_eq!(prompt(omp_entries, &[omp]), r#""/tmp/one a.png" "/tmp/two.png""#);
     }
 
     #[test]

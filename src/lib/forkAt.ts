@@ -5,13 +5,13 @@ import { writeSession } from "./tauri";
 import { screenLines, terminalText, type ReplyCli } from "./terminalText";
 
 /**
- * Arguments that open a copy of a conversation, while the first one stays as it is. Copilot has none: it
- * can only fork the conversation that is open, and then shows the copy in place of the first one.
+ * Arguments that open a copy of a conversation, while the first one stays as it is. Copilot and Antigravity have none: they
+ * can only fork the conversation that is open, and then show the copy in place of the first one.
  */
 export function forkArgs(cli: ReplyCli, conversation: string): string[] | null {
   const id = cliConversationId(conversation);
   if (!id) return null;
-  return { claude: ["--resume", id, "--fork-session"], codex: ["fork", id], omp: ["--fork", id], copilot: null }[cli];
+  return { claude: ["--resume", id, "--fork-session"], codex: ["fork", id], omp: ["--fork", id], copilot: null, agy: null }[cli];
 }
 
 const LEFT = "\x1b[D";

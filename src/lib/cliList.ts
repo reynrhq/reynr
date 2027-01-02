@@ -151,6 +151,12 @@ const pageLines = (screen: string, cli: ReplyCli): string[] => {
 };
 
 export function readList(screen: string, cli: ReplyCli): CliList | null {
+  if (cli === "agy") {
+    const lines = screen.split("\n").map((l) => l.trimEnd());
+    const page = agyPage(lines);
+    // Its question about the folder names no key that closes it.
+    return START_QUESTION.test(page.title) || (listIsOpen(screen) && !readQuestion(screen, cli)) ? { ...page, actions: [], terminalOnly: [], ...(page.kind !== "other" && agyHints(lines)) } : null;
+  }
   const page = readPage(screen, cli);
   if (!page) return null;
   if (page.kind === "other" || START_QUESTION.test(page.title)) return { ...page, actions: [], terminalOnly: [] };
@@ -158,6 +164,74 @@ export function readList(screen: string, cli: ReplyCli): CliList | null {
   const footer = footerOf(lines);
   const offers = offersOf(cli, lines.slice(footer).map(bare), lines.slice(startOf(lines, footer - 1, cli)?.start ?? footer));
   return { ...page, ...offers };
+}
+
+/** What Antigravity names below its list and does only in the terminal. */
+function agyHints(lines: string[]): Pick<CliList, "actions" | "terminalOnly"> {
+  const from = lines.map((l) => l.startsWith("Keyboard: ")).lastIndexOf(true);
+  if (from < 0) return { actions: [], terminalOnly: [] };
+  const end = lines.findIndex((l, i) => i > from && !l);
+  const keys = lines.slice(from, end < 0 ? undefined : end).flatMap((l) => l.replace(/^Keyboard: /, "").trim().split(/\s{2,}/)).filter((k) => !/^\S*[←↑→↓]/.test(k));
+  const { actions, terminalOnly } = offersOf("agy", [keys.join(" · ")], []);
+  const search = lines.some((l) => /^ {2}(?:Type to search conversations\.\.\.|Search:)/.test(l));
+  return { actions, terminalOnly: search ? [...terminalOnly, { key: "", ko: "검색", en: "search" }] : terminalOnly };
+}
+
+/** Of Antigravity its models, its conversations and its question about the folder are read. Its other pages are left to the terminal. */
+function agyPage(lines: string[]): Page {
+  /** Below a list that is longer than its place. */
+  const PART = /^ {2}\[(\d+)-(\d+) of (\d+) items\]$/;
+  const page: Page = { kind: "other", title: "", about: "", items: [], current: -1, above: false, below: false, scale: null, adjust: null, keys: { enter: false, session: false, save: false } };
+  const rowsFrom = (first: number) => {
+    const end = lines.findIndex((l, i) => i >= first && (!/^[> ] \S/.test(l) || PART.test(l)));
+    return lines.slice(first, end < 0 ? lines.length : end);
+  };
+  const known = (title: string, about: string, rows: string[], items: ListItem[], adjust: string | null = null): Page => {
+    const current = rows.findIndex((l) => l.startsWith(">"));
+    const one = rows.filter((l) => l.startsWith(">")).length === 1;
+    const part = lines.map((l) => PART.exec(l)).filter(Boolean).pop();
+    const more = { above: !!part && Number(part[1]) > 1, below: !!part && Number(part[2]) < Number(part[3]) };
+    return one ? { ...page, kind: "list", title, about, items, current, adjust, ...more, keys: { ...page.keys, enter: true } } : page;
+  };
+  const trust = lines.indexOf("Do you trust the contents of this project?");
+  if (trust >= 0) {
+    const from = lines.lastIndexOf("Accessing workspace:", trust);
+    const rows = rowsFrom(lines.findIndex((l, i) => i > trust && /^[> ] Yes, I trust this folder$/.test(l)));
+    const about = lines.slice(from + 1, trust).map((l) => l.trim()).filter(Boolean).join("");
+    return from >= 0 ? known("Trust this folder?", about, rows, rows.map((l) => ({ label: l.slice(2), note: "", used: false }))) : page;
+  }
+  const talks = lines.lastIndexOf("  Conversations");
+  if (talks > 1 && /^ {3}CLI {4}Other {3}\(tab to cycle\)$/.test(lines[talks - 2]) && /^ {2}Type to search conversations\.\.\./.test(lines[talks + 1])) {
+    const rows = rowsFrom(talks + 2);
+    const parts = rows.map((l) => /^(\[CURRENT\] )?(.*?)\s{2,}(\d+ steps)\s{2,}(\S.*)$/.exec(l.slice(2)));
+    // Searched for, it shows what was typed in place of the hint, so the whole list is meant here.
+    if (parts.some((p) => !p)) return page;
+    return known("Resume session", "", rows, parts.map((p) => ({ label: p![2], note: `${p![4]} · ${p![3]}`, used: p![1] !== undefined })));
+  }
+  const effort = lines.lastIndexOf("Set Effort");
+  const line = lines.findIndex((l, i) => i > effort && /^\s+◂.*◉.*▸$/.test(l));
+  if (effort > 0 && /^─{20,}$/.test(lines[effort - 1]) && line > 0) {
+    const steps = [...lines[line + 1].matchAll(/\S+/g)];
+    const from = steps.map((m) => Math.abs(m.index + (m[0].length - 1) / 2 - lines[line].indexOf("◉")));
+    const about = (lines[line + 2] ?? "").replace(/\s+\(current\)$/, "").trim();
+    return { ...page, kind: "scale", title: "Effort", about, scale: { steps: steps.map((m) => m[0]), current: from.indexOf(Math.min(...from)) }, keys: { ...page.keys, enter: true, save: true } };
+  }
+  const top = lines.lastIndexOf("Switch Model");
+  const search = lines.findIndex((l, i) => i > top && /^ +─{10,}$/.test(l));
+  if (top < 1 || !/^─{20,}$/.test(lines[top - 1]) || search < 0) return page;
+  const rows = rowsFrom(search + 2);
+  const items = rows.map((l) => {
+    const [, label, now] = /^(.*?)(\s+\(current\b.*\))?$/.exec(l.slice(2))!;
+    return { label, note: "", used: now !== undefined };
+  });
+  // How much the marked one thinks: the round mark stands over its name.
+  const scale = lines.findIndex((l, i) => i > search && /^ {2}Effort\s+◂.*◉.*▸$/.test(l));
+  const names = scale < 0 ? [] : [...lines[scale + 1].matchAll(/\S+/g)];
+  const far = names.map((m) => Math.abs(m.index + (m[0].length - 1) / 2 - lines[scale].indexOf("◉")));
+  const list = known("Select model", "", rows, items, names.length ? names[far.indexOf(Math.min(...far))][0] : null);
+  // What that much thinking is good for.
+  const about = scale < 0 ? "" : (lines.slice(scale + 2).find((l) => l) ?? "").trim();
+  return list.kind === "list" && about && !about.startsWith("Keyboard: ") ? { ...list, after: about } : list;
 }
 
 function readPage(screen: string, cli: ReplyCli): Page | null {

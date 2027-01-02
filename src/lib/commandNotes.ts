@@ -27,7 +27,7 @@ export interface CommandNote {
   quiet?: boolean;
 }
 
-const MODEL_IS = /^(?:Set model to|Kept model as|Model changed (?:to|from)|Default model:) /;
+const MODEL_IS = /^(?:Set model to|Model set to|Kept model as|Model changed (?:to|from)|Default model:) /;
 /** Nothing that the button does not say already. */
 export const isSaid = (note: CommandNote): boolean => note.quiet === true && !note.silent && (note.result === null || MODEL_IS.test(note.result));
 
@@ -117,10 +117,13 @@ function isOfAnswer(text: string, answer: string): boolean {
   const line = plain(text);
   return line !== "" && answer.split("\n").some((l) => plain(l) === line || (line.length >= 12 && plain(l).includes(line)));
 }
-/** What Claude Code says with a mark of its own, without the command above it, as /remote-control does. */
+/** With its address, which a narrow terminal breaks. */
+const REMOTE_ON = /^\/remote-control is active\b.*?(https:\/\/\S.*)$/;
+export const remoteAddress = (result: string | null): string | null => REMOTE_ON.exec(result ?? "")?.[1].replace(/\s+/g, "") ?? null;
+/** What Claude Code says with a mark of its own, without the command above it, as /remote-control does. Once that is on it has no mark either. */
 function noticeOf(lines: string[], before: string[]): string | null {
   const count = (all: string[], line: string) => all.filter((l) => l === line).length;
-  const at = lines.map((l) => /^∷ \S/.test(l) && count(lines, l) > count(before, l)).lastIndexOf(true);
+  const at = lines.map((l) => /^(?:∷ \S| {2}\/remote-control is active\b)/.test(l) && count(lines, l) > count(before, l)).lastIndexOf(true);
   if (at < 0) return null;
   const text = [lines[at].slice(2).trim()];
   for (const line of lines.slice(at + 1)) {
@@ -130,7 +133,7 @@ function noticeOf(lines: string[], before: string[]): string | null {
   return text.join(" ");
 }
 /**
- * The result of a command on the screen. Claude Code writes it below the command, the others as a
+ * The result of a command on the screen. Claude Code and Antigravity write it below the command, the others as a
  * line of its own that was not there before. omp says nothing about a model that was chosen.
  * `busy`: the agent works meanwhile, and what it writes is new too. `answer` is its last one: closing a
  * page can bring lines of it back that were not on the screen before.
@@ -156,10 +159,11 @@ export function resultOf(lines: string[], before: string[], cli: ReplyCli, comma
     if (opened) return opened.trim();
   }
   if (cli === "omp") return newLine(lines, before, cli, isResult);
-  const at = lines.map((l) => l.startsWith("❯") && l.slice(1).trim() === command).lastIndexOf(true);
+  const at = lines.map((l) => l.startsWith(cli === "agy" ? ">" : "❯") && l.slice(1).trim() === command).lastIndexOf(true);
   const first = /^\s*⎿\s+(\S.*)$/.exec(at < 0 ? "" : (lines[at + 1] ?? ""))?.[1];
   if (!first) return noticeOf(lines, before);
-  if (first === "(no content)") return null;
+  // Closed without a choice.
+  if (first === "(no content)" || (cli === "agy" && /^Exited \/\S+ command$/.test(first))) return null;
   const rest: string[] = [];
   // It says with which command to open it, which is all that helps. The lines may stand apart.
   if (first.startsWith("This session is from a different directory")) {
@@ -236,7 +240,9 @@ export async function watchCommand(
   works: () => boolean,
   quiet = false,
   busy = false,
-  answer = ""
+  answer = "",
+  /** When it was sent from elsewhere than the chat, which knows the last turn. */
+  typedAt?: number
 ) {
   const isOpen = () => listIsOpen(terminalText(sessionId));
   late.delete(sessionId);
@@ -253,7 +259,7 @@ export async function watchCommand(
     opened = isOpen();
     if (opened || (!works() && looks * LOOK_MS <= OPENS_MS - WORKS_MS)) giveRoom(sessionId, true);
   }
-  const note: CommandNote = { command, after, open: opened, result: null, ...(quiet && { quiet }) };
+  const note: CommandNote = { command, after, open: opened, result: null, ...(quiet && { quiet }), ...(typedAt !== undefined && { typedAt }) };
   const folder = opened ? await untilClosed(sessionId, note, () => latest.get(sessionId) !== turn) : null;
   const result = cli !== "claude" && works() ? null : resultOf(screenLines(sessionId), before, cli, command, busy, answer);
   const resumed = opened && (await afterResume(sessionId, cli, command, folder, result));
@@ -363,11 +369,13 @@ export function resultText(lang: UiLanguage, note: Pick<CommandNote, "command" |
   if (result.startsWith(SHOWN_HERE)) return tr(lang, "다른 폴더의 대화를 열었습니다. 여기서 이어 가면 됩니다. 변경과 기록 탭은 계속 이 작업의 폴더를 보여 줍니다.", "Opened a conversation of another folder. You can go on here. The Changes and History tabs still show the folder of this task.");
   if (result.startsWith(ELSEWHERE)) return tr(lang, "다른 폴더의 대화를 열었습니다. 어느 대화인지 확실하지 않아 채팅에 보여 주지 못하니 터미널에서 이어 가세요.", "Opened a conversation of another folder. It is not certain which one it is, so the chat can't show it. Go on in the terminal.");
   if (result.startsWith(LATER)) return tr(lang, `지금 하는 일이 끝나면 모델이 바뀝니다: ${result.slice(LATER.length)}`, `The model changes once this work is done: ${result.slice(LATER.length)}`);
+  if (remoteAddress(result)) return tr(lang, "원격 연결을 켰습니다. 휴대폰의 Claude 앱이나 이 주소에서 이 대화를 이어 갈 수 있습니다.", "Remote control is on. Continue this conversation in the Claude app on your phone or at this address.");
+  if (result === "Remote Control disconnected.") return tr(lang, "원격 연결을 끊었습니다.", result);
   const away = AWAY.exec(result)?.[1];
   if (away && awayConversation(result)) return tr(lang, "다른 폴더의 대화라 이 작업에서는 열리지 않습니다. 이 폴더의 새 작업으로 가져올 수 있습니다. 원래 대화는 그대로 둡니다.", "It is from another folder and does not open in this task. You can bring it into a new task of this folder. The first one stays as it is.");
   if (away) return tr(lang, `다른 폴더의 대화라 여기서는 열리지 않습니다. 셸에서 이 명령으로 열 수 있습니다: ${away}`, `It is from another folder and does not open here. Open it in a shell with: ${away}`);
   if (lang !== "ko" || note.command !== "/model") return result;
-  const changed = /^(?:Set model to|Model changed to) (.+?)( \(default\))?( and saved as your default for new sessions)?(?: with (\S+) effort)?(?: ● .*)?\.?$/.exec(result);
+  const changed = /^(?:Set model to|Model set to|Model changed to) (.+?)( \(default\))?( and saved as your default for new sessions)?(?: with (\S+) effort)?(?: ● .*)?\.?$/.exec(result);
   if (changed) return `모델을 바꿨습니다: ${changed[1]}${changed[4] ? ` · ${levelName(lang, changed[4])}` : ""}${changed[3] ? " (새 대화에도 적용)" : ""}`;
   const kept = /^Kept model as (.+?)( \(default\))?\.?$/.exec(result);
   return kept ? `모델을 그대로 두었습니다: ${kept[1]}` : result;

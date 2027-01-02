@@ -8,6 +8,7 @@ import net from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import { agyChat } from "./agy.mjs";
 import { startFakeModels, SUGGESTED } from "./fake-models.mjs";
 
 const [installer, older] = process.argv.slice(2);
@@ -155,11 +156,16 @@ async function newTask(label, isolated = null) {
   await side().getByRole("button", { name: /^데모 앱: / }).click();
   const dialog = page.locator(".reynr-overlay .reynr-dialog");
   await dialog.getByRole("radio", { name: label }).click();
+  // The button waits until it is known whether the task can have its own workspace, which agents get otherwise.
+  const start = dialog.locator(".reynr-btn-primary").last();
+  await until(() => start.isEnabled(), 10);
+  const own = dialog.getByRole("checkbox", { name: /독립 작업 공간/ });
+  if (isolated === null && (await own.count())) await own.uncheck();
   if (isolated !== null) {
-    await dialog.getByRole("checkbox").first().check();
+    await own.check();
     await dialog.getByPlaceholder(/작업 이름/).fill(isolated);
   }
-  await dialog.locator(".reynr-btn-primary").last().click();
+  await start.click();
   await until(async () => !(await dialog.count()), 5);
   // Agents open as a chat. These tests type in the terminal, except the one about the chat.
   const terminal = page.getByRole("button", { name: "터미널", exact: true }).filter({ visible: true }).last();
@@ -193,7 +199,7 @@ async function ask(id, text, seconds = 40) {
 
 function prepare() {
   rmSync(WORK, { recursive: true, force: true });
-  for (const d of [PROJECT, join(HOME, ".claude"), join(HOME, ".codex"), join(HOME, ".copilot"), join(HOME, ".omp", "agent")])
+  for (const d of [PROJECT, join(HOME, ".claude"), join(HOME, ".codex"), join(HOME, ".copilot"), join(HOME, ".omp", "agent"), join(HOME, ".gemini", "antigravity-cli", "cache")])
     mkdirSync(d, { recursive: true });
   writeFileSync(
     join(WORK, "edit.cjs"),
@@ -231,6 +237,8 @@ function prepare() {
     COPILOT_PROVIDER_API_KEY: "x",
     COPILOT_MODEL: "claude-sonnet-4.5",
     COPILOT_ALLOW_ALL: "true",
+    GEMINI_API_KEY: key,
+    GOOGLE_GEMINI_BASE_URL: `http://127.0.0.1:${MODELS}`,
   });
   const trusted = {};
   for (const d of [PROJECT, HOME]) {
@@ -276,6 +284,9 @@ function prepare() {
   );
   const folders = [PROJECT, HOME];
   writeFileSync(join(HOME, ".copilot", "config.json"), JSON.stringify({ trustedFolders: folders, trusted_folders: folders }));
+  const agy = join(HOME, ".gemini", "antigravity-cli");
+  writeFileSync(join(agy, "settings.json"), JSON.stringify({ modelProvider: "gemini", toolPermission: "strict", trustedWorkspaces: folders }));
+  writeFileSync(join(agy, "cache", "onboarding.json"), JSON.stringify({ consumerOnboardingComplete: true, enterpriseOnboardingComplete: false, onboardingComplete: true }));
 }
 const seed = () =>
   page.evaluate((path) => {
@@ -292,6 +303,7 @@ async function startAgents() {
     ["codex", /Codex/],
     ["copilot", /Copilot/],
     ["omp", /omp/i],
+    ["agy", /Antigravity/],
   ]) {
     const asChat = await newTask(name);
     ok(`${cli} opens as a chat`, asChat);
@@ -383,11 +395,11 @@ async function main() {
     await page.reload();
     await sleep(3000);
     ok("project listed", await side().getByText("데모 앱").first().isVisible());
-    ok("finds the four CLIs", (await side().getByRole("button", { name: /에게 바로 질문/ }).count()) === 4);
+    ok("finds the five CLIs", (await side().getByRole("button", { name: /에게 바로 질문/ }).count()) === 5);
   }, true);
 
   await step("agents", startAgents, true);
-  const { claude, codex, copilot, omp } = ids;
+  const { claude, codex, copilot, omp, agy } = ids;
 
   await step("typing", async () => {
     await show(claude);
@@ -398,6 +410,8 @@ async function main() {
     ok("copilot answers", await ask(copilot, "hello copilot"), await screen(copilot));
     await show(omp);
     ok("omp answers", await ask(omp, "hello omp"), await screen(omp));
+    await show(agy);
+    ok("agy answers", await ask(agy, "hello agy"), await screen(agy));
   }, true);
 
   await step("Korean input method", async () => {
@@ -642,7 +656,7 @@ async function main() {
       await box.fill("");
     }
     // Their conversation files have no published format, so a new version of a CLI can break this.
-    for (const [name, id] of [["codex", codex], ["copilot", copilot]]) {
+    for (const [name, id] of [["codex", codex], ["copilot", copilot], ["agy", agy]]) {
       await show(id);
       await pane(id).getByRole("button", { name: "채팅", exact: true }).click();
       ok(`${name} conversation is read`, await until(() => pane(id).getByText(/ANSWER</).first().isVisible(), 12), await pane(id).innerText());
@@ -701,6 +715,22 @@ async function main() {
     await sleep(3500);
     await page.keyboard.press("Escape");
     ok("Esc stops the work", await until(async () => /idle|done/.test(await status(claude)), 8), [await status(claude), await screen(claude)]);
+  }, true);
+
+  await step("Antigravity in the chat", async () => {
+    await show(agy);
+    await agyChat({
+      id: agy, pane, status, screen, models, ok, until, sleep, picture,
+      edit: EDIT,
+      exists: (file) => existsSync(join(PROJECT, file)),
+      file: { path: join(PROJECT, "agy-change.txt"), write: (t) => writeFileSync(join(PROJECT, "agy-change.txt"), t), read: () => read("agy-change.txt") },
+      copyPicture: async (box) => {
+        ps("Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $i=New-Object Drawing.Bitmap 40,30; [Drawing.Graphics]::FromImage($i).Clear([Drawing.Color]::Tomato); [Windows.Forms.Clipboard]::SetImage($i)");
+        await box.click();
+        await page.keyboard.press("Control+v");
+      },
+    });
+    for (const file of ["agy-yes.txt", "agy-change.txt"]) rmSync(join(PROJECT, file), { force: true });
   }, true);
 
   await step("what a list offers besides its choices", async () => {
@@ -820,6 +850,8 @@ async function main() {
     await page.keyboard.press("Control+Shift+Backslash");
     await sleep(300);
     ok("the same key closes the split", (await page.locator("[data-session-pane]:visible").count()) === 1);
+    // The pane that was used last stays, which is the one chosen above.
+    await show(claude);
     await pane(claude).locator(".xterm-screen").click();
     const active = () => page.evaluate(() => document.activeElement?.closest("[data-session-pane]")?.dataset.sessionPane);
     const before = await active();
@@ -1010,7 +1042,7 @@ async function main() {
   });
 
   await step("move a new quick question", async () => {
-    for (const [cli, label] of [["claude", "Claude"], ["codex", "Codex"], ["copilot", "Copilot"], ["omp", "omp"]]) {
+    for (const [cli, label] of [["claude", "Claude"], ["codex", "Codex"], ["copilot", "Copilot"], ["omp", "omp"], ["agy", "Antigravity"]]) {
       const known = new Set((await sessions()).map((s) => s.session_id));
       const fresh = async () => (await sessions()).find((s) => s.command === cli && !known.has(s.session_id));
       await side().getByRole("button", { name: new RegExp(`^${label}.*에게 바로 질문$`, "i") }).click();
@@ -1042,7 +1074,7 @@ async function main() {
   }, true);
 
   await step("move a quick question to a project", async () => {
-    for (const [cli, label] of [["claude", "Claude"], ["codex", "Codex"], ["copilot", "Copilot"], ["omp", "omp"]]) {
+    for (const [cli, label] of [["claude", "Claude"], ["codex", "Codex"], ["copilot", "Copilot"], ["omp", "omp"], ["agy", "Antigravity"]]) {
       const known = new Set((await sessions()).map((s) => s.session_id));
       const fresh = async () => (await sessions()).find((s) => s.command === cli && !known.has(s.session_id));
       await side().getByRole("button", { name: new RegExp(`^${label}.*에게 바로 질문$`, "i") }).click();
@@ -1130,7 +1162,7 @@ async function main() {
     await page.evaluate(() => { setInterval(() => void window.__TAURI_INTERNALS__.invoke("list_sessions").catch(() => {}), 100); });
     await page.getByRole("alertdialog").getByRole("button", { name: "모두 종료" }).click();
     // omp keeps one process for all of its windows, also those outside Reynr, for 15 minutes: not ours to end.
-    const running = () => ps("(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'codex|copilot|claude|omp\\.exe|reynr.*--daemon' -and $_.CommandLine -notmatch 'e2e|powershell|__omp_worker_daemon' }).CommandLine");
+    const running = () => ps("(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'codex|copilot|claude|omp\\.exe|agy\\.exe|reynr.*--daemon' -and $_.CommandLine -notmatch 'e2e|powershell|__omp_worker_daemon' }).CommandLine");
     ok("nothing is left running", await until(() => running() === "", 10), running());
     ok("window closes", await close());
   }, true);
