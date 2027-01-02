@@ -108,14 +108,14 @@ async function press(name, options, run) {
       errors.length = 0;
       await page.goto(url);
     });
-    await t.row("p1").waitFor({ timeout: 12000 }).catch(async () => {
-      if (dropped) {
-        console.log(`${name}: a file of the page was not loaded, loading it again`);
-        errors.length = 0;
-        await page.goto(url);
-      }
-      await t.row("p1").waitFor();
-    });
+    const empty = await t.row("p1").waitFor({ timeout: 12000 }).then(() => false, () => true);
+    // Without its style sheet the page has all its parts too.
+    if (dropped) {
+      console.log(`${name}: a file of the page was not loaded, loading it again`);
+      errors.length = 0;
+      await page.goto(url);
+    }
+    if (dropped || empty) await t.row("p1").waitFor();
     // The list to review appears above a moment later and pushes the tasks down. A press would hit the wrong one.
     const places = () => page.evaluate(() => [...document.querySelectorAll("aside [data-order]")].map((e) => Math.round(e.getBoundingClientRect().top)).join());
     for (let was = "", still = 0; still < 4; ) {
@@ -139,6 +139,21 @@ async function press(name, options, run) {
   t.ok("no errors in the page", errors.length === 0, errors.slice(0, 3));
   await context.close();
 }
+
+/** Claude Code with its list of models: what the keys do in it. */
+const MODEL_MENU = `const rule = "▔".repeat(60); const names = ["Default (recommended)", "Opus", "Haiku"]; const levels = ["Low", "Medium", "High", "Max"]; let at = 0, level = 1, open = false, set = [0, 1], typed = "";
+      const mode = ["manual mode", "accept edits", "plan mode"]; let m = 0;
+      const box = () => "❯ go\\r\\n⏺ Done\\r\\n" + "─".repeat(40) + "\\r\\n❯ \\r\\n" + "─".repeat(40) + "\\r\\n  ⏵⏵ " + mode[m] + " on (shift+tab to cycle)\\r\\n";
+      const list = () => "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + (n + (i === set[0] ? " ✔" : "")).padEnd(25) + "  Opus 5.6 · For work").join("\\r\\n") + "\\r\\n\\r\\n  ◐ " + levels[level] + " effort ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel";
+      const draw = () => window.__demo.out("s3", "\\x1b[2J\\x1b[3J\\x1b[H" + (open ? list() : box())); window.__demo.screens.s3 = box(); window.__set = () => [names[set[0]], levels[set[1]], window.__how];
+      const invoke = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { const r = await invoke(cmd, args);
+        if (cmd === "prompt_session" && args.sessionId === "s3" && JSON.stringify(args).includes("/model")) { open = true; at = set[0]; level = set[1]; setTimeout(draw, 60); }
+        if (cmd === "shown_model") return names[set[0]] + " · " + levels[set[1]].toLowerCase();
+        if (cmd === "write_session" && args.sessionId === "s3") { const d = args.data;
+          if (open) { if (/\\x1b[\\[O]A/.test(d)) at = Math.max(0, at - 1); else if (/\\x1b[\\[O]B/.test(d)) at = Math.min(2, at + 1); else if (/\\x1b[\\[O]C/.test(d)) level = Math.min(3, level + 1); else if (/\\x1b[\\[O]D/.test(d)) level = Math.max(0, level - 1);
+            else if (d === "\\r" || d === "s") { set = [at, level]; window.__how = d; open = false; } else if (d === "\\x1b") { if (window.__late) setTimeout(() => { open = false; draw(); }, window.__late); else open = false; } }
+          else if (d === "\\x1b[Z") m = (m + 1) % 3;
+          setTimeout(draw, 20); } return r; };`;
 
 const chat = async (t, names, status) => {
   await t.row("s3").click();
@@ -536,7 +551,7 @@ await Promise.all([
     await rows.first().waitFor();
   }),
   // The list of a shorter word is still shown while the files of the whole word are looked for.
-  ...["before", "after"].map((when) => test(`chat-mention-slow-${when}`, { setup: `window.__demo.names = ["src/cart/cart.ts", "src/lib/discard.ts", "src/my cart.md"]; const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "search_project_files" && a.query === "cart.") { await new Promise((d) => setTimeout(d, 900)); window.__came = true; } return quick(c, a, ...r); };` }, async (t) => {
+  ...["before", "after"].map((when) => test(`chat-mention-slow-${when}`, { setup: `window.__demo.names = ["src/cart/cart.ts", "src/lib/discard.ts", "src/my cart.md"]; const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "search_project_files" && a.query === "cart.") await new Promise((d) => { window.__give = d; }); return quick(c, a, ...r); };` }, async (t) => {
     await chat(t, EN);
     const pane = t.page.locator('[data-session-pane="s3"]'), box = pane.getByLabel(EN.box);
     const rows = pane.getByRole("listbox", { name: "Files" }).getByRole("option");
@@ -545,9 +560,10 @@ await Promise.all([
     await t.page.waitForTimeout(300);
     await box.pressSequentially(".");
     await box.press("ArrowDown");
-    t.ok("the files are not there yet", !(await t.page.evaluate(() => window.__came)));
+    // They come when the test says so, as a slow computer needs longer for the keys than any fixed time.
     if (when === "after") {
-      await until(() => t.page.evaluate(() => window.__came), 4);
+      t.ok("the files of the whole word are asked for", await until(() => t.page.evaluate(() => !!window.__give), 4));
+      await t.page.evaluate(() => window.__give?.());
       await t.page.waitForTimeout(200);
       t.ok("the one that was chosen stays marked", (await rows.nth(1).getAttribute("aria-selected")) === "true");
     }
@@ -1714,7 +1730,7 @@ await Promise.all([
   // Logged in, Claude Code folds its older models behind a line of their own. Enter on it unfolds them in the same
   // list, where the mark stays. Once in a terminal with room for all, once with room
   // for nine, and once on a slow computer, where the mark is seen on its way back to the model in use.
-  ...[["", 20], ["-short", 9], ["-slow", 20, 150]].map(([kind, ROOM, SLOW = 20]) => test(`model-menu-fold${kind}`, { width: 1500, setup: `const first = ["Default (recommended)", "Opus 5.6", "Sonnet 5.6", "Fable 5.2", "Haiku 5.5"], older = ["Opus 5.5", "Sonnet 5.5", "Fable 5.1", "Haiku 4.5", "Sonnet 5", "Opus 5", "Fable 5", "Opus 4.8", "Opus 4.7", "Opus 4.6"], ROOM = ${ROOM}, levels = ["Low", "Medium", "High"]; let at = 1, top = 0, level = 1, open = false, unfolded = false, set = ["Opus 5.6", 1];
+  ...[["", 20], ["-short", 9], ["-slow", 20, 150], ["-slower", 20, 300]].map(([kind, ROOM, SLOW = 20]) => test(`model-menu-fold${kind}`, { width: 1500, setup: `const first = ["Default (recommended)", "Opus 5.6", "Sonnet 5.6", "Fable 5.2", "Haiku 5.5"], older = ["Opus 5.5", "Sonnet 5.5", "Fable 5.1", "Haiku 4.5", "Sonnet 5", "Opus 5", "Fable 5", "Opus 4.8", "Opus 4.7", "Opus 4.6"], ROOM = ${ROOM}, levels = ["Low", "Medium", "High"]; let at = 1, top = 0, level = 1, open = false, unfolded = false, set = ["Opus 5.6", 1];
       const rows = () => [...first, null, ...(unfolded ? older : [])], line = "─".repeat(40);
       const box = () => "❯ go\\r\\n⏺ Done\\r\\n" + line + "\\r\\n❯ \\r\\n" + line + "\\r\\n  ⏵⏵ manual mode on (shift+tab to cycle)\\r\\n";
       const row = (n, i) => (i === at ? "  ❯ " : "    ") + (n === null ? (unfolded ? "▾" : "▸") + "   More models" : ((i > first.length ? i : i + 1) + ".").padEnd(4) + (n + (n === set[0] ? " ✔" : "")).padEnd(23) + (i === 0 ? "Opus 5.6 · " : "") + "For complex work and everyday tasks");
@@ -1740,7 +1756,9 @@ await Promise.all([
     await levels();
     await t.look("menu");
     await page.evaluate(() => (window.__counts = []));
-    await fold.click({ timeout: 3000 }).catch(() => {});
+    // Told apart from a press that the app does not take.
+    const missed = await fold.click({ timeout: 3000 }).then(() => "", (e) => String(e).slice(0, 400));
+    ok("the line can be pressed", missed === "", missed);
     ok("a press shows the others in the menu", await until(async () => (await rows.count()) === 15, 8), await said());
     ok("and the line is gone from between them", (await fold.count()) === 0 && /Haiku 5\.5\s+Opus 5\.5/.test(await said()), await said());
     ok("the one in use stays marked", await until(async () => /Opus 5\.6/.test(await menu.locator('[aria-current="true"]').innerText({ timeout: 300 }).catch(() => "")), 5), await said());
@@ -1760,7 +1778,8 @@ await Promise.all([
     await menu.getByRole("button", { name: "Opus 5.6", exact: false }).last().click({ timeout: 3000 }).catch(() => {});
     ok("back to one of the first", await until(async () => (await set())[0] === "Opus 5.6", 8), await set());
     await until(async () => !(await menu.isVisible()), 4);
-    await page.waitForTimeout(900);
+    // Typed at once it was still taken for the menu of the button.
+    await page.waitForTimeout(kind === "-short" ? 100 : 900);
     // The same list after the command was typed.
     const box = page.locator(".reynr-composer textarea").filter({ visible: true }), card = page.locator("[data-list-card]").filter({ visible: true }), choices = card.locator("[data-choice]");
     await box.fill("/model");
@@ -1778,7 +1797,7 @@ await Promise.all([
     ok("and no number is left out", (await numbers()).every((n, i) => n === String(i + 1) || !/^\d+$/.test(n)), await numbers());
     // The one with the tick is what the button saves, and the grey one is what Enter takes. They must be the same.
     // None is grey while the keyboard is elsewhere, where Enter takes nothing.
-    const ticked = () => card.locator('[data-choice][aria-pressed="true"]').innerText({ timeout: 300 }).then((x) => x.trim().split("\n").find((l) => /[a-z]/i.test(l)) ?? "", () => "");
+    const ticked = () => choices.evaluateAll((all) => all.filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.innerText.trim().split("\n").find((l) => /[a-z]/i.test(l)) ?? "").join());
     const grey = () => choices.evaluateAll((all) => all.filter((b) => b.classList.contains("bg-zinc-700")).map((b) => b.innerText.trim().split("\n").find((l) => /[a-z]/i.test(l)) ?? "").join());
     const both = async () => [await ticked(), await grey()], same = () => until(async () => { const [a, b] = await both(); return a !== "" && (b === "" || a === b); }, 4);
     ok("the one in use is still marked", await until(async () => (await ticked()) === "Opus 5.6", 4), await both());
@@ -1791,16 +1810,20 @@ await Promise.all([
     await card.getByRole("button", { name: /Opus 4\.6/ }).click({ timeout: 3000 }).catch(() => {});
     ok("the last one can be marked", await until(async () => (await ticked()) === "Opus 4.6", 6), await both());
     ok("only it", await same(), await both());
-    await page.waitForTimeout(700);
+    // Where the CLI is slow the next one is pressed while the mark is still on its way to this one.
+    await page.waitForTimeout(SLOW > 20 ? 50 : 700);
     const ticks = await page.evaluate(() => window.__ticks);
     ok("none in between was marked on the way", ticks.every((x) => x === "Opus 5.6" || x === "Opus 4.6") && ticks.at(-1) === "Opus 4.6", ticks);
-    await page.waitForTimeout(600);
+    if (SLOW === 20) await page.waitForTimeout(600);
     await card.getByRole("button", { name: /Sonnet 5\.6/ }).click({ timeout: 3000 }).catch(() => {});
-    await until(async () => /Sonnet 5\.6/.test(await ticked()), 4);
+    ok("the last press counts", await until(async () => /Sonnet 5\.6/.test(await ticked()), 4), await both());
     ok("a press marks one and not two", await same(), await both());
-    await page.waitForTimeout(600);
-    await page.keyboard.press("Enter");
-    ok("Enter takes the one that was pressed", await until(async () => (await set())[0] === "Sonnet 5.6", 6), await set());
+    if (SLOW === 20) await page.waitForTimeout(600);
+    const pressed = Date.now(), name = kind;
+    if (SLOW === 300) await card.getByRole("button", { name: "Save", exact: true }).click({ timeout: 3000 }).catch(() => {});
+    else await page.keyboard.press("Enter");
+    ok(`${SLOW === 300 ? "Save" : "Enter"} takes the one that was pressed`, await until(async () => (await set())[0] === "Sonnet 5.6", SLOW === 300 ? 20 : 6), [await set(), await both()]);
+    if (process.env.TELL) console.log(name, "saved after", Date.now() - pressed);
   })),
   // Codex as most have it: no line about permissions at its start, a model that is not in its list, numbers for
   // nine only, and a screen that comes in two pieces, with the signals for its begin and end.
@@ -1890,19 +1913,23 @@ await Promise.all([
     const pressed = await menu.locator("[data-choice]").nth(2).click({ timeout: 2000 }).then(() => "pressed", (err) => String(err).slice(0, 1500));
     ok("and takes a model", await until(async () => (await page.evaluate(() => window.__set()))[0] === "Haiku", 5), [await page.evaluate(() => window.__set()), pressed]);
   }),
-  test("model-menu", { width: 1500, setup: `const rule = "▔".repeat(60); const names = ["Default (recommended)", "Opus", "Haiku"]; const levels = ["Low", "Medium", "High", "Max"]; let at = 0, level = 1, open = false, set = [0, 1], typed = "";
-      const mode = ["manual mode", "accept edits", "plan mode"]; let m = 0;
-      const box = () => "❯ go\\r\\n⏺ Done\\r\\n" + "─".repeat(40) + "\\r\\n❯ \\r\\n" + "─".repeat(40) + "\\r\\n  ⏵⏵ " + mode[m] + " on (shift+tab to cycle)\\r\\n";
-      const list = () => "\\r\\n" + rule + "\\r\\n  Select model\\r\\n  Your pick is the default for new sessions.\\r\\n\\r\\n" + names.map((n, i) => (i === at ? "  ❯ " : "    ") + (i + 1) + ". " + (n + (i === set[0] ? " ✔" : "")).padEnd(25) + "  Opus 5.6 · For work").join("\\r\\n") + "\\r\\n\\r\\n  ◐ " + levels[level] + " effort ←/→ to adjust\\r\\n\\r\\n  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel";
-      const draw = () => window.__demo.out("s3", "\\x1b[2J\\x1b[3J\\x1b[H" + (open ? list() : box())); window.__demo.screens.s3 = box(); window.__set = () => [names[set[0]], levels[set[1]], window.__how];
-      const invoke = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (cmd, args) => { const r = await invoke(cmd, args);
-        if (cmd === "prompt_session" && args.sessionId === "s3" && JSON.stringify(args).includes("/model")) { open = true; at = set[0]; level = set[1]; setTimeout(draw, 60); }
-        if (cmd === "shown_model") return names[set[0]] + " · " + levels[set[1]].toLowerCase();
-        if (cmd === "write_session" && args.sessionId === "s3") { const d = args.data;
-          if (open) { if (/\\x1b[\\[O]A/.test(d)) at = Math.max(0, at - 1); else if (/\\x1b[\\[O]B/.test(d)) at = Math.min(2, at + 1); else if (/\\x1b[\\[O]C/.test(d)) level = Math.min(3, level + 1); else if (/\\x1b[\\[O]D/.test(d)) level = Math.max(0, level - 1);
-            else if (d === "\\r" || d === "s") { set = [at, level]; window.__how = d; open = false; } else if (d === "\\x1b") open = false; }
-          else if (d === "\\x1b[Z") m = (m + 1) % 3;
-          setTimeout(draw, 20); } return r; };` }, async (t) => {
+  // Closed while it looked for the levels, it went on with ←, and Claude Code went to its list of sessions.
+  test("model-menu-left-early", { width: 1500, setup: MODEL_MENU + `; window.__keys = []; window.__late = 150;
+      const early = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = (cmd, args) => { if (cmd === "write_session" && args.sessionId === "s3") window.__keys.push(args.data); return early(cmd, args); };` }, async (t) => {
+    const { page, ok } = t;
+    await chat(t, EN);
+    const button = page.locator(".reynr-composer").filter({ visible: true }).locator('button[title^="Model:"]');
+    await button.click();
+    await page.waitForFunction(() => window.__keys.some((k) => /\x1b[\[O][CD]/.test(k)), null, { polling: 5 });
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(1500);
+    const keys = await page.evaluate(() => window.__keys);
+    ok("no key follows Esc", keys.includes("\x1b") && keys.at(-1) === "\x1b", keys);
+    await button.click();
+    const menu = page.locator("[data-model-menu]").filter({ visible: true });
+    ok("the levels are found the next time", await until(async () => (await menu.locator("[data-levels] button").allInnerTexts()).join() === "Low,Medium,High,Max", 6), await menu.innerText().catch(() => "no menu"));
+  }),
+  test("model-menu", { width: 1500, setup: MODEL_MENU }, async (t) => {
     const { page, ok } = t;
     await chat(t, EN);
     const box = page.locator(".reynr-composer").filter({ visible: true });
@@ -1922,6 +1949,19 @@ await Promise.all([
     await until(async () => !(await menu.isVisible()), 4);
     ok("Esc changes nothing", (await now()).slice(0, 2).join() === "Default (recommended),Medium", await now());
     ok("and the cursor is in the box", await until(() => page.evaluate(() => document.activeElement?.tagName === "TEXTAREA" && !!document.activeElement.closest(".reynr-composer")), 4));
+    // Right after it was closed the terminal still shows the list. The press was lost then.
+    for (const late of [250, 120]) {
+      await page.evaluate((ms) => { window.__late = ms; }, late);
+      await open();
+      await page.keyboard.press("Escape");
+      await until(async () => !(await menu.isVisible()), 4);
+      await button.click();
+      ok(`it opens again at once, with the list still there for ${late} ms`, await until(async () => (await menu.locator("[data-choice]").count()) === 3, 5), await page.locator(".reynr-composer").filter({ visible: true }).innerText());
+      await page.waitForTimeout(600);
+      await page.keyboard.press("Escape");
+      await until(async () => !(await menu.isVisible()), 4); await page.waitForTimeout(900);
+    }
+    await page.evaluate(() => { window.__late = 0; });
     await open();
     await menu.locator("[data-choice]").nth(2).click();
     ok("a press takes a model", await until(async () => (await now()).join() === "Haiku,Medium,\r", 5), await now());

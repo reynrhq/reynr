@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { beginsWithin, stillPending } from "../sentMessages";
 
 const turn = (at: string, prompt: string) => ({ at, prompt });
@@ -72,4 +72,31 @@ it("knows a message that Copilot joined with the one before it", () => {
   // The same words again are not in it yet.
   const again = [sent[0], { ...sent[1], text: "two" }];
   expect(stillPending(again, [first, turn("2", "two")])).toEqual([again[1]]);
+});
+
+describe("a picture", () => {
+  const ONE = '"/var/folders/x/T/스크린샷 오전 1.18.38.png"', TWO = "/tmp/b.png";
+  const wait = (...texts: string[]) => texts.map((text, i) => ({ text, after: "1", waiting: true, at: i }));
+  const after = (...prompts: string[]) => [{ prompt: "work", at: "1" }, ...prompts.map((prompt, i) => ({ prompt, at: String(i + 2) }))];
+  it.each([
+    ["Claude Code", "[Image #4]", "[Image #5] [Image #6]"],
+    ["Codex", '<image name=[Image #1] path="/tmp/codex-clipboard-1.png">\n\n</image>\n\n[Image #1]', '<image name=[Image #1] path="/a.png">\n</image>\n<image name=[Image #2] path="/b.png">\n</image>\n[Image #1] [Image #2]'],
+    ["Copilot", "[image: 스크린샷 오전 1.18.38.png]", "[image: a.png] [image: b.png]"],
+    ["omp", ONE, `${ONE} ${TWO}`],
+  ])("sent alone is known again as %s records it", (_, one, two) => {
+    const sent = wait(ONE, `${ONE} ${TWO}`);
+    expect(stillPending(sent, after())).toEqual(sent);
+    expect(stillPending(sent, after(one))).toEqual([sent[1]]);
+    expect(stillPending(sent, after(one, two))).toEqual([]);
+  });
+  it("still waits when only the one before it was taken up, whatever that had in it", () => {
+    const sent = wait(`${ONE} ${TWO}`, ONE);
+    expect(stillPending(sent, after("[Image #1] [Image #2]"))).toEqual([sent[1]]);
+    const same = wait("ok", "ok");
+    expect(stillPending(same, after("ok"))).toEqual([same[1]]);
+  });
+  it("is known with its words", () => {
+    expect(stillPending(wait(`look ${ONE}`), after("look [Image #1]"))).toEqual([]);
+    expect(stillPending(wait(`look ${ONE}`), after(`look ${ONE}`))).toEqual([]);
+  });
 });

@@ -221,6 +221,8 @@ const ECHO_MS = 300;
 const LATE_MS = 30_000;
 /** The command of each task whose result is still waited for. Another one ends that. */
 const late = new Map<string, object>();
+/** The last command of each task. */
+const latest = new Map<string, object>();
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Follows a command in the terminal, also while the chat is not shown. `before` is the screen before it. */
@@ -238,6 +240,9 @@ export async function watchCommand(
 ) {
   const isOpen = () => listIsOpen(terminalText(sessionId));
   late.delete(sessionId);
+  // A list that was just closed counts as open for a moment more. The one that opens now is another.
+  const turn = {};
+  latest.set(sessionId, turn);
   let opened = false;
   let worked = false;
   // Counted in looks, for the page can stand still while the list is on its way.
@@ -249,7 +254,7 @@ export async function watchCommand(
     if (opened || (!works() && looks * LOOK_MS <= OPENS_MS - WORKS_MS)) giveRoom(sessionId, true);
   }
   const note: CommandNote = { command, after, open: opened, result: null, ...(quiet && { quiet }) };
-  const folder = opened ? await untilClosed(sessionId, note) : null;
+  const folder = opened ? await untilClosed(sessionId, note, () => latest.get(sessionId) !== turn) : null;
   const result = cli !== "claude" && works() ? null : resultOf(screenLines(sessionId), before, cli, command, busy, answer);
   const resumed = opened && (await afterResume(sessionId, cli, command, folder, result));
   giveRoom(sessionId, false);
@@ -261,7 +266,6 @@ export async function watchCommand(
     put(sessionId, note, shown);
   }
   // One that asks a server first, such as /remote-control, says later how it went.
-  const turn = {};
   late.set(sessionId, turn);
   for (const end = Date.now() + LATE_MS; Date.now() < end; ) {
     await wait(500);
@@ -274,13 +278,16 @@ export async function watchCommand(
 }
 
 /** Shows that the list of `note` is open, until it has been closed. */
-async function untilClosed(sessionId: string, note: CommandNote): Promise<string | null> {
+async function untilClosed(sessionId: string, note: CommandNote, followed = () => false): Promise<string | null> {
   put(sessionId, note, note);
   let folder: string | null = null;
   // One list can follow another, such as how much to think after the model.
   for (let closed = 0; closed < 3; closed = listIsOpen(terminalText(sessionId)) ? 0 : closed + 1) {
     folder = otherFolder(terminalText(sessionId)) || folder;
-    await wait(300);
+    for (let i = 0; i < 10; i++) {
+      if (followed()) return folder;
+      await wait(LOOK_MS);
+    }
   }
   return folder;
 }

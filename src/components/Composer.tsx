@@ -27,6 +27,9 @@ import { noteSent } from "../lib/undone";
 const drafts = new Map<string, string>();
 
 /** What was written and not sent goes along when a task is opened again under another id. */
+/** How long a list may take to go after its last key. */
+const LIST_LEAVES_MS = 1000;
+
 export function moveDraft(from: string, to: string): void {
   const text = drafts.get(from);
   drafts.delete(from);
@@ -567,7 +570,12 @@ export function Composer({
   };
   const openModels = () => {
     if (!onMenu(true)) return;
-    void send(false, false, "/model").then((sent) => sent || onMenu(false));
+    const openIt = async () => {
+      // Pressed again right after it was closed, the terminal still shows the list for a moment.
+      for (const end = Date.now() + LIST_LEAVES_MS; listIsOpen(terminalText(sessionId)) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 30));
+      if (!(await send(false, false, "/model"))) onMenu(false);
+    };
+    void openIt();
   };
   // A list that was just closed counts as open for a moment more.
   const [stuckList, setStuckList] = useState(false);

@@ -95,6 +95,8 @@ export function ListCard({
   /** A press that was meant for what stood here must not take what came in its place. */
   const justTurned = () => Date.now() - turnedAt.current < TURNED_MS;
   const cardRef = useRef<HTMLElement | null>(null);
+  /** What still goes through the list when it is closed must not press another key: in its empty box Claude Code leaves the conversation at ←. */
+  const openings = useRef(0);
   const start = isStartQuestion(list);
   const titleBefore = useRef(list.title);
   useEffect(() => {
@@ -206,10 +208,12 @@ export function ListCard({
     if (!menu) countFromSeen();
   }, [standing]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const opening = openings.current;
   const terminal = {
     read,
-    press: (key: ListKey, times = 1) =>
-      writeSession(
+    press: async (key: ListKey, times = 1) => {
+      if (opening !== openings.current) throw new Error("closed");
+      await writeSession(
         sessionId,
         (key === "up" || key === "down"
           ? arrowKey(sessionId, key)
@@ -217,7 +221,8 @@ export function ListCard({
             ? arrowKey(sessionId, "up").replace("A", key === "right" ? "C" : "D")
             : { enter: "\r", session: "s", pageUp: "\x1b[5~", pageDown: "\x1b[6~" }[key]
         ).repeat(times)
-      ),
+      );
+    },
     // Copilot draws its list anew for each step. No two models have the same name, as conversations can.
     strides: cli === "copilot" && list.title === "Select model",
   };
@@ -266,6 +271,7 @@ export function ListCard({
     if (closed) return;
     // Esc now would come between the command and its Enter.
     if (!early) {
+      openings.current++;
       closeList(sessionId, cli);
       if (cli === "omp") void leave();
     }
@@ -513,26 +519,53 @@ export function ListCard({
 
   // Where the choice is saved by a button, a press on it only marks it.
   // Not every model of Copilot has levels, and the button to save must not come and go with the mark.
-  const marks = list.keys.session || list.adjust !== null || (cli === "copilot" && list.title === "Select model");
+  // Claude Code says so only while its mark is on a model, and not as it passes the line before the older ones.
+  const marksNow = list.keys.session || list.adjust !== null || (cli === "copilot" && list.title === "Select model");
+  const marked = useRef(false);
+  if (marksNow && models) marked.current = true;
+  const marks = marksNow || (models && marked.current);
   const order = view.items.map((_, i) => i).slice(start9, view.whole ? undefined : start9 + PAGE).filter((i) => foldOf(view.items[i]) !== "open");
   // The answer that goes on comes first.
   if (start) order.sort((a, b) => Number(/^Yes\b|^Trust\b/.test(list.items[b].label)) - Number(/^Yes\b|^Trust\b/.test(list.items[a].label)));
   /** The choice that was pressed has the tick at once, not each one the mark passes on its way. */
   const [going, setGoing] = useState<string | null>(null);
-  /** Enter was pressed while the mark was still on its way to that choice. */
+  /** The last one that was pressed. Another press can come while the mark is still on its way to the one before. */
+  const wanted = useRef<string | null>(null);
+  /** It was also to be saved by then. */
   const thenSave = useRef(false);
+  const goTo = (label: string, saved: boolean) => {
+    wanted.current = label;
+    thenSave.current = saved;
+    setGoing(label);
+  };
   const choose = (i: number) => {
     if (justTurned()) return;
     if (foldOf(view.items[i])) return turnFold(i);
-    const to = view.items[i].label;
-    if (view.whole && marks && !busy) setGoing(to);
-    return act(async () => (view.whole ? (await mark(i)) && (marks || (await press("enter")())) : marks ? markItem(list, i, terminal) : takeItem(list, i, terminal)) && (!marks || (await settled(read()), true)), !marks).finally(() => {
-      setGoing(null);
-      if (!thenSave.current) return;
-      thenSave.current = false;
-      const now = read();
-      if (now?.items[now.current]?.label === to) void act(press("enter"), true);
-    });
+    if (!view.whole || !marks) return act(async () => (view.whole ? (await mark(i)) && (await press("enter")()) : marks ? markItem(list, i, terminal) : takeItem(list, i, terminal)), !marks);
+    if (going !== null) return goTo(view.items[i].label, false);
+    if (busy) return;
+    goTo(view.items[i].label, false);
+    return follow();
+  };
+  const follow = async (): Promise<void> => {
+    let reached: string | null = null;
+    await act(async () => {
+      while (wanted.current !== null && reached !== wanted.current) {
+        const to: string = wanted.current;
+        if (!(await mark(view.items.findIndex((item) => item.label === to)))) return false;
+        await settled(read());
+        reached = to;
+      }
+      return true;
+    }, false);
+    // One more press came at the very end.
+    if (reached !== null && wanted.current !== reached) return follow();
+    const now = read();
+    const saved = thenSave.current && reached !== null && now?.items[now.current]?.label === reached;
+    wanted.current = null;
+    thenSave.current = false;
+    setGoing(null);
+    if (saved) await act(press("enter"), true);
   };
   const saves = marks || list.scale !== null || list.keys.save;
   const save = () => act(cli !== "omp" ? press("enter") : list.kind === "scale" ? assign : list.adjust ? commit : press("enter"), true);
@@ -554,8 +587,8 @@ export function ListCard({
         ? saves && save()
         : foldOf(view.items[i])
           ? turnFold(i)
-          : marks && busy
-          ? (thenSave.current = going !== null && view.items[i]?.label === going)
+          : marks && going !== null
+          ? goTo(view.items[i].label, true)
           : marks
           ? act(async () => (await (view.whole ? mark(i) : markItem(list, i, terminal))) && (await press("enter")()), true)
           : choose(i)),
@@ -786,13 +819,14 @@ export function ListCard({
                 <li key={i}>
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={busy && going === null}
                     aria-pressed={marks ? on : undefined}
                     data-choice={i}
                     // The keyboard stays with the card.
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
-                      keyboard.mark(i);
+                      // That line goes away, and it is not one to choose.
+                      if (!foldOf(item)) keyboard.mark(i);
                       void choose(i);
                     }}
                     className={`w-full min-h-9 px-2.5 py-1.5 rounded-[10px] flex items-start gap-2.5 text-left text-[13px] leading-6 text-zinc-200 hover:bg-zinc-700 hover:text-zinc-50 transition ${keyboard.marked === i ? "bg-zinc-700 text-zinc-50" : ""}`}
@@ -855,7 +889,7 @@ export function ListCard({
                 {tr(lang, "이번 작업만", "Only this task")}
               </button>
             )}
-            <button type="button" disabled={busy} onClick={() => void save()} className="reynr-btn-primary reynr-btn-small">
+            <button type="button" disabled={busy && going === null} onClick={() => void (going !== null ? goTo(going, true) : save())} className="reynr-btn-primary reynr-btn-small">
               {tr(lang, "저장", "Save")}
             </button>
           </div>
