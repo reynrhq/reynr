@@ -1139,6 +1139,11 @@ fn typed_bytes(data: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Text as key presses (win32-input-mode), which the Windows console passes on as they are.
+pub(crate) fn as_keys(text: &str) -> String {
+    text.encode_utf16().map(|c| format!("\x1b[0;0;{c};1;0;1_")).collect()
+}
+
 #[cfg(not(target_os = "windows"))]
 fn status_reply() -> String {
     OSC_7501_REPLY.to_string()
@@ -1148,7 +1153,7 @@ fn status_reply() -> String {
 /// characters as key presses (win32-input-mode).
 #[cfg(target_os = "windows")]
 fn status_reply() -> String {
-    OSC_7501_REPLY.chars().map(|c| format!("\x1b[0;0;{};1;0;1_", c as u32)).collect()
+    as_keys(OSC_7501_REPLY)
 }
 
 /// Notices Claude Code opening, also when it was started by hand in a shell.

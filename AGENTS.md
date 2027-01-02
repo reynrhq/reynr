@@ -121,7 +121,7 @@ AI에게 코딩을 맡기고, 무엇이 바뀌었는지 확인하고, 마음에 
 - 목록은 `/model`, `/effort`, `/resume`, 폴더 신뢰 질문만 채팅에서 읽는다(`agyPage`). 나머지 화면은 터미널로 안내한다. 슬래시 목록 아래의 `esc to cancel`은 열린 화면이 아니다(`listIsOpen`). `/resume`에는 모든 폴더의 대화가 함께 나온다
 - 대화 기록은 `~/.gemini/antigravity-cli/brain/<대화>/.system_generated/logs/transcript_full.jsonl`이다. 형식은 공개된 것이 아니다. 같은 폴더의 로그인 파일은 열지 않는다
 - 사용량과 대화 id는 상태 줄로 받는다. 그 입력에 든 메일 주소는 저장하지 않는다
-- 그림은 경로 하나만 붙여넣었을 때만 첨부된다. 글과 함께 붙여넣으면 글자로 남으므로, 글 끝의 그림 경로는 하나씩 따로 붙여넣는다(`collab.rs`의 `picture_at_end`)
+- 그림은 경로 하나만 붙여넣었을 때만 첨부된다. 글과 함께 붙여넣으면 글자로 남으므로, 글 끝의 그림 경로는 하나씩 따로 붙여넣는다(`collab.rs`의 `picture_at_end`). Windows 콘솔은 붙여넣기 표시(`ESC[200~`)를 없애므로 거기서는 그림만 키 입력 형식으로 보낸다(`as_keys`)
 - 협업 안내는 `--add-dir`로 넘긴 폴더의 `AGENTS.md`로 읽게 한다. 대화에서 갈라 시작하는 버튼은 아직 없다(`forkAt.ts`)
 - Windows 시험의 승인 질문, 슬래시 목록, 중단, 그림 첨부는 `e2e/agy.mjs`에 있다. `agy`가 명령마다 묻도록 `toolPermission`을 `request-review`로 둔다
 - 시험의 화면은 `__tests__/screens/agy.json`에 있다. 실제 CLI에서 받은 것이고 계정과 경로만 바꿨다

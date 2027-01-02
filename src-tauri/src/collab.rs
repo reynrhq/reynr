@@ -4,7 +4,7 @@
 //! so permission prompts and sandboxes of every CLI keep working. Off until the user turns it on
 //! for a project. Plain shells can never be written to.
 
-use crate::daemon::{spawn_in_daemon, DaemonRequest, DaemonResponse, DaemonState, LiveSession, SessionMeta};
+use crate::daemon::{as_keys, spawn_in_daemon, DaemonRequest, DaemonResponse, DaemonState, LiveSession, SessionMeta};
 use crate::osc::{strip_ansi, AgentStatus, StatusSource};
 use crate::replies::replies_of_task;
 use serde::{Deserialize, Serialize};
@@ -823,15 +823,18 @@ pub fn report_back(state: Arc<Mutex<DaemonState>>, done: String, waiting: Vec<As
 }
 
 /// A message as it is pasted. Antigravity takes a picture only from a paste that is nothing but its path.
-fn as_paste(command: Option<&str>, text: &str) -> String {
+/// The Windows console drops the marks around a paste, so there (`windows`) the picture is sent as key presses.
+fn as_paste(command: Option<&str>, text: &str, windows: bool) -> String {
     let mut words = text;
     let mut pictures = Vec::new();
     while let Some((before, path)) = (command == Some("agy")).then(|| picture_at_end(words)).flatten() {
         pictures.insert(0, path);
         words = before;
     }
-    let parts = (!words.is_empty()).then_some(words).into_iter().chain(pictures);
-    parts.map(|part| format!("\x1b[200~{part}\x1b[201~")).collect()
+    let paste = |part: &str| format!("\x1b[200~{part}\x1b[201~");
+    let words = (!words.is_empty()).then(|| paste(words));
+    let pictures = pictures.into_iter().map(|path| if windows { as_keys(&paste(path)) } else { paste(path) });
+    words.into_iter().chain(pictures).collect()
 }
 
 /// The whole path of a picture that a text ends with, in quotes when it has spaces, and what stands before it.
@@ -866,7 +869,7 @@ pub fn deliver(state: &Arc<Mutex<DaemonState>>) {
         let working = matches!(status, Some((AgentStatus::Working, _)));
         let mails = sess.mail.take_next(working);
         let text = mails.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");
-        let _ = sess.writer.write_all(as_paste(sess.meta.command.as_deref(), &text).as_bytes());
+        let _ = sess.writer.write_all(as_paste(sess.meta.command.as_deref(), &text, cfg!(target_os = "windows")).as_bytes());
         let _ = sess.writer.flush();
         sess.mail.delivering = Some(Instant::now());
         sess.mail.entered = false;
@@ -1024,14 +1027,18 @@ mod tests {
     #[test]
     fn antigravity_gets_each_picture_in_a_paste_of_its_own() {
         let paste = |parts: &[&str]| parts.iter().map(|p| format!("\x1b[200~{p}\x1b[201~")).collect::<String>();
-        let agy = |text: &str| as_paste(Some("agy"), text);
+        let agy = |text: &str| as_paste(Some("agy"), text, false);
         assert_eq!(agy("look at it /a/b.png \"/a/c d.JPG\""), paste(&["look at it", "/a/b.png", "\"/a/c d.JPG\""]));
         assert_eq!(agy("/a/b.png"), paste(&["/a/b.png"]));
         assert_eq!(agy("두 줄\n글 C:\\a\\b.webp"), paste(&["두 줄\n글", "C:\\a\\b.webp"]));
         for text in ["see /a/b.png please", "a/b.png", "https://x.test/b.png", "//server/b.png", "x\"/a/b.png\"", "그림", "\"", ""] {
             assert_eq!(agy(text), if text.is_empty() { String::new() } else { paste(&[text]) }, "{text}");
         }
-        assert_eq!(as_paste(Some("claude"), "see /a/b.png"), paste(&["see /a/b.png"]));
+        assert_eq!(as_paste(Some("claude"), "see /a/b.png", false), paste(&["see /a/b.png"]));
+        // On Windows only the picture goes as key presses, marks included.
+        let path = "C:\\그림\\b.png";
+        assert_eq!(as_paste(Some("agy"), &format!("look {path}"), true), paste(&["look"]) + &as_keys(&paste(&[path])));
+        assert_eq!(as_paste(Some("claude"), path, true), paste(&[path]));
     }
 
     #[test]

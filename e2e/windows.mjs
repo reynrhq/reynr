@@ -399,14 +399,6 @@ async function main() {
   }, true);
 
   await step("agents", startAgents, true);
-  // For a while: how Antigravity takes the path of a picture. Ends the test.
-  const { tryPastes } = await import("./agy-paste.mjs");
-  const file = join(tmpdir(), "reynr-pasted", "picture-try.png");
-  mkdirSync(join(tmpdir(), "reynr-pasted"), { recursive: true });
-  writeFileSync(file, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64"));
-  await show(ids.agy);
-  await tryPastes({ id: ids.agy, page, pane, screen, sleep, file, picture });
-  process.exit(1);
   const { claude, codex, copilot, omp, agy } = ids;
 
   await step("typing", async () => {
