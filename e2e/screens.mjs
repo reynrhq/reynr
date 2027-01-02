@@ -3405,7 +3405,9 @@ await Promise.all([
     ok("what was asked stays in view beside a question", short.question >= -3, short);
     await page.evaluate(() => window.__demo.status("s3", "working"));
     await page.waitForTimeout(400);
-    const goesOn = await grow(64);
+    let goesOn = await grow(64);
+    // As above: nothing else comes in, so a page that had stopped following would stay where it is.
+    if (goesOn.left >= 3) await until(async () => (await at()).left < 3, 4), (goesOn = { first: goesOn, ...(await at()) });
     ok("and the steps are followed after it", goesOn.left < 3, goesOn);
     await page.evaluate(() => window.__demo.status("s3", "done"));
     const end = await grow(64, Array(50).fill("Done").join("\n\n"));
@@ -3626,7 +3628,15 @@ await Promise.all([
     ok("the row is marked", lit !== "rgba(0, 0, 0, 0)", lit);
     // To the last entry at the side, over the branches below.
     const from = await at("feature/6"), to = await side.getByRole("menuitem").last().boundingBox();
-    await page.mouse.move(to.x + 30, to.y + 10, { steps: 12 });
+    // On a busy computer the pointer can stand still on the way, which does choose the branch below it. Then it goes again.
+    for (let n = 0; n < 5; n++) {
+      await page.evaluate(() => { let was = performance.now(); window.__stood = 0; window.__way?.abort(); window.__way = new AbortController(); document.addEventListener("pointermove", () => { const now = performance.now(); window.__stood = Math.max(window.__stood, now - was); was = now; }, { capture: true, signal: window.__way.signal }); });
+      await page.mouse.move(to.x + 30, to.y + 10, { steps: 12 });
+      if ((await page.evaluate(() => window.__stood)) < 100) break;
+      await page.mouse.move(...(await at("feature/5")));
+      await page.mouse.move(...from);
+      await until(async () => (await side.getAttribute("aria-label")) === "feature/6", 3);
+    }
     ok("the way to the side does not change it", (await side.getAttribute("aria-label")) === "feature/6", [from, await side.getAttribute("aria-label")]);
   }),
   test("branch-menu-offline", { setup: `const sync = { remote: true, upstream: "origin/main", ahead: 0, behind: 0 };
