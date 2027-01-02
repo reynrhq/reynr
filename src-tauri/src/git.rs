@@ -69,6 +69,8 @@ pub struct GitCheckpoint {
 pub(crate) fn git_command(dir: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(dir);
+    // Only looking must not lock the index: a commit of an agent at that moment would fail.
+    cmd.env("GIT_OPTIONAL_LOCKS", "0");
     // Neither the app nor the daemon has a console; without this Windows flashes one open.
     #[cfg(target_os = "windows")]
     {
@@ -117,7 +119,8 @@ fn numstat_map(stdout: &[u8]) -> HashMap<String, (usize, usize)> {
 
 /// Line counts per changed file, and whether they compare against the last commit.
 fn parse_numstat(dir: &Path) -> (HashMap<String, (usize, usize)>, bool) {
-    let base = ["diff", "--numstat", "-z", "--no-renames", "--relative"];
+    // A diff locks the index too, unless it is told not to note new times. Files with a new time alone have no lines here.
+    let base = ["-c", "diff.autoRefreshIndex=false", "diff", "--numstat", "-z", "--no-renames", "--relative"];
     let from_head = run_git(dir, &[&base[..], &["HEAD"]].concat())
         .ok()
         .filter(|o| o.status.success());
@@ -623,7 +626,7 @@ pub(crate) fn commit_tree(
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn create_checkpoint_internal(dir: &Path, label: &str) -> Result<GitCheckpoint, String> {
+pub(crate) fn create_checkpoint_internal(dir: &Path, label: &str) -> Result<GitCheckpoint, String> {
     if !is_git_repo(dir) {
         return Err("reynr:not-a-git-repo".to_string());
     }
@@ -1231,7 +1234,7 @@ pub async fn git_file_ids(
         .map_err(|e| format!("Task join error: {e}"))?
 }
 
-fn git_error(out: &std::process::Output) -> String {
+pub(crate) fn git_error(out: &std::process::Output) -> String {
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if stderr.is_empty() { String::from_utf8_lossy(&out.stdout).trim().to_string() } else { stderr }
 }
@@ -1282,7 +1285,7 @@ fn commit_reviewed(dir: &Path, message: &str, files: &HashMap<String, String>) -
 }
 
 /// Push the current branch, setting its upstream the first time.
-fn push_branch(dir: &Path) -> Result<(), String> {
+pub(crate) fn push_branch(dir: &Path) -> Result<(), String> {
     if run_git(dir, &["push"])?.status.success() {
         return Ok(());
     }
@@ -1381,6 +1384,22 @@ mod tests {
     fn committed(dir: &Path) -> Vec<String> {
         let out = run_git(dir, &["show", "--name-only", "--format=", "-z", "HEAD"]).unwrap();
         nul_fields(&out.stdout)
+    }
+
+    #[test]
+    fn looking_at_the_changes_leaves_the_index_alone() {
+        let (dir, path) = commit_repo();
+        let index = dir.join(".git/index");
+        let before = fs::read(&index).unwrap();
+        // The same content written again: Git would note the new time in its index, for which it locks it.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        fs::write(dir.join("a.txt"), "1\n").unwrap();
+        assert!(git_status_sync(path).unwrap().files.is_empty());
+        assert!(fs::read(&index).unwrap() == before, "the index was written");
+        // Without that Git does write it, so the test would notice.
+        assert!(Command::new("git").current_dir(&dir).env_remove("GIT_OPTIONAL_LOCKS").arg("status").output().unwrap().status.success());
+        assert!(fs::read(&index).unwrap() != before);
+        fs::remove_dir_all(dir).ok();
     }
 
     #[test]

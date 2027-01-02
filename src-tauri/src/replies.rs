@@ -550,15 +550,68 @@ struct Part {
     end: u64,
 }
 
-/// The last `size` bytes before `before`, or before the end of the file.
+/// The beginning of a conversation that Codex keeps in other files: of each one, how much belongs to it.
+type Base = Vec<(PathBuf, u64)>;
+
+/// Codex goes back in a conversation, or forks it, by beginning a new file. That one only says up to
+/// which byte of which conversation it goes on from.
+fn codex_base(path: &Path) -> Base {
+    static KEPT: LazyLock<Mutex<HashMap<PathBuf, Base>>> = LazyLock::new(Mutex::default);
+    if !path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("rollout-")) {
+        return Base::new();
+    }
+    if let Some(base) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
+        return base.clone();
+    }
+    // Its first line is written once. Before that there is nothing to remember.
+    let Some(first) = first_line(path) else { return Base::new() };
+    let mut base = Base::new();
+    let mut at = first;
+    let mut seen = vec![path.to_path_buf()];
+    while seen.len() < 20 {
+        let from = &at["payload"]["history_base"];
+        let (Some(thread), Some(end)) = (text_at(from, "thread_id"), from["end_byte_offset"].as_u64()) else { break };
+        let Some(root) = path.ancestors().find(|p| p.file_name().is_some_and(|n| n == "sessions")).and_then(Path::parent) else { break };
+        let ends_a_line = |p: &PathBuf| {
+            let mut byte = [0];
+            let read = File::open(p).and_then(|mut f| f.seek(SeekFrom::Start(end.saturating_sub(1))).and_then(|_| f.read_exact(&mut byte)));
+            read.is_ok() && byte == *b"\n"
+        };
+        let named = |p: &PathBuf| p.file_name().is_some_and(|n| n.to_string_lossy().contains(&thread));
+        let mut files: Vec<PathBuf> = codex_sessions(root).into_iter().filter(|p| named(p) && !seen.contains(p) && ends_a_line(p)).collect();
+        // Which one is meant must be certain.
+        let (Some(file), true) = (files.pop(), files.is_empty()) else { break };
+        let Some(next) = first_line(&file) else { break };
+        base.insert(0, (file.clone(), end));
+        seen.push(file);
+        at = next;
+    }
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), base.clone());
+    base
+}
+
+/// The last `size` bytes before `before`, or before the end of the conversation. Places are counted
+/// from its beginning, also when that is in another file.
 fn read_part(path: &Path, before: Option<u64>, size: u64) -> Part {
-    let Ok(mut file) = File::open(path) else { return Part::default() };
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut files = codex_base(path);
+    files.push((path.to_path_buf(), path.metadata().map(|m| m.len()).unwrap_or(0)));
+    let len = files.iter().map(|(_, len)| len).sum();
     let stop = before.unwrap_or(len).min(len);
     let start = stop.saturating_sub(size);
     let mut bytes = Vec::new();
-    if file.seek(SeekFrom::Start(start)).is_err() || file.take(stop - start).read_to_end(&mut bytes).is_err() {
-        return Part { start, end: start, ..Part::default() };
+    let mut begins = 0;
+    for (file, len) in files {
+        let (from, to) = (start.max(begins), stop.min(begins + len));
+        if from < to {
+            let read = File::open(file).and_then(|mut f| {
+                f.seek(SeekFrom::Start(from - begins))?;
+                f.take(to - from).read_to_end(&mut bytes)
+            });
+            if read.is_err() {
+                return Part { start, end: start, ..Part::default() };
+            }
+        }
+        begins += len;
     }
     // The first line is incomplete after a cut, and the last one while it is being written.
     let mut lines = Vec::new();
@@ -588,6 +641,10 @@ struct Reader {
     stopped: bool,
     /// Where the last finished answer ended: steps, letters of the reply, tools and time.
     answered: Option<(usize, usize, usize, Option<String>)>,
+    /// omp keeps what was left behind by going back. How many turns there were at each line.
+    lines: HashMap<String, usize>,
+    /// Where the line that is added begins.
+    from: u64,
 }
 
 /// What it said after its last tool is the answer itself, not a step towards it.
@@ -621,7 +678,21 @@ fn keep_answer(turn: &mut ReplyTurn, (steps, letters, tools, ended): (usize, usi
 impl Reader {
     fn add(&mut self, line: &Value, parse: fn(&Value) -> Vec<Entry>) {
         let at = line["timestamp"].as_str().map(str::to_string);
-        for entry in parse(line) {
+        let entries = parse(line);
+        // Only omp has lines of this type.
+        if line["type"] == "message" && entries.iter().any(|e| matches!(e, Entry::Prompt(_))) {
+            if let Some(&turns) = line["parentId"].as_str().and_then(|id| self.lines.get(id)) {
+                self.turns.truncate(turns);
+            }
+        }
+        self.add_entries(entries, at);
+        if let (true, Some(id)) = (line["parentId"].is_string(), line["id"].as_str()) {
+            self.lines.insert(id.to_string(), self.turns.len());
+        }
+    }
+
+    fn add_entries(&mut self, entries: Vec<Entry>, at: Option<String>) {
+        for entry in entries {
             if matches!(entry, Entry::Restarted) && self.done {
                 continue;
             }
@@ -638,6 +709,7 @@ impl Reader {
                     prompt,
                     at: at.clone(),
                     ended: at.clone(),
+                    from: self.from,
                     ..ReplyTurn::default()
                 });
                 continue;
@@ -746,9 +818,8 @@ impl Reader {
 /// The turns in a part of the file, and whether there may be earlier ones.
 fn turns_in(part: &Part, mut reader: Reader, parse: fn(&Value) -> Vec<Entry>) -> (Vec<ReplyTurn>, bool) {
     for (from, line) in &part.lines {
-        let known = reader.turns.len();
+        reader.from = *from;
         reader.add(line, parse);
-        reader.turns[known..].iter_mut().for_each(|turn| turn.from = *from);
     }
     let more = part.start > 0 || reader.turns.len() > MAX_TURNS;
     (reader.finish(), more)
@@ -1138,6 +1209,11 @@ fn copilot_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+fn omp_sessions(root: &Path) -> Vec<PathBuf> {
+    let folders = fs::read_dir(root.join("sessions")).into_iter().flatten().flatten();
+    folders.flat_map(|folder| jsonl_in(&folder.path())).collect()
+}
+
 /// omp writes the working folder after a line with the title, and shortens links such as /private/tmp.
 /// Started in the home folder, it goes to a temporary folder by itself and records that one.
 fn omp_files(root: &Path, cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
@@ -1146,9 +1222,7 @@ fn omp_files(root: &Path, cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
         let name = folder.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default();
         name.eq_ignore_ascii_case("tmp") || name.eq_ignore_ascii_case("temp") || Path::new(folder) == std::env::temp_dir()
     };
-    let folders = fs::read_dir(root.join("sessions")).into_iter().flatten().flatten();
-    let files = folders.flat_map(|folder| jsonl_in(&folder.path())).collect();
-    newest_first(files)
+    newest_first(omp_sessions(root))
         .into_iter()
         .take(MAX_CODEX_FILES)
         .filter(|path| {
@@ -1188,6 +1262,12 @@ fn conversation_id(path: &Path) -> Option<String> {
     Some(named.file_stem()?.to_string_lossy().into_owned())
 }
 
+/// The conversation a file of Codex belongs to. It has a new file each time it goes back, and the newest
+/// is the one that counts.
+fn codex_thread(path: &Path) -> Option<&str> {
+    path.file_name()?.to_str()?.strip_prefix("rollout-")?.get(20..56)
+}
+
 /// The conversation shown in this terminal. Several can share a folder, so the one whose end is
 /// on screen is used; `known` is what was found before, for when that text has scrolled away.
 /// `quick` only reads that one again.
@@ -1216,6 +1296,7 @@ fn pick(
     let known = files
         .iter()
         .find(|p| known.is_some() && conversation_id(p).as_deref() == known)
+        .map(|p| files.iter().find(|q| codex_thread(p).is_some_and(|t| codex_thread(q) == Some(t))).unwrap_or(p))
         .cloned();
     let fallback = known.as_deref().and_then(load);
     let taken = |r: &Replies| began.taken.contains(&r.id);
@@ -1231,6 +1312,8 @@ fn pick(
     if sure && (quick || fallback.as_ref().is_some_and(|r| asked(r) || r.turns.is_empty())) {
         return fallback;
     }
+    // An earlier one that was opened again here. Another with much of the same words does not replace it.
+    let known_asked = known_score >= ON_SCREEN && fallback.as_ref().is_some_and(asked);
     let mut best: Option<((bool, bool, bool, f32), Replies)> = None;
     for (i, path) in files.into_iter().enumerate().filter(|(_, p)| Some(p) != known.as_ref()) {
         if i >= MAX_CANDIDATES && seen(&last_words(&path, parse), &screen) < ON_SCREEN {
@@ -1241,7 +1324,7 @@ fn pick(
         let (older, taken, asked) = (older(&replies), taken(&replies), asked(&replies));
         // Two tasks can each have taken the other's. A few words that are on the screen don't show that.
         let clear = asked && score > known_score && (!taken || replies.turns.last().is_some_and(|t| t.prompt.split_whitespace().count() >= 4));
-        if score < ON_SCREEN || (older && (shown || began.works)) || (taken && began.works && !shown) || (sure && !clear) {
+        if score < ON_SCREEN || (older && (shown || began.works)) || (taken && began.works && !shown) || (sure && !clear) || (known_asked && !asked) {
             continue;
         }
         let rank = (!older, asked, !taken, score);
@@ -1290,7 +1373,7 @@ fn began_at(task: &str) -> Option<i64> {
 }
 
 /// Milliseconds of a time such as 2026-12-22T00:00:00.123Z.
-fn millis_of(time: &str) -> Option<i64> {
+pub fn millis_of(time: &str) -> Option<i64> {
     let (date, clock) = time.strip_suffix('Z')?.split_once('T')?;
     let parts = |s: &str, by: char| s.split(by).map(|n| n.parse::<i64>().ok()).collect::<Option<Vec<_>>>();
     let [year, month, day] = parts(date, '-')?[..] else { return None };
@@ -1386,6 +1469,7 @@ fn began_elsewhere(command: &str, root: &Path, id: &str) -> Option<PathBuf> {
     let files = match command {
         "codex" => codex_sessions(root),
         "copilot" => vec![root.join("session-state").join(id).join("events.jsonl")],
+        "omp" => omp_sessions(root),
         "claude" => fs::read_dir(root.join("projects"))
             .into_iter()
             .flatten()
@@ -1436,6 +1520,83 @@ fn moved_here(command: &str, cwd: &str, screen: &str, id: &str) -> Option<Replie
         .filter(|r| r.id == id && on_screen(&r.turns, &Screen::new(screen)) >= ON_SCREEN)
 }
 
+/// How much worse another conversation must fit before the best one is taken for the one on the screen.
+const CLEARLY: f32 = 0.1;
+
+/// The processes of Copilot that have a conversation open. It keeps an empty file for each in its folder.
+fn copilot_holders(events: &Path) -> HashSet<u32> {
+    let names = events.parent().and_then(|dir| fs::read_dir(dir).ok()).into_iter().flatten().flatten().map(|e| e.file_name());
+    names.filter_map(|n| n.to_str()?.strip_prefix("inuse.")?.strip_suffix(".lock")?.parse().ok()).collect()
+}
+
+/// The conversation Copilot shows now, among those that the process of this task opened so far. They are
+/// few, so what is on the screen need only fit one of them clearly better than the others. `shown` is the one
+/// that was known here, by which the process is found.
+fn held_open(files: &[PathBuf], parse: fn(&Value) -> Vec<Entry>, screen: &Screen, shown: Option<&str>) -> Option<(PathBuf, Replies)> {
+    let holders = copilot_holders(files.iter().find(|p| shown.is_some() && conversation_id(p).as_deref() == shown)?);
+    let mut open: Vec<(f32, PathBuf, Replies)> = files
+        .iter()
+        .filter(|p| !copilot_holders(p).is_disjoint(&holders))
+        .filter_map(|p| {
+            let replies = read_replies_in(conversation_id(p)?, p, parse);
+            Some((on_screen(&replies.turns, screen), p.clone(), replies))
+        })
+        .collect();
+    open.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let next = open.get(1).map_or(0.0, |(score, ..)| *score);
+    let (score, path, replies) = open.into_iter().next()?;
+    (score >= CLEARLY * 2.0 && score > next + CLEARLY).then_some((path, replies))
+}
+
+/// The conversation of another folder that was just opened here with /resume. It is looked for in all
+/// folders, so it must be the only one that fits. `folder` is where the CLI said it is from, or empty.
+/// `left` is the one shown before.
+fn opened_elsewhere(command: &str, root: &Path, parse: fn(&Value) -> Vec<Entry>, screen: &str, folder: &str, left: Option<&str>) -> Option<Replies> {
+    let files = match command {
+        "codex" => codex_sessions(root),
+        "copilot" => fs::read_dir(root.join("session-state")).into_iter().flatten().flatten().map(|e| e.path().join("events.jsonl")).filter(|p| p.is_file()).collect(),
+        "omp" => omp_sessions(root),
+        _ => return None,
+    };
+    let screen = Screen::new(screen);
+    if command == "copilot" {
+        if let Some((path, mut replies)) = held_open(&files, parse, &screen, left) {
+            add_helpers(command, root, &path, &mut replies);
+            return Some(replies);
+        }
+    }
+    let mut fit: Vec<(f32, PathBuf, Replies)> = newest_first(files)
+        .into_iter()
+        .take(MAX_CODEX_FILES)
+        // Copilot does not say whether another one was opened at all.
+        .filter(|path| (command == "copilot" || conversation_id(path).as_deref() != left) && seen(&last_words(path, parse), &screen) >= ON_SCREEN)
+        .filter_map(|path| {
+            let replies = read_replies_in(conversation_id(&path)?, &path, parse);
+            let last: Vec<String> = replies.turns.last()?.prompt.split_whitespace().map(letters).filter(|w| !w.is_empty()).collect();
+            let score = on_screen(&replies.turns, &screen);
+            // A long answer leaves no room for the message above it, and is enough to tell it by.
+            let long = replies.turns.last()?.reply.split_whitespace().count() >= MATCH_WORDS;
+            (score >= ON_SCREEN && !last.is_empty() && (long || screen.has(&last).all(|there| there))).then_some((score, path, replies))
+        })
+        .collect();
+    let best = fit.iter().map(|(score, ..)| *score).fold(0.0, f32::max);
+    fit.retain(|(score, ..)| *score > best - CLEARLY);
+    if command == "codex" {
+        fit.retain(|(_, path, _)| !first_line(path).is_some_and(|v| v["payload"]["parent_thread_id"].is_string()));
+        let from = |path: &Path| first_line(path).is_some_and(|v| same_folder(str_at(&v, "/payload/cwd"), Path::new(folder)));
+        if fit.len() > 1 && fit.iter().any(|(_, path, _)| from(path)) {
+            fit.retain(|(_, path, _)| from(path));
+        }
+    }
+    // omp goes on in a copy that it has just made, which is the newest.
+    if fit.len() > 1 && command != "omp" {
+        return None;
+    }
+    let (_, path, mut replies) = fit.into_iter().next()?;
+    add_helpers(command, root, &path, &mut replies);
+    Some(replies)
+}
+
 /// What the CLI says itself is surer than what can be recognised on the screen.
 pub fn replies_of_task(
     task: &str,
@@ -1465,8 +1626,13 @@ pub async fn read_replies(
     quick: bool,
     works: bool,
     taken: Vec<String>,
+    elsewhere: Option<String>,
 ) -> Result<Option<Replies>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        if let Some(folder) = elsewhere {
+            let (root, _, parse) = conversations(&command, &cwd, None)?;
+            return opened_elsewhere(&command, &root, parse, &screen, &folder, known.as_deref());
+        }
         replies_of_task(&task, &command, &cwd, &screen, known.as_deref(), quick, works, &taken)
             .map(|replies| with_asides(replies, &command, &cwd, None))
     })
@@ -1614,6 +1780,51 @@ mod tests {
     }
 
     #[test]
+    fn a_conversation_that_went_back_is_read_as_the_cli_shows_it() {
+        let texts = |r: &Replies| r.turns.iter().map(|t| t.prompt.clone()).collect::<Vec<_>>();
+        let root = std::env::temp_dir().join(format!("reynr-back-{}", uuid::Uuid::new_v4()));
+        // omp 19.8 keeps all, and the next message hangs on the line that it went back to.
+        let omp = root.join("omp.jsonl");
+        let line = |id: &str, parent: &str, role: &str, text: &str| json!({ "type": "message", "id": id, "parentId": parent, "timestamp": "2026-12-29T16:05:15.000Z", "message": { "role": role, "content": [{ "type": "text", "text": text }] } });
+        let mut lines = vec![
+            line("a", "0", "user", "one"), line("b", "a", "assistant", "1"),
+            line("c", "b", "user", "two"), line("d", "c", "assistant", "2"),
+        ];
+        write(&omp, &lines);
+        assert_eq!(texts(&read_replies_in("x".into(), &omp, omp_entries)), ["one", "two"]);
+        lines.push(line("e", "b", "user", "other"));
+        write(&omp, &lines);
+        assert_eq!(texts(&read_replies_in("x".into(), &omp, omp_entries)), ["one", "other"]);
+
+        // Codex 0.180 begins a new file, which names the conversation and the byte it goes on from.
+        let dir = root.join("sessions/2026/12/30");
+        let first = "01a2c28c-6a52-7880-a346-0e5da864c899";
+        let meta = |base: Value| json!({ "type": "session_meta", "payload": { "id": first, "history_base": base } });
+        let said = |role: &str, kind: &str, text: &str| json!({ "type": "response_item", "payload": { "type": "message", "role": role, "content": [{ "type": kind, "text": text }] } });
+        let base = dir.join(format!("rollout-2026-12-30T01-05-11-{first}.jsonl"));
+        let kept = [meta(Value::Null), said("user", "input_text", "one"), said("assistant", "output_text", "1")];
+        write(&base, &kept);
+        // `write` leaves half a line at the end.
+        let bytes = base.metadata().unwrap().len() - "{\"type\":\"assis".len() as u64;
+        write(&base, &[&kept[..], &[said("user", "input_text", "two")]].concat());
+        let next = dir.join(format!("rollout-2026-12-30T01-05-18-{first}_01a2c28c-83ef-7772-a804-6fcf324d27f4.jsonl"));
+        write(&next, &[meta(json!({ "thread_id": first, "end_byte_offset": bytes })), said("user", "input_text", "other")]);
+        let read = read_replies_in("x".into(), &next, codex_entries);
+        assert_eq!(texts(&read), ["one", "other"]);
+        assert!(!read.more && read.turns[1].from > bytes);
+        assert_eq!(texts(&read_earlier("x".into(), &next, codex_entries, read.turns[1].from)), ["one"]);
+        // The newest file is read, whichever one was known.
+        let known = base.file_stem().unwrap().to_string_lossy().into_owned();
+        let shown = pick(vec![next.clone(), base.clone()], codex_entries, "", Some(&known), true, Began::default()).unwrap();
+        assert_eq!(texts(&shown), ["one", "other"]);
+        // A place that can't be right is not used.
+        let wrong = dir.join(format!("rollout-2026-12-30T01-05-19-{first}_01a2c28c-83ef-7772-a804-6fcf324d27f5.jsonl"));
+        write(&wrong, &[meta(json!({ "thread_id": first, "end_byte_offset": bytes - 3 })), said("user", "input_text", "other")]);
+        assert_eq!(texts(&read_replies_in("x".into(), &wrong, codex_entries)), ["other"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn finds_the_claude_conversation_on_screen() {
         let root = std::env::temp_dir().join(format!("reynr-replies-{}", uuid::Uuid::new_v4()));
         let cwd = Path::new("/work/앱_a.b");
@@ -1656,8 +1867,59 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_one_opened_from_another_folder_only_when_it_is_sure() {
+        let root = std::env::temp_dir().join(format!("reynr-elsewhere-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let talk = |name: &str, cwd: &str, parent: Option<&str>, said: &str, reply: &str| {
+            let path = root.join("sessions/2026/12/30").join(format!("{name}.jsonl"));
+            write(&path, &[
+                json!({ "type": "session_meta", "payload": { "id": name, "cwd": cwd, "parent_thread_id": parent } }),
+                json!({ "timestamp": "2026-12-30T01:00:00.000Z", "type": "response_item", "payload": { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": said }] } }),
+                json!({ "timestamp": "2026-12-30T01:00:01.000Z", "type": "response_item", "payload": { "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": reply }] } }),
+            ]);
+        };
+        talk("shop", "/work/shop", None, "hi", "Hi! What can I help you with?");
+        talk("blog", "/work/blog", None, "hi", "Hi! What can I help you with?");
+        talk("menu", "/work/shop", None, "Fix the menu of the shop", "The menu is fixed and all tests pass now.");
+        talk("helper", "/work/shop", Some("menu"), "Fix the menu of the shop", "The menu is fixed and all tests pass now.");
+        let find = |screen: &str, folder: &str, left: Option<&str>| opened_elsewhere("codex", &root, codex_entries, screen, folder, left).map(|r| r.id);
+        let menu = "› Fix the menu of the shop\n\n• The menu is fixed and all\n  tests pass now.";
+        assert_eq!(find(menu, "/work/shop", None).as_deref(), Some("menu"));
+        assert_eq!(find(menu, "", None).as_deref(), Some("menu"));
+        assert_eq!(find(menu, "/work/shop", Some("menu")), None, "never the one that was left");
+        let hi = "› hi\n\n• Hi! What can I help you with?";
+        assert_eq!(find(hi, "/work/blog", None).as_deref(), Some("blog"));
+        assert_eq!(find(hi, "/work/shop", None).as_deref(), Some("shop"));
+        assert_eq!(find(hi, "/somewhere/else", None), None, "two that look the same are not guessed");
+        assert_eq!(find("› Ask Codex to do anything", "/work/shop", None), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn keeps_an_older_one_that_was_opened_again() {
+        let root = std::env::temp_dir().join(format!("reynr-opened-again-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let talk = |name: &str, at: &str, said: &str| {
+            let path = root.join(format!("{name}.jsonl"));
+            let part = |role: &str, kind: &str, text: &str| json!({ "timestamp": at, "type": "response_item", "payload": { "type": "message", "role": role, "content": [{ "type": kind, "text": text }] } });
+            write(&path, &[part("user", "input_text", said), part("assistant", "output_text", "The page of the shop is ready and all tests pass now.")]);
+            path
+        };
+        let files = vec![talk("new", "2026-12-30T03:00:00.000Z", "Build the menu"), talk("old", "2026-12-30T01:00:00.000Z", "Build the footer")];
+        let began = Began { at: millis_of("2026-12-30T02:00:00.000Z"), ..Began::default() };
+        let shown = |said: &str, known: &str| {
+            let screen = format!("› {said}\n\n• The page of the shop is ready and all tests pass now.");
+            pick(files.clone(), codex_entries, &screen, Some(known), false, began).map(|r| r.id)
+        };
+        assert_eq!(shown("Build the footer", "old").as_deref(), Some("old"));
+        assert_eq!(shown("Build the menu", "old").as_deref(), Some("new"));
+        assert_eq!(shown("Build the menu", "new").as_deref(), Some("new"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn finds_a_conversation_that_was_moved_here() {
-        let root = std::env::temp_dir().join(format!("reynr-moved-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("reynr-moved-{}", uuid::Uuid::new_v4()));
         let id = "rollout-2026-12-24T10-00-00-0199a1b2-1111-7222-8333-444455556666";
         let codex = root.join("sessions/2026/12/24").join(format!("{id}.jsonl"));
         write(&codex, &[json!({"type": "session_meta", "payload": {"cwd": "/old"}})]);
@@ -1726,6 +1988,32 @@ mod tests {
         assert_eq!(turn.earlier[0].steps.len(), 1);
         // The screen shows both.
         assert_eq!(on_screen(&[turn], &Screen::new("왜 달라? 읽은 시각이 다릅니다.")), 1.0);
+    }
+
+    #[test]
+    fn finds_the_opened_conversation_when_its_answer_is_longer_than_the_screen() {
+        let seen: Value = serde_json::from_str(include_str!("screens/copilot-long-answer.json")).unwrap();
+        let screen = seen["screen"].as_str().unwrap();
+        let long = seen["events"].as_array().unwrap().clone();
+        let short = vec![json!({"type":"user.message","timestamp":"t","data":{"content":"nearby m1x1"}}), json!({"type":"assistant.message","data":{"content":"A short answer","toolRequests":[]}})];
+        let root = std::env::temp_dir().join(format!("reynr-replies-{}", uuid::Uuid::new_v4()));
+        let folder = |id: &str| root.join("session-state").join(id);
+        for (id, events) in [("near", &short), ("far", &long), ("copy", &long)] {
+            write(&folder(id).join("events.jsonl"), events);
+        }
+        let find = |known: Option<&str>| opened_elsewhere("copilot", &root, copilot_entries, screen, "", known).map(|r| r.id);
+        // Two with the same words: it is not known which.
+        assert_eq!(find(Some("near")), None);
+        // Copilot says which ones its process has open.
+        for (id, pid) in [("near", 7), ("far", 7), ("copy", 8)] {
+            fs::write(folder(id).join(format!("inuse.{pid}.lock")), "").unwrap();
+        }
+        assert_eq!(find(Some("near")).as_deref(), Some("far"));
+        assert_eq!(find(None), None);
+        // Without the other one the long answer is enough, though the message above it is out of view.
+        fs::remove_dir_all(folder("copy")).unwrap();
+        assert_eq!(find(None).as_deref(), Some("far"));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -2029,7 +2317,7 @@ mod tests {
 
     #[test]
     fn a_moved_conversation_is_shown_before_its_next_message() {
-        let root = std::env::temp_dir().join(format!("reynr-moved-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("reynr-moved-{}", uuid::Uuid::new_v4()));
         let (from, here) = (root.join("from"), root.join("here"));
         fs::create_dir_all(&here).unwrap();
         fs::create_dir_all(&from).unwrap();

@@ -7,12 +7,13 @@ export interface GitStatusState {
   /** Folder the list is about; null until it has been read. */
   path: string | null;
   isRepo: boolean;
+  branch: string | null;
   files: ChangedFile[];
   large: LargeFile[];
   error: string | null;
 }
 
-const EMPTY: GitStatusState = { path: null, isRepo: true, files: [], large: [], error: null };
+const EMPTY: GitStatusState = { path: null, isRepo: true, branch: null, files: [], large: [], error: null };
 
 /** Changed files of a folder, kept current whichever panel is open. */
 export function useGitStatus(
@@ -42,7 +43,7 @@ export function useGitStatus(
         let next: GitStatusState;
         try {
           const summary = await getGitStatus(target);
-          next = { path: target, isRepo: summary.is_repo, files: summary.files, large: summary.large ?? [], error: null };
+          next = { path: target, isRepo: summary.is_repo, branch: summary.branch, files: summary.files, large: summary.large ?? [], error: null };
           if (pathRef.current === target) onRepoRef.current(target, summary.is_repo, summary.branch);
         } catch (err) {
           next = { ...EMPTY, error: String(err) };

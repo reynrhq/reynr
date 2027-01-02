@@ -4,7 +4,7 @@ import type { TerminalSession } from "../lib/sessions";
 import type { UiLanguage } from "../lib/settings";
 import { taskName } from "../lib/taskNames";
 import { installUpdate, isWindows, openExternalUrl } from "../lib/tauri";
-import type { UpdateInfo } from "../lib/update";
+import { DOWNLOAD_PAGE, type UpdateInfo } from "../lib/update";
 import { useDialog } from "../lib/useDialog";
 
 /** Gets the new version only when the user presses the button, and says first what will close. */
@@ -80,8 +80,8 @@ export function UpdateDialog({
           </p>
         )}
         <div className="flex items-center justify-end gap-2">
-          <button type="button" onClick={() => void openExternalUrl(info.url)} className="reynr-btn mr-auto">
-            {error ? tr(lang, "GitHub에서 내려받기", "Download on GitHub") : tr(lang, "바뀐 점 보기", "What's new")}
+          <button type="button" onClick={() => void openExternalUrl(error ? DOWNLOAD_PAGE : info.url)} className="reynr-btn mr-auto">
+            {error ? tr(lang, "직접 내려받기", "Download it yourself") : tr(lang, "바뀐 점 보기", "What's new")}
           </button>
           <button type="button" disabled={busy} onClick={onClose} className="reynr-btn">
             {tr(lang, "나중에", "Later")}

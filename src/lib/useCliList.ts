@@ -1,23 +1,23 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { readList, START_QUESTION, type CliList } from "./cliList";
 import type { AgentStatus } from "./tauri";
-import { terminalText, type ReplyCli } from "./terminalText";
+import { onDrawn, terminalText, type ReplyCli } from "./terminalText";
 
 const LOOK_MS = 250;
+/** A screen that was not written to for this long is drawn whole. */
+const STILL_MS = 40;
 
 export const isStartQuestion = (list: CliList | null): boolean => list !== null && list.items.length > 0 && START_QUESTION.test(list.title);
 
-/** What can be chosen or read with buttons. Any other page is drawn as it is. */
-export const isShown = (list: CliList | null): list is CliList => list !== null && list.kind !== "other";
+/** How long a list may take to go after its last key. */
+const LEAVES_MS = 1000;
 
-/** Signing in is left to the terminal: the app stays out of it. */
-const SIGN_IN = /\b(?:log|sign)(?:ging|ning)? ?in\b|\bpaste (?:the )?code\b|\b(?:enter|paste) (?:your )?api key\b|\bpassword\b/i;
-/** A page that is drawn in the chat as it is, with its keys. */
-export const isPage = (list: CliList | null, command: string | null): boolean =>
-  list?.kind === "other" && !/^\/(?:login|logout|auth)\b/.test(command ?? "") && !SIGN_IN.test(`${list.title}\n${list.about}`);
-
-/** The list that is open in the terminal now. A question for permission is never read as one. */
-export function useCliList(sessionId: string, cli: ReplyCli, status: AgentStatus): { list: CliList | null; read: () => CliList | null } {
+/**
+ * `left`: the last key of the list was pressed, so it is not shown any more, also while the terminal
+ * still shows it. Another one that follows is.
+ *
+ * The list that is open in the terminal now. A question for permission is never read as one. */
+export function useCliList(sessionId: string, cli: ReplyCli, status: AgentStatus): { list: CliList | null; read: () => CliList | null; left: () => void } {
   const blocked = status === "blocked";
   const read = useCallback(() => {
     const now = readList(terminalText(sessionId), cli);
@@ -26,25 +26,41 @@ export function useCliList(sessionId: string, cli: ReplyCli, status: AgentStatus
     return blocked && cli !== "claude" && cli !== "omp" && !isStartQuestion(now) ? null : now;
   }, [sessionId, cli, blocked]);
   const [list, setList] = useState<CliList | null>(null);
+  const leaving = useRef(0);
+  const left = useCallback(() => {
+    leaving.current = read() ? Date.now() + LEAVES_MS : 0;
+    setList(null);
+  }, [read]);
   useEffect(() => {
     let before = "";
+    const show = (now: CliList | null) => {
+      if (!now || Date.now() > leaving.current) leaving.current = 0;
+      else return;
+      setList((shown) => (JSON.stringify(shown) === JSON.stringify(now) ? shown : now));
+    };
+    let still: ReturnType<typeof setTimeout> | undefined;
+    const stop = onDrawn(sessionId, () => {
+      clearTimeout(still);
+      // One list can follow another with nothing between them, so that it is gone is left to the slow look.
+      still = setTimeout(() => {
+        const now = read();
+        if (now || leaving.current > 0) show(now);
+      }, STILL_MS);
+    });
     const look = () => {
       const now = read();
       const seen = JSON.stringify(now);
       // Seen twice: a screen can be read half drawn.
-      if (seen === before) {
-        setList((shown) => {
-          // A page that is drawn as it is stays so until it is closed. Claude Code names other keys once
-          // the mark is in its list, which then looks like one without tabs.
-          const next = now && shown?.kind === "other" ? { ...now, kind: "other" as const } : now;
-          return JSON.stringify(shown) === JSON.stringify(next) ? shown : next;
-        });
-      }
+      if (seen === before) show(now);
       before = seen;
     };
     look();
     const timer = setInterval(look, LOOK_MS);
-    return () => clearInterval(timer);
-  }, [read]);
-  return { list, read };
+    return () => {
+      stop();
+      clearTimeout(still);
+      clearInterval(timer);
+    };
+  }, [read, sessionId]);
+  return { list, read, left };
 }

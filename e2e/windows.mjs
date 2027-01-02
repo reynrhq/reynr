@@ -1001,7 +1001,10 @@ async function main() {
     ok("its process is known", pids);
     ok("its conversation is known", pids?.some((pid) => existsSync(join(HOME, ".claude", "sessions", `${pid}.json`))), pids);
     await typeIn(id, "/exit");
-    ok("a shell again after it ends", await until(async () => !(await chat()), 20), await screen(id));
+    // The conversation stays to be read, and says that the agent is gone.
+    await pane(id).getByRole("button", { name: "채팅", exact: true }).click();
+    ok("the chat says that it ended", await until(async () => (await pane(id).locator("[data-ended]").count()) === 1, 20), await screen(id));
+    await pane(id).getByRole("button", { name: "터미널", exact: true }).click();
     await typeIn(id, "echo STILL-HERE");
     ok("the shell goes on", await until(async () => (await screen(id)).split("STILL-HERE").length > 2, 10), await screen(id));
   });

@@ -1,5 +1,6 @@
 import logoUrl from "./assets/reynr-logo.png";
 import { BackToChat } from "./lib/backToChat";
+import { BranchMenu } from "./components/BranchMenu";
 import { TopBar } from "./components/TopBar";
 import { paletteItems, type RightTab } from "./lib/paletteItems";
 import { MIN_CENTER_WIDTH, usePanelWidths } from "./lib/usePanelWidths";
@@ -12,7 +13,7 @@ import { ChevronIcon, LineIcon, SessionKindIcon, StatusMark } from "./components
 import { GitSafetyPanel } from "./components/GitSafetyPanel";
 import { HandOffDialog } from "./components/HandOffDialog";
 import { MoveDialog } from "./components/MoveDialog";
-import { moveDraft } from "./components/Composer";
+import { moveDraft, writeMessage } from "./components/Composer";
 import { FirstRunGuide } from "./components/FirstRunGuide";
 import { loadRecord, saveJson } from "./lib/storage";
 import { HistoryPanel } from "./components/HistoryPanel";
@@ -27,6 +28,8 @@ import { ProjectSidebar } from "./components/ProjectSidebar";
 import { QuickPromptsBar } from "./components/QuickPromptsBar";
 import { ConfirmDialog, type Confirmation } from "./components/ConfirmDialog";
 import { ReportDialog } from "./components/ReportDialog";
+import { folderAbove } from "./lib/cloneAddress";
+import { CloneDialog } from "./components/CloneDialog";
 import { UpdateDialog } from "./components/UpdateDialog";
 import { RemoteDialog } from "./components/RemoteDialog";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
@@ -45,7 +48,7 @@ import { ActivityStrip } from "./components/Activity";
 import { InstallDialog } from "./components/InstallDialog";
 import { StartWatch } from "./lib/startScreen";
 import { savePin } from "./lib/pinnedAnswer";
-import { forgetConversation } from "./lib/useConversation";
+import { forgetConversation, leaveOut } from "./lib/useConversation";
 import { forgetPlace } from "./lib/chatPlace";
 import { keepSent } from "./lib/sentMessages";
 import { loadCollabProjects, saveCollabProjects, setCollab } from "./lib/collab";
@@ -57,13 +60,14 @@ import { closeMenu, openMenu, openMenuBelow, type MenuEntry } from "./lib/contex
 import { clampRatio, loadRatio, saveRatio, type SplitSide } from "./lib/split";
 import { useStackedSplit } from "./lib/useStackedSplit";
 import { saveTaskName, taskLabel, taskName, folderLabel, shortPath } from "./lib/taskNames";
-import { saveMovedConversation } from "./lib/knownConversations";
+import { lastConversation, saveMovedConversation } from "./lib/knownConversations";
 import { copyAsShown, selectedText } from "./lib/copyText";
 import { insertPath } from "./lib/drop";
 import { ContextMenu } from "./components/ContextMenu";
 import { loadCustomPresets, saveCustomPresets, type CustomPreset } from "./lib/presets";
 import { loadQuickPrompts, saveQuickPrompts, type QuickPrompt } from "./lib/prompts";
 import {
+  endedAgent,
   loadQuickFolder,
   QUICK_CHAT_PROJECT_ID,
   canMove,
@@ -73,6 +77,7 @@ import {
   withResumeArgs,
   type TerminalSession,
 } from "./lib/sessions";
+import { forkArgs, goBackTo } from "./lib/forkAt";
 import { movedArgs, shownConversations, startedAgain } from "./lib/renew";
 import { RenewDialog } from "./components/RenewDialog";
 import {
@@ -130,9 +135,10 @@ import { TeamPanel } from "./components/TeamPanel";
 import type { FileTab, Place } from "./lib/fileTabs";
 import { definitionFor, type NameAt, type SymbolResults } from "./lib/symbols";
 import { useFileTabs } from "./lib/useFileTabs";
+import { focusWhenShown } from "./lib/focusWhenShown";
 import { useGitStatus } from "./lib/useGitStatus";
 import { watchErrors } from "./lib/problemReport";
-import { watchForUpdates, type UpdateInfo } from "./lib/update";
+import { DOWNLOAD_PAGE, watchForUpdates, type UpdateInfo } from "./lib/update";
 
 // The editor is only downloaded into the window when a file is first opened.
 const FileTabPane = lazy(() => import("./components/FileTabPane"));
@@ -241,6 +247,8 @@ export default function App() {
   const [jump, setJump] = useState<{ sessionId: string; direction: -1 | 1; seq: number } | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updating, setUpdating] = useState(false);
+  /** The folder a repository goes into, while the popup for it is open. */
+  const [cloneInto, setCloneInto] = useState<string | null>(null);
   const [reporting, setReporting] = useState(false);
   const [modalProjectId, setModalProjectId] = useState<string | null>(null);
 
@@ -372,7 +380,9 @@ export default function App() {
       onPtyProgram(({ session_id, command }) => {
         setSessions((prev) =>
           prev.map((s) =>
-            s.id === session_id ? { ...s, command: command ?? undefined, modelArgs: undefined, statusKnown: command ? s.statusKnown : false } : s
+            s.id === session_id
+              ? { ...s, command: command ?? undefined, modelArgs: undefined, statusKnown: command ? s.statusKnown : false, ended: command ? undefined : endedAgent(s, lastConversation(s.id)) }
+              : s
           )
         );
       }),
@@ -477,19 +487,16 @@ export default function App() {
     });
   }, [projects.length, refreshProjectGit]);
 
-  /** Ask for a folder and list it as a project. Returns its id, and whether it is a new one. */
-  const pickProject = useCallback(async () => {
-    const picked = await pickProjectDirectory(langRef.current);
-    if (!picked) return null;
-
-    const key = normalizePathKey(picked);
+  /** List a folder as a project. Returns its id, and whether it is a new one. */
+  const listProject = useCallback((path: string) => {
+    const key = normalizePathKey(path);
     const existing = projects.find((p) => normalizePathKey(p.path) === key);
     if (existing) return { id: existing.id, added: false };
 
     const newProject: Project = {
       id: `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name: folderNameFromPath(picked),
-      path: picked,
+      name: folderNameFromPath(path),
+      path,
       branch: null,
       isGitRepo: false,
     };
@@ -499,11 +506,26 @@ export default function App() {
     return { id: newProject.id, added: true };
   }, [projects, refreshProjectGit]);
 
+  /** Ask for a folder and list it as a project. Returns its id, and whether it is a new one. */
+  const pickProject = useCallback(async () => {
+    const picked = await pickProjectDirectory(langRef.current);
+    return picked ? listProject(picked) : null;
+  }, [listProject]);
+
+  /** Beside the project that is open, where the others of the user most likely are. */
+  const startClone = useCallback(async () => {
+    const beside = projects.find((p) => p.id === activeProjectId) ?? projects[projects.length - 1];
+    setCloneInto(beside ? folderAbove(beside.path) : await getDefaultCwd().catch(() => ""));
+  }, [projects, activeProjectId]);
+
+  const openAdded = (added: { id: string; added: boolean }) => {
+    setActiveProjectId(added.id);
+    if (added.added) setModalProjectId(added.id);
+  };
+
   const handleAddProject = useCallback(async () => {
     const picked = await pickProject();
-    if (!picked) return;
-    setActiveProjectId(picked.id);
-    if (picked.added) setModalProjectId(picked.id);
+    if (picked) openAdded(picked);
   }, [pickProject]);
 
   const handleRemoveProject = useCallback(
@@ -741,6 +763,22 @@ export default function App() {
     );
   }, [activeProjectId]);
 
+  /** Start an agent that has ended in the same task again, with its conversation or without. */
+  const startAfterEnd = (s: TerminalSession, goOn: boolean) => {
+    if (!s.ended) return;
+    const { command, conversation } = s.ended;
+    if (!goOn) forgetConversation(s.id);
+    setSessions((prev) =>
+      prev.map((o) => {
+        if (o.id !== s.id) return o;
+        const next = startedAgain({ ...o, command, ended: undefined }, conversation ?? undefined);
+        return goOn ? next : { ...next, args: [] };
+      })
+    );
+    if (goOn && conversation === null) showAnswers(s.id, false, true);
+    setFocusTick((n) => n + 1);
+  };
+
   /** Replace the background process of an older version and open every session again. */
   const renewDaemon = async () => {
     const live = new Set((await listSessions()).map((m) => m.session_id));
@@ -832,6 +870,7 @@ export default function App() {
               blockedSince:
                 update.status === "blocked" ? (s.blockedSince ?? Date.now()) : undefined,
               statusKnown: s.statusKnown || update.source === "osc",
+              cutOff: isBusy(s.status) && update.status === "idle" && update.source === "heuristic" ? Date.now() : s.cutOff,
               unseenSince: finishedUnseen(s, update) ? Date.now() : isBusy(update.status) ? undefined : s.unseenSince,
             }
           : s
@@ -1080,7 +1119,7 @@ export default function App() {
   }, []);
 
   const dialogOpen =
-    installDialog !== null || renewing || updating || reporting || settingsTab !== null || paletteOpen || modalProjectId !== null || sessionDialog !== null || confirmation !== null;
+    cloneInto !== null || installDialog !== null || renewing || updating || reporting || settingsTab !== null || paletteOpen || modalProjectId !== null || sessionDialog !== null || confirmation !== null;
 
   const git = useGitStatus(inspectedPath, gitRefreshTick, (path, isGitRepo, branch) => {
     // An isolated workspace has its own branch; the sidebar shows the project's.
@@ -1091,6 +1130,14 @@ export default function App() {
     );
   });
   const changedCount = git.files.length;
+  /** Where a commit is made, with the cursor in its message. */
+  const openCommit = () => {
+    setRightTab("git");
+    setRightOpen(true);
+    focusWhenShown("[data-commit-message]");
+  };
+  /** Counts the times that the graph was asked for, whichever view of the history was used last. */
+  const [graphRequest, setGraphRequest] = useState(0);
 
   const updateFirstRun = useCallback((next: FirstRun) => {
     saveFirstRun(next);
@@ -1348,6 +1395,68 @@ export default function App() {
     setActiveSessionByProject((prev) => ({ ...prev, [projectId]: id }));
     showTerminal();
   };
+  /** Open a copy of a conversation as a task of its own, back at one of its messages. */
+  const forkTask = async (s: TerminalSession, conversation: string | null, text: string, back: number) => {
+    const cli = replyCli(s.command);
+    // Nothing comes before the first message, so it starts an empty conversation.
+    const args = conversation === null ? [] : cli && forkArgs(cli, conversation);
+    if (!cli || !args) return;
+    const id = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const next: TerminalSession = {
+      id,
+      projectId: s.projectId,
+      title: s.title,
+      name: tr(settings.language, `${taskName(settings.language, s).replace(/ \(갈라 시작\)$/, "")} (갈라 시작)`, `${taskName(settings.language, s).replace(/ \(fork\)$/, "")} (fork)`),
+      cwd: s.cwd,
+      worktreePath: s.worktreePath,
+      worktreeBranch: s.worktreeBranch,
+      command: s.command,
+      args,
+      modelArgs: s.modelArgs,
+      status: "idle",
+      statusMessage: null,
+    };
+    if (next.name) saveTaskName(id, next.name);
+    if (conversation === null) writeMessage(id, text);
+    openAsChatRef.current(next);
+    setSessions((prev) => [...prev, next]);
+    setActiveSessionByProject((prev) => ({ ...prev, [s.projectId]: id }));
+    showTerminal();
+    if (conversation === null) return;
+    if (await goBackTo(id, cli, text, back).catch(() => false)) {
+      if (cli === "omp") leaveOut(id, text, back + 1);
+      return writeMessage(id, text);
+    }
+    showNotice(
+      tr(langRef.current, "그 말까지 되돌아가지 못했습니다", "Could not go back to that message"),
+      tr(langRef.current, "새 작업에는 대화가 모두 들어 있습니다. 터미널에서 이어서 고를 수 있습니다", "The new task has the whole conversation. You can choose the place in the terminal"),
+      "error"
+    );
+    if (sessionsRef.current.some((o) => o.id === id)) showAnswers(id, false, true);
+  };
+  /** Claude Code opens one of another folder only as a copy, under an id of its own. */
+  const bringConversation = (s: TerminalSession, conversation: string) => {
+    const args = movedArgs(s.command, conversation, s.cwd ?? "");
+    if (args.length === 0) return;
+    const id = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const next: TerminalSession = {
+      id,
+      projectId: s.projectId,
+      title: s.title,
+      cwd: s.cwd,
+      worktreePath: s.worktreePath,
+      worktreeBranch: s.worktreeBranch,
+      command: s.command,
+      args,
+      status: "idle",
+      statusMessage: null,
+    };
+    saveMovedConversation(id, conversation);
+    openAsChatRef.current(next);
+    setSessions((prev) => [...prev, next]);
+    setActiveSessionByProject((prev) => ({ ...prev, [s.projectId]: id }));
+    showTerminal();
+  };
   const swapPanes = () => {
     if (!activeWorkspaceId || !activeSessionId || !effectiveSecondaryId) return;
     setActiveSessionByProject((prev) => ({ ...prev, [activeWorkspaceId]: effectiveSecondaryId }));
@@ -1417,7 +1526,7 @@ export default function App() {
     prevInstruction: () => jumpInstructionRef.current(-1),
     nextInstruction: () => jumpInstructionRef.current(1),
     answers: () => {
-      if (!activeSession || !replyCli(activeSession.command)) return;
+      if (!activeSession || !replyCli(activeSession.command ?? activeSession.ended?.command)) return;
       hideFiles();
       showAnswers(activeSession.id, Boolean(fileTabs.active) || !answerViews.has(activeSession.id));
     },
@@ -1510,6 +1619,7 @@ export default function App() {
         setSettingsTab,
         setActiveProjectId,
         handleAddProject,
+        cloneProject: () => void startClone(),
         handleShutdownDaemon,
         updateFirstRun,
         saveCheckpoint,
@@ -1520,7 +1630,7 @@ export default function App() {
           showTerminal();
         },
       }),
-    [settings.language, activeProject, activeSessionId, ownShortcuts, activeSession, split, rightOpen, rightTab, projects, sessions, nextQueued, handleAddProject, handleShutdownDaemon]
+    [settings.language, activeProject, activeSessionId, ownShortcuts, activeSession, split, rightOpen, rightTab, projects, sessions, nextQueued, handleAddProject, startClone, handleShutdownDaemon]
   );
 
   const resolvedTheme = resolveTheme(settings.theme);
@@ -1541,6 +1651,24 @@ export default function App() {
         lang={settings.language}
         mac={mac}
         project={activeProject}
+        branchMenu={
+          inspectedProject && (git.path === inspectedProject.path ? git.isRepo : inspectedProject.isGitRepo) ? (
+            <BranchMenu
+              lang={settings.language}
+              root={inspectedProject.path}
+              branch={git.path === inspectedProject.path ? git.branch : inspectedProject.branch}
+              changedCount={changedCount}
+              agentBusy={isFolderBusy(inspectedProject.path)}
+              onChanged={() => setGitRefreshTick((n) => n + 1)}
+              onCommit={openCommit}
+              onConflict={() => {
+                setGraphRequest((n) => n + 1);
+                setRightTab("history");
+                setRightOpen(true);
+              }}
+            />
+          ) : null
+        }
         updateInfo={updateInfo}
         previewUrl={activeProjectUrl}
         rightOpen={rightOpen}
@@ -1549,7 +1677,7 @@ export default function App() {
           if (!updateInfo) return;
           void canUpdate()
             .catch(() => false)
-            .then((can) => (can ? setUpdating(true) : openExternalUrl(updateInfo.url)));
+            .then((can) => (can ? setUpdating(true) : openExternalUrl(DOWNLOAD_PAGE)));
         }}
         onPreview={() => {
           if (activeProject && activeProjectUrl) {
@@ -1601,6 +1729,7 @@ export default function App() {
           outdated={outdated && sessions.length > 0}
           onRenew={() => setRenewing(true)}
           onAddProject={() => void handleAddProject()}
+          onCloneProject={() => void startClone()}
           onRemoveProject={requestRemoveProject}
           onPlaceProject={(id, before) => setProjects((prev) => placeBefore(prev, id, before))}
           onPlaceSession={(id, before) =>
@@ -1659,7 +1788,7 @@ export default function App() {
               needsGit={guideProject !== null && git.path === guideProject.path && !git.isRepo}
               agent={guideAgent}
               welcome={!activeWorkspaceId}
-              onInstallCli={() => setInstallDialog((clis.find((c) => !c.installed)?.id ?? "claude") as CliId)}
+              onInstallCli={() => clis.length > 0 && setInstallDialog((clis.find((c) => !c.installed)?.id ?? "claude") as CliId)}
               onAddFolder={() => void handleAddProject()}
               onGitStarted={() => setGitRefreshTick((n) => n + 1)}
               onNewTask={() => guideProject && setModalProjectId(guideProject.id)}
@@ -1736,6 +1865,9 @@ export default function App() {
                     {settings.language === "ko"
                       ? "+ 첫 프로젝트 폴더 선택"
                       : "+ Add your first project folder"}
+                  </button>
+                  <button type="button" onClick={() => void startClone()} className="reynr-btn">
+                    {tr(settings.language, "GitHub에서 받기", "Get from GitHub")}
                   </button>
                   {clis.find((c) => c.installed) && (
                     <button
@@ -1823,7 +1955,8 @@ export default function App() {
             const isSecondary =
               activeWorkspaceId === s.projectId && s.id === effectiveSecondaryId;
             const isVisible = isPrimary || isSecondary;
-            const cli = replyCli(s.command);
+            // The chat of an agent that has ended stays until the user goes on.
+            const cli = replyCli(s.command ?? s.ended?.command);
             const answers = cli !== null && answerViews.has(s.id) && starting.get(s.id) !== "asks";
             const otherSessions = activeWorkspaceId
               ? activeProjectSessions.filter((item) => item.id !== activeSessionId)
@@ -2087,7 +2220,9 @@ export default function App() {
                   behindChat={answers}
                   onExit={(early) => {
                     // A shell that was left can't be used again. One that failed to start says why.
-                    if (!s.command && !early) closeSession(s.id);
+                    if (!s.command && !early && !s.ended) closeSession(s.id);
+                    // On Windows the agent is not run by a shell, so its end is the end of the terminal.
+                    else if (s.command && !early) setSessions((prev) => prev.map((o) => (o.id === s.id ? { ...o, ended: endedAgent(o, lastConversation(o.id)) } : o)));
                   }}
                 />
                 {cli && starting.has(s.id) && (
@@ -2128,6 +2263,9 @@ export default function App() {
                       onOpenChange={(path, checkpoint) => fileTabs.open(path, "diff", undefined, checkpoint)}
                       onOpenFile={openNamed}
                       onChanged={() => setGitRefreshTick((n) => n + 1)}
+                      onFork={(conversation, text, back) => void forkTask(s, conversation, text, back)}
+                      onBring={(conversation) => bringConversation(s, conversation)}
+                      ended={s.ended ? { working: s.ended.working, known: s.ended.conversation !== null, onContinue: () => startAfterEnd(s, true), onFresh: () => startAfterEnd(s, false) } : null}
                     />
                   </Suspense>
                 )}
@@ -2475,6 +2613,7 @@ export default function App() {
                   refreshTrigger={gitRefreshTick}
                   agentBusy={isFolderBusy(inspectedProject.path)}
                   focus={historyFocus}
+                  graphRequest={graphRequest}
                   active={
                     fileTabs.active?.checkpoint
                       ? { ...fileTabs.active.checkpoint, path: fileTabs.active.path }
@@ -2482,9 +2621,13 @@ export default function App() {
                   }
                   onOpen={(path, checkpoint) => fileTabs.open(path, "diff", undefined, checkpoint)}
                   onOpenNow={(path) => fileTabs.open(path, "diff")}
+                  onCommit={openCommit}
                   onSaved={(cp) => setHistoryFocus({ refName: cp.ref_name })}
                   onNotice={showNotice}
-                  agents={sessions.filter((s) => replyCli(s.command)).map((s) => s.id)}
+                  agents={sessions
+                    .filter((s) => replyCli(s.command))
+                    .sort((a, b) => Number(b.id === activeSessionId) - Number(a.id === activeSessionId))
+                    .map((s) => s.id)}
                   onWritten={(id) => {
                     openTask(sessions.find((s) => s.id === id));
                     showAnswers(id, true);
@@ -2668,6 +2811,17 @@ export default function App() {
             ).then((sessionId) => sessionId && setInstalling((prev) => [...prev.filter((i) => i.cli !== cli), { cli, sessionId }]));
           }}
           onClose={() => setInstallDialog(null)}
+        />
+      )}
+      {cloneInto !== null && (
+        <CloneDialog
+          lang={settings.language}
+          into={cloneInto}
+          onDone={(path) => {
+            setCloneInto(null);
+            openAdded(listProject(path));
+          }}
+          onClose={() => setCloneInto(null)}
         />
       )}
       {updating && updateInfo && (

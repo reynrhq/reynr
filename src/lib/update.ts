@@ -1,7 +1,11 @@
 import { version } from "../../package.json";
 
+/** Where the files of the newest version can be downloaded. */
+export const DOWNLOAD_PAGE = "https://reynr.dev/download/";
+
 export interface UpdateInfo {
   version: string;
+  /** What changed in it. */
   url: string;
 }
 

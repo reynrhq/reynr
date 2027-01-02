@@ -56,6 +56,17 @@ export interface TerminalSession {
   unseenSince?: number;
   /** The CLI has reported its own status, so it does not have to be guessed. */
   statusKnown?: boolean;
+  /** When work ended without the CLI saying so itself (ms), as it does just before it is known to be gone. */
+  cutOff?: number;
+  /** The agent that ran here has ended. Its chat stays until the user goes on. */
+  ended?: { command: string; working: boolean; conversation: string | null };
+}
+
+const CUT_OFF_MS = 3000;
+export function endedAgent(s: TerminalSession, conversation: string | null, now = Date.now()): TerminalSession["ended"] {
+  if (!s.command) return s.ended;
+  const working = s.status === "working" || s.status === "blocked" || now - (s.cutOff ?? 0) < CUT_OFF_MS;
+  return { command: s.command, working, conversation };
 }
 
 /** A quick question can go to a project while its agent is not in the middle of something. */

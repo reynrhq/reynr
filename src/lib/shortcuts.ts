@@ -98,6 +98,9 @@ export function chordOf(ev: KeyInput, mac = isMacOS()): string | null {
   return `Mod+${ev.shiftKey ? "Shift+" : ""}${key}`;
 }
 
+/** The key for finding on the screen, in the terminal and in the chat alike. */
+export const isFindKey = (ev: KeyInput, mac = isMacOS()): boolean => chordOf(ev, mac) === (mac ? "Mod+F" : "Mod+Shift+F");
+
 const STORAGE_KEY = "reynr.shortcuts.v1";
 /** Only what the user changed. An empty string means no key. */
 export type OwnShortcuts = Partial<Record<ShortcutId, string>>;

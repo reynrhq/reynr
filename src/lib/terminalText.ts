@@ -11,11 +11,19 @@ const MAX_MARKS = 500;
 
 export function registerTerminal(sessionId: string, term: Terminal): () => void {
   terminals.set(sessionId, term);
+  const stopWatching = watchDrawing(sessionId, term);
   return () => {
     if (terminals.get(sessionId) !== term) return;
     terminals.delete(sessionId);
+    stopWatching();
     entered.delete(sessionId);
   };
+}
+
+/** Calls back each time something was written on the screen of this terminal. */
+export function onDrawn(sessionId: string, drawn: () => void): () => void {
+  const listener = terminals.get(sessionId)?.onWriteParsed(drawn);
+  return () => listener?.dispose();
 }
 
 /** Type into a terminal as a paste. Nothing is run until the user presses Enter. */
@@ -25,14 +33,54 @@ export function insertText(sessionId: string, text: string): void {
   term?.focus();
 }
 
-/** Several lines as one paste, for programs that can tell; typed line by line they could be sent too early. */
-export function asPaste(sessionId: string, text: string): string {
-  if (!text.includes("\n") || !terminals.get(sessionId)?.modes.bracketedPasteMode) return text;
+/**
+ * Several lines as one paste, for programs that can tell; typed line by line they could be sent too early.
+ * To an agent a single line goes as one too: Codex takes many keys at once for a paste that is not over
+ * yet, and does not send it at the Enter that follows.
+ */
+export function asPaste(sessionId: string, text: string, toAgent = false): string {
+  if (!(toAgent || text.includes("\n")) || !terminals.get(sessionId)?.modes.bracketedPasteMode) return text;
   // eslint-disable-next-line no-control-regex
   return `\x1b[200~${text.replace(/\x1b/g, "")}\x1b[201~`;
 }
 
 export function terminalText(sessionId: string): string {
+  readAt.set(sessionId, Date.now());
+  const draw = drawing.get(sessionId);
+  return draw && Date.now() - draw.since < DRAWING_MS ? draw.before : textNow(sessionId);
+}
+
+/**
+ * The CLIs say when they begin and end to draw a screen (mode 2026). What arrives in between can come in
+ * pieces, so until the end the screen is the one from before. Else a list could be read half drawn.
+ */
+const drawing = new Map<string, { before: string; since: number }>();
+const readAt = new Map<string, number>();
+/** A CLI that ended while it drew never says that it is done. */
+const DRAWING_MS = 1000;
+/** Nobody looks at the screen of most tasks, so theirs is not kept. */
+const LOOKED_AT_MS = 3000;
+
+function watchDrawing(sessionId: string, term: Terminal): () => void {
+  const on = (params: (number | number[])[], what: () => void) => {
+    if (params.includes(2026)) what();
+    return false;
+  };
+  const begin = term.parser?.registerCsiHandler({ prefix: "?", final: "h" }, (p) =>
+    on(p, () => {
+      if (!drawing.has(sessionId) && Date.now() - (readAt.get(sessionId) ?? 0) < LOOKED_AT_MS) drawing.set(sessionId, { before: textNow(sessionId), since: Date.now() });
+    })
+  );
+  const end = term.parser?.registerCsiHandler({ prefix: "?", final: "l" }, (p) => on(p, () => drawing.delete(sessionId)));
+  return () => {
+    begin?.dispose();
+    end?.dispose();
+    drawing.delete(sessionId);
+    readAt.delete(sessionId);
+  };
+}
+
+function textNow(sessionId: string): string {
   const buffer = terminals.get(sessionId)?.buffer.active;
   if (!buffer) return "";
   const lines: string[] = [];
@@ -50,56 +98,6 @@ function isFaint(cell: IBufferCell): boolean {
   if (!cell.isFgRGB()) return false;
   const parts = [color >> 16, (color >> 8) & 255, color & 255];
   return Math.max(...parts) - Math.min(...parts) <= 8 && parts[0] >= 0x40 && parts[0] <= 0xc0;
-}
-
-export interface StyledPart {
-  text: string;
-  look: "marked" | "faint" | "strong" | "color" | null;
-}
-
-/** Whether a letter has a colour of its own, not only a grey or a white. */
-function isColored(cell: IBufferCell): boolean {
-  const color = cell.getFgColor();
-  if (cell.isFgPalette()) return color < 16 ? color % 8 !== 0 && color % 8 !== 7 : color >= 16 && color < 232;
-  if (!cell.isFgRGB()) return false;
-  const parts = [color >> 16, (color >> 8) & 255, color & 255];
-  return Math.max(...parts) - Math.min(...parts) > 48;
-}
-
-/**
- * The screen from this line on as it is drawn, with what its colours say: a page can show only by them
- * what is chosen.
- */
-export function styledLines(sessionId: string, from = 0): StyledPart[][] {
-  const term = terminals.get(sessionId);
-  const buffer = term?.buffer.active;
-  if (!term || !buffer) return [];
-  const ground = (cell: IBufferCell) => (cell.isBgDefault() ? "" : `${cell.getBgColorMode()}:${cell.getBgColor()}`);
-  // Codex gives the whole page a colour. The one behind most of it says nothing.
-  const count = new Map<string, number>();
-  const shown = Array.from({ length: Math.max(0, term.rows - from) }, (_, y) => buffer.getLine(buffer.baseY + from + y));
-  for (const line of shown) {
-    for (let x = 0; line && x < line.length; x++) {
-      const cell = line.getCell(x);
-      if (cell) count.set(ground(cell), (count.get(ground(cell)) ?? 0) + 1);
-    }
-  }
-  const usual = [...count].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
-  const rows = shown.map((line) => {
-    const parts: StyledPart[] = [];
-    for (let x = 0; line && x < line.length; x++) {
-      const cell = line.getCell(x);
-      if (!cell || cell.getWidth() === 0) continue;
-      const look = cell.isInverse() || (ground(cell) !== usual && ground(cell) !== "") ? "marked" : isFaint(cell) ? "faint" : cell.isBold() ? "strong" : isColored(cell) ? "color" : null;
-      const last = parts[parts.length - 1];
-      if (last?.look === look) last.text += cell.getChars() || " ";
-      else parts.push({ text: cell.getChars() || " ", look });
-    }
-    while (parts.length && parts[parts.length - 1].look !== "marked" && !parts[parts.length - 1].text.trim()) parts.pop();
-    return parts;
-  });
-  while (rows.length && !rows[rows.length - 1].length) rows.pop();
-  return rows;
 }
 
 /**
@@ -228,7 +226,7 @@ const WAY_OUT = /(\besc|⎋)\s+(to\s+)?(save & close|close|clear|cancel|back|go 
 /** The pages of omp, whose keys are cut off before the one that closes them in a narrow terminal. */
 const CUT_OFF = /^│ (?:\[?(?:[⏎⌫⌦↑↓←→␣⇥⎋⌃⌥]|F\d|PgUp)\S* .*…|(?:\S+ · )?\S+ → .*\[ .+ \].*)\s*│$/;
 /** A page of Claude Code that is longer than the terminal has its keys further down. */
-const GOES_ON = /^\s*▔{20,}\s*$[^▔]*\s{3}↓\s*$/m;
+const GOES_ON = /^\s*▔{10,}(?: [^▔\n]+ )?▔+\s*$[^▔]*\s{3}↓\s*$/m;
 
 /** A page of Copilot that is taller than the terminal: its frame goes on to the last line, and its keys are out of view. */
 export function isCutOff(screen: string): boolean {

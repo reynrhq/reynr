@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import logoUrl from "../assets/reynr-logo.png";
 import { LineIcon } from "./Icons";
 import { t, tr } from "../lib/i18n";
@@ -11,6 +12,7 @@ export interface TopBarProps {
   lang: UiLanguage;
   mac: boolean;
   project: Project | null;
+  branchMenu: ReactNode;
   updateInfo: UpdateInfo | null;
   /** A local server that a task of the project started. */
   previewUrl: string | null;
@@ -27,6 +29,7 @@ export function TopBar({
   lang,
   mac,
   project,
+  branchMenu,
   updateInfo,
   previewUrl,
   rightOpen,
@@ -62,12 +65,7 @@ export function TopBar({
             <span data-tauri-drag-region className="text-[13px] font-medium text-zinc-100 truncate">
               {project.name}
             </span>
-            {project.branch && (
-              <span className="flex items-center gap-1 text-xs text-zinc-500 shrink-0">
-                <LineIcon name="branch" className="w-3 h-3" />
-                {project.branch}
-              </span>
-            )}
+            {branchMenu}
           </>
         )}
       </div>

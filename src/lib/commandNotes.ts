@@ -1,10 +1,12 @@
+import { levelName } from "./cliState";
 import { useSyncExternalStore } from "react";
 import { readQuestion } from "./cliQuestion";
 import { tr } from "./i18n";
 import type { UiLanguage } from "./settings";
 import { commandAtEnter } from "./slashMenu";
-import { writeSession, type ReplyTurn } from "./tauri";
+import { isMacOS, writeSession, type ReplyTurn } from "./tauri";
 import { listIsOpen, screenLines, terminalText, type ReplyCli } from "./terminalText";
+import { followElsewhere } from "./useConversation";
 
 /** What became of a command that gets no answer, such as /model. Kept until the app is closed. */
 export interface CommandNote {
@@ -17,9 +19,17 @@ export interface CommandNote {
   open: boolean;
   /** What the CLI wrote about it, in its own words. Null when it wrote nothing that can be read. */
   result: string | null;
+  /** It ended without a list and without a result that can be shown: whether the CLI wrote anything at all. */
+  silent?: "nothing" | "more";
   /** Not a command: subagents that were stopped after the answer. Null when the CLI does not say how many. */
   helpers?: number | null;
+  /** From the model button, which shows itself what became of it. */
+  quiet?: boolean;
 }
+
+const MODEL_IS = /^(?:Set model to|Kept model as|Model changed (?:to|from)|Default model:) /;
+/** Nothing that the button does not say already. */
+export const isSaid = (note: CommandNote): boolean => note.quiet === true && !note.silent && (note.result === null || MODEL_IS.test(note.result));
 
 const NONE: CommandNote[] = [];
 const notes = new Map<string, CommandNote[]>();
@@ -59,17 +69,38 @@ export function stoppedText(lang: UiLanguage, helpers: number | null): string {
 const LONGEST = 3;
 /** Codex asks this when the conversation that was chosen began in another folder. */
 const OTHER_FOLDER = /^\s*Working directory · resume\s*$/m;
+/** The folder it names there, or "" when that can't be read. A long one goes on in the next line. */
+export function otherFolder(screen: string): string | null {
+  if (!OTHER_FOLDER.test(screen)) return null;
+  return /1\. Use session directory \(([^)]*)\)/.exec(screen.slice(screen.search(OTHER_FOLDER)))?.[1].replace(/\s*\n\s*/g, "") ?? "";
+}
 /** Stands for the result where the chat can't show the conversation that is now open. */
 const ELSEWHERE = "Resumed session in ";
+/** And where it does. */
+const SHOWN_HERE = "Shown here: ";
+/**
+ * What is said of a conversation that was chosen in /resume. One of another folder is looked for, and
+ * then the chat shows it. Null when nothing more is to be said than of any other command.
+ */
+async function afterResume(sessionId: string, cli: ReplyCli, command: string, folder: string | null, result: string | null) {
+  // Copilot says nothing about it, and marks it on the screen like one of this folder.
+  if (cli === "copilot" && /^\/resume\b/.test(command)) void followElsewhere(sessionId, "");
+  if (folder === null && !(cli === "omp" && result?.startsWith(ELSEWHERE))) return null;
+  const from = folder ?? result!.slice(ELSEWHERE.length);
+  const shown = await followElsewhere(sessionId, from);
+  return shown ? { after: shown.last, typedAt: undefined, result: SHOWN_HERE + from } : { result: ELSEWHERE + from };
+}
+/** Stands for the result of Copilot where the model changes once the work is done. */
+const LATER = "After this work: ";
 /** Where the line of a result begins. omp draws its own frame and what was said with other indents. */
-const BEGINS = { copilot: /^ ● (?!MCP Servers reloaded)(\S.*)$/, omp: /^ (?:Warning: |Error: )?([^\s│╭╰├⏱⎋π⠀-⣿].*)$/u };
-function newLine(lines: string[], before: string[], cli: "copilot" | "omp"): string | null {
+const BEGINS = { copilot: /^ ● (?!MCP Servers reloaded)(\S.*)$/, omp: /^ (?!Update Available$|New version \S+ is available)(?:Warning: |Error: )?([^\s│╭╰├⏱⎋π⠀-⣿].*)$/u };
+function newLine(lines: string[], before: string[], cli: "copilot" | "omp", isResult: (text: string) => boolean): string | null {
   const count = (all: string[], line: string) => all.filter((l) => l === line).length;
   const isNew = (line: string) => count(lines, line) > count(before, line);
   // Below it are the folder and the box.
   const box = lines.map((l) => (cli === "omp" ? /^ \S.* > ⬢ / : /^[╻▄]/).test(l)).lastIndexOf(true);
   const shown = box < 0 ? lines : lines.slice(0, box);
-  const at = shown.findIndex((l) => BEGINS[cli].test(l) && isNew(l));
+  const at = shown.findIndex((l) => BEGINS[cli].test(l) && isNew(l) && isResult(BEGINS[cli].exec(l)![1]));
   if (at < 0) return null;
   const text = [BEGINS[cli].exec(shown[at])![1].trim()];
   for (const line of shown.slice(at + 1)) {
@@ -77,8 +108,14 @@ function newLine(lines: string[], before: string[], cli: "copilot" | "omp"): str
     if (!more || !isNew(line)) break;
     text.push(more[1].trim());
   }
-  // More than that is a page of its own.
-  return text.length > LONGEST ? null : text.join(" ");
+  // More than that is a page of its own, and so is what stands below a heading.
+  return text.length > LONGEST || text[text.length - 1].endsWith(":") ? null : text.join(" ");
+}
+/** Whether a line of the terminal is one of the answer, or a part of one that was too long for it. */
+function isOfAnswer(text: string, answer: string): boolean {
+  const plain = (s: string) => s.replace(/[*_`#>|\s]/g, "");
+  const line = plain(text);
+  return line !== "" && answer.split("\n").some((l) => plain(l) === line || (line.length >= 12 && plain(l).includes(line)));
 }
 /** What Claude Code says with a mark of its own, without the command above it, as /remote-control does. */
 function noticeOf(lines: string[], before: string[]): string | null {
@@ -95,11 +132,22 @@ function noticeOf(lines: string[], before: string[]): string | null {
 /**
  * The result of a command on the screen. Claude Code writes it below the command, the others as a
  * line of its own that was not there before. omp says nothing about a model that was chosen.
+ * `busy`: the agent works meanwhile, and what it writes is new too. `answer` is its last one: closing a
+ * page can bring lines of it back that were not on the screen before.
  */
-export function resultOf(lines: string[], before: string[], cli: ReplyCli, command: string): string | null {
+export function resultOf(lines: string[], before: string[], cli: ReplyCli, command: string, busy = false, answer = ""): string | null {
+  const isResult = (text: string) => !isOfAnswer(text, answer) && (!busy || !/^\/model\b/.test(command) || MODEL_IS.test(text));
+  if (cli === "copilot") {
+    // Its scroll bar comes with longer output, and would make every line a new one.
+    const plain = (all: string[]) => all.map((l) => l.replace(/\s*┃\s*$/, ""));
+    // While it works it keeps the choice for later, in the lines above its box.
+    const kept = busy && /^\/model\b/.test(command) ? lines.map((l) => /^\s*[└├]\s*\/model\s+(\S.*?)\s*┃?\s*$/.exec(l)?.[1]).filter(Boolean).pop() : null;
+    if (kept) return LATER + kept;
+    return newLine(plain(lines), plain(before), cli, isResult);
+  }
   if (cli === "codex") {
     const count = (all: string[], line: string) => all.filter((l) => l === line).length;
-    const line = lines.filter((l) => /^• \S/.test(l) && count(lines, l) > count(before, l)).pop();
+    const line = lines.filter((l) => /^• (?!Working \()\S/.test(l) && count(lines, l) > count(before, l) && isResult(l.slice(2))).pop();
     return line?.slice(2).trim() ?? null;
   }
   if (cli === "omp" && /^\/(?:resume|switch)\b/.test(command)) {
@@ -107,7 +155,7 @@ export function resultOf(lines: string[], before: string[], cli: ReplyCli, comma
     const opened = lines.filter((l) => l.trim().startsWith(ELSEWHERE)).pop();
     if (opened) return opened.trim();
   }
-  if (cli === "copilot" || cli === "omp") return newLine(lines, before, cli);
+  if (cli === "omp") return newLine(lines, before, cli, isResult);
   const at = lines.map((l) => l.startsWith("❯") && l.slice(1).trim() === command).lastIndexOf(true);
   const first = /^\s*⎿\s+(\S.*)$/.exec(at < 0 ? "" : (lines[at + 1] ?? ""))?.[1];
   if (!first) return noticeOf(lines, before);
@@ -127,6 +175,16 @@ export function resultOf(lines: string[], before: string[], cli: ReplyCli, comma
   }
   // More than a wrapped line is a page of its own, such as that of /context.
   return rest.length >= LONGEST ? null : [first, ...rest].join(" ");
+}
+
+/** These begin another conversation or end the agent, which the chat shows by itself. */
+const SHOWS_ITSELF = /^\/(?:clear|new|reset|exit|quit)\b/;
+/** Whether the CLI wrote anything besides the command. Lines that only count or move are the same ones. */
+export function wroteMore(lines: string[], before: string[], command: string): boolean {
+  const plain = (all: string[]) => new Set(all.map((l) => l.replace(/[^\p{L}]+/gu, " ").trim()).filter(Boolean));
+  const was = plain(before);
+  const own = [...plain([command])][0];
+  return [...plain(lines)].some((l) => !was.has(l) && l !== own);
 }
 
 /** Tasks whose command may have a list or a page open that is shown in the chat. */
@@ -156,12 +214,15 @@ export function giveHeight(sessionId: string, on: boolean) {
 /** A command that makes the agent work has said so by then. */
 const WORKS_MS = 600;
 const OPENS_MS = 3000;
+const LOOK_MS = 30;
 /** How long what was typed may take to be drawn. */
 const ECHO_MS = 300;
 /** How long a result that did not come at once is waited for. */
 const LATE_MS = 30_000;
 /** The command of each task whose result is still waited for. Another one ends that. */
 const late = new Map<string, object>();
+/** The last command of each task. */
+const latest = new Map<string, object>();
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Follows a command in the terminal, also while the chat is not shown. `before` is the screen before it. */
@@ -172,44 +233,63 @@ export async function watchCommand(
   after: string | null,
   before: string[],
   /** The command made the agent work, as a skill does. What it writes then is its answer. */
-  works: () => boolean
+  works: () => boolean,
+  quiet = false,
+  busy = false,
+  answer = ""
 ) {
   const isOpen = () => listIsOpen(terminalText(sessionId));
   late.delete(sessionId);
-  let opened = false;
-  // Counted in looks, for the page can stand still while the list is on its way.
-  for (let looks = OPENS_MS / 150; !opened && looks > 0; looks--) {
-    await wait(150);
-    if (cli !== "claude" && works()) return giveRoom(sessionId, false);
-    opened = isOpen();
-    if (opened || (!works() && looks * 150 <= OPENS_MS - WORKS_MS)) giveRoom(sessionId, true);
-  }
-  const note: CommandNote = { command, after, open: opened, result: null };
-  const elsewhere = opened && (await untilClosed(sessionId, note)) && cli === "codex";
-  const result = elsewhere ? ELSEWHERE : cli !== "claude" && works() ? null : resultOf(screenLines(sessionId), before, cli, command);
-  giveRoom(sessionId, false);
-  if (opened || result) return put(sessionId, note, { ...note, open: false, result });
-  // One that asks a server first, such as /remote-control, says later how it went.
+  // A list that was just closed counts as open for a moment more. The one that opens now is another.
   const turn = {};
+  latest.set(sessionId, turn);
+  let opened = false;
+  let worked = false;
+  // Counted in looks, for the page can stand still while the list is on its way.
+  for (let looks = OPENS_MS / LOOK_MS; !opened && looks > 0; looks--) {
+    await wait(LOOK_MS);
+    worked ||= works();
+    if (cli !== "claude" && worked) return giveRoom(sessionId, false);
+    opened = isOpen();
+    if (opened || (!works() && looks * LOOK_MS <= OPENS_MS - WORKS_MS)) giveRoom(sessionId, true);
+  }
+  const note: CommandNote = { command, after, open: opened, result: null, ...(quiet && { quiet }) };
+  const folder = opened ? await untilClosed(sessionId, note, () => latest.get(sessionId) !== turn) : null;
+  const result = cli !== "claude" && works() ? null : resultOf(screenLines(sessionId), before, cli, command, busy, answer);
+  const resumed = opened && (await afterResume(sessionId, cli, command, folder, result));
+  giveRoom(sessionId, false);
+  if (resumed) return put(sessionId, note, { ...note, open: false, ...resumed });
+  if (opened || result) return put(sessionId, note, { ...note, open: false, result });
+  let shown = note;
+  if (!worked && !SHOWS_ITSELF.test(command)) {
+    shown = { ...note, silent: wroteMore(screenLines(sessionId), before, command) ? "more" : "nothing" };
+    put(sessionId, note, shown);
+  }
+  // One that asks a server first, such as /remote-control, says later how it went.
   late.set(sessionId, turn);
   for (const end = Date.now() + LATE_MS; Date.now() < end; ) {
     await wait(500);
-    if (late.get(sessionId) !== turn || works()) return;
-    const said = resultOf(screenLines(sessionId), before, cli, command);
-    if (said) return put(sessionId, note, { ...note, result: said });
+    if (late.get(sessionId) !== turn) return;
+    // It was a skill after all, which has its own place in the chat.
+    if (works()) return put(sessionId, shown, null);
+    const said = resultOf(screenLines(sessionId), before, cli, command, busy, answer);
+    if (said) return put(sessionId, shown, { ...note, result: said });
   }
 }
 
 /** Shows that the list of `note` is open, until it has been closed. */
-async function untilClosed(sessionId: string, note: CommandNote): Promise<boolean> {
+async function untilClosed(sessionId: string, note: CommandNote, followed = () => false): Promise<string | null> {
   put(sessionId, note, note);
-  let elsewhere = false;
+  let folder: string | null = null;
   // One list can follow another, such as how much to think after the model.
   for (let closed = 0; closed < 3; closed = listIsOpen(terminalText(sessionId)) ? 0 : closed + 1) {
-    elsewhere ||= OTHER_FOLDER.test(terminalText(sessionId));
-    await wait(300);
+    folder = otherFolder(terminalText(sessionId)) || folder;
+    for (let i = 0; i < 10; i++) {
+      if (followed()) return folder;
+      await wait(LOOK_MS);
+    }
   }
-  return elsewhere;
+  return folder;
 }
 
 const typing = new Map<string, object>();
@@ -236,26 +316,59 @@ export async function watchTyped(sessionId: string, cli: ReplyCli, works: () => 
   // An open one is followed already, such as one from the chat.
   if (!opened || !command || (notes.get(sessionId) ?? NONE).some((n) => n.open)) return;
   const note: CommandNote = { command, after: null, typedAt, open: true, result: null };
-  const elsewhere = (await untilClosed(sessionId, note)) && cli === "codex";
-  const result = elsewhere ? ELSEWHERE : cli !== "claude" && works() ? null : resultOf(screenLines(sessionId), before, cli, command);
-  put(sessionId, note, { ...note, open: false, result });
+  const folder = await untilClosed(sessionId, note);
+  const result = cli !== "claude" && works() ? null : resultOf(screenLines(sessionId), before, cli, command);
+  put(sessionId, note, { ...note, open: false, result, ...(await afterResume(sessionId, cli, command, folder, result)) });
 }
 
+/**
+ * omp waits a second after a lone Esc, for more could follow. A second one that is pressed meanwhile, since
+ * the list is still there, stops the agent. In this form it is taken at once. On Windows the daemon does that.
+ */
+export const escKey = (cli: ReplyCli): string => (cli === "omp" && isMacOS() ? "\x1b[27u" : "\x1b");
+
 /** Leaves the list without choosing, as the CLI itself says at its end. */
-export function closeList(sessionId: string): void {
-  if (listIsOpen(terminalText(sessionId))) void writeSession(sessionId, "\x1b").catch(() => {});
+export function closeList(sessionId: string, cli: ReplyCli): void {
+  if (listIsOpen(terminalText(sessionId))) void writeSession(sessionId, escKey(cli)).catch(() => {});
 }
+
+const SLOW_MS = 1500;
+/**
+ * Leaves it for good. One Esc is not always enough: in /config of Claude Code the first one only goes
+ * back to the tabs, and omp has pages within pages. Another is pressed only while a page is still open
+ * well after the last one, since an Esc too many would stop an agent that works. A question of the
+ * agent is never answered by this. True once nothing is open.
+ */
+export async function leaveList(sessionId: string, cli: ReplyCli, first = 0): Promise<boolean> {
+  const isOpen = () => listIsOpen(terminalText(sessionId)) && readQuestion(terminalText(sessionId), cli) === null;
+  for (let i = 0; i < 5; i++) {
+    const shown = terminalText(sessionId);
+    for (let left = i === 0 ? first : cli === "omp" ? 400 : 900; left > 0 && isOpen(); left -= 30) await wait(30);
+    // Nothing at all came of the last one yet: a computer that is busy.
+    for (let left = i === 0 ? 0 : SLOW_MS; left > 0 && isOpen() && terminalText(sessionId) === shown; left -= 30) await wait(30);
+    if (!isOpen()) return true;
+    closeList(sessionId, cli);
+  }
+  return !isOpen();
+}
+
+const AWAY = /^This session is from a different directory\.\s*(?:To resume, run:\s*)?(.+)$/;
+/** The conversation that Claude Code did not open because it is from another folder. */
+export const awayConversation = (result: string | null): string | null => /--resume\s+(\S+)$/.exec(AWAY.exec(result ?? "")?.[1] ?? "")?.[1].match(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i)?.[0] ?? null;
 
 /** The result in the language of the app where its meaning is certain, else in the words of the CLI. */
 export function resultText(lang: UiLanguage, note: Pick<CommandNote, "command" | "result">): string {
   const { result } = note;
   if (!result) return tr(lang, "목록을 닫았습니다", "The list was closed");
-  if (result.startsWith(ELSEWHERE)) return tr(lang, "다른 폴더의 대화를 열었습니다. 이 대화는 아직 채팅에 나오지 않으니 터미널에서 이어 가세요.", "Opened a conversation of another folder. The chat can't show it yet, so go on in the terminal.");
-  const away = /^This session is from a different directory\.\s*(?:To resume, run:\s*)?(.+)$/.exec(result)?.[1];
+  if (result.startsWith(SHOWN_HERE)) return tr(lang, "다른 폴더의 대화를 열었습니다. 여기서 이어 가면 됩니다. 변경과 기록 탭은 계속 이 작업의 폴더를 보여 줍니다.", "Opened a conversation of another folder. You can go on here. The Changes and History tabs still show the folder of this task.");
+  if (result.startsWith(ELSEWHERE)) return tr(lang, "다른 폴더의 대화를 열었습니다. 어느 대화인지 확실하지 않아 채팅에 보여 주지 못하니 터미널에서 이어 가세요.", "Opened a conversation of another folder. It is not certain which one it is, so the chat can't show it. Go on in the terminal.");
+  if (result.startsWith(LATER)) return tr(lang, `지금 하는 일이 끝나면 모델이 바뀝니다: ${result.slice(LATER.length)}`, `The model changes once this work is done: ${result.slice(LATER.length)}`);
+  const away = AWAY.exec(result)?.[1];
+  if (away && awayConversation(result)) return tr(lang, "다른 폴더의 대화라 이 작업에서는 열리지 않습니다. 이 폴더의 새 작업으로 가져올 수 있습니다. 원래 대화는 그대로 둡니다.", "It is from another folder and does not open in this task. You can bring it into a new task of this folder. The first one stays as it is.");
   if (away) return tr(lang, `다른 폴더의 대화라 여기서는 열리지 않습니다. 셸에서 이 명령으로 열 수 있습니다: ${away}`, `It is from another folder and does not open here. Open it in a shell with: ${away}`);
   if (lang !== "ko" || note.command !== "/model") return result;
-  const changed = /^(?:Set model to|Model changed to) (.+?)( \(default\))?( and saved as your default for new sessions)?\.?$/.exec(result);
-  if (changed) return `모델을 바꿨습니다: ${changed[1]}${changed[3] ? " (새 대화에도 적용)" : ""}`;
+  const changed = /^(?:Set model to|Model changed to) (.+?)( \(default\))?( and saved as your default for new sessions)?(?: with (\S+) effort)?(?: ● .*)?\.?$/.exec(result);
+  if (changed) return `모델을 바꿨습니다: ${changed[1]}${changed[4] ? ` · ${levelName(lang, changed[4])}` : ""}${changed[3] ? " (새 대화에도 적용)" : ""}`;
   const kept = /^Kept model as (.+?)( \(default\))?\.?$/.exec(result);
   return kept ? `모델을 그대로 두었습니다: ${kept[1]}` : result;
 }

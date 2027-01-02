@@ -27,6 +27,20 @@ export function copilotWaiting(screen: string): string | null {
   return plain(block.join("\n").replace(/\(pending[^]*$/, ""));
 }
 
+/**
+ * Whether Copilot has taken up `text` by itself: it is the last message and does not wait. A message that
+ * was dropped is gone from the screen. The one before can have the same words, but then says that it was cancelled.
+ */
+export function copilotTook(screen: string, text: string): boolean {
+  const lines = end(screen).map((l) => l.replace(/\s+┃\s*$/, ""));
+  const first = lines.map((l) => /^ {2}❯ /.test(l)).lastIndexOf(true);
+  if (first < 0) return false;
+  const after = lines.slice(first + 1);
+  const close = after.findIndex((l) => /^ ?▀{20,}/.test(l));
+  const block = [lines[first].replace(/^ {2}❯ /, "").replace(/\s{2,}\d{1,2}:\d{2}(?: [AP]M)?\s*$/, ""), ...after.slice(0, Math.max(0, close))];
+  return plain(block.join("\n")) === plain(text) && !after.some((l) => /^ ● Operation cancelled by user/.test(l));
+}
+
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -62,8 +76,13 @@ export async function sendNow(
   // One that was sent in the terminal, or that is shown only in part, would be lost.
   if (texts.length === 0 || copilotWaiting(terminalText(sessionId)) !== plain(texts.join(""))) return null;
   await writeSession(sessionId, "\x03");
-  for (let i = 0; i < 50 && (waits() || stillWorks()); i++) await wait(100);
-  if (waits()) return null;
+  // It may have taken them up just before the key. Sent again, it would do the same work twice.
+  const took = () => copilotTook(terminalText(sessionId), texts.join(""));
+  for (let i = 0; i < 50 && (waits() || stillWorks()); i++) {
+    if (took()) return null;
+    await wait(100);
+  }
+  if (waits() || took()) return null;
   const text = texts.join("\n\n");
   try {
     await promptSession(sessionId, text, lang, { cli });

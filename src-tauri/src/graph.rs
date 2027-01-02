@@ -2,6 +2,7 @@
 //! matched to the commit it went into by the contents of its files, never by its time or its name.
 
 use crate::git::{git_list_records, is_git_repo, nul_fields, run_git, run_git_with_input, GitCheckpoint};
+use crate::gitops::{doing, Doing};
 use crate::history::{repo_root, TurnInfo, OPEN_REF_PREFIX};
 use serde::Serialize;
 use std::collections::hash_map::DefaultHasher;
@@ -71,6 +72,27 @@ pub struct Graph {
     pub records: Vec<GraphRecord>,
     /// Work that goes on now, or was cut off.
     pub running: Vec<TurnInfo>,
+    /// A merge or the like that stopped at conflicts.
+    pub doing: Option<Doing>,
+    pub sync: Sync,
+}
+
+/// How the branch stands to the one it is pushed to, as of the last fetch.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Sync {
+    /// There is somewhere to push to.
+    pub remote: bool,
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+}
+
+fn sync(dir: &Path) -> Sync {
+    let remote = text(dir, &["remote"]).is_ok_and(|r| !r.trim().is_empty());
+    let upstream = text(dir, &["rev-parse", "--abbrev-ref", "@{upstream}"]).ok().map(|u| u.trim().to_string());
+    let counts = upstream.as_ref().and_then(|_| text(dir, &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]).ok());
+    let mut counts = counts.iter().flat_map(|c| c.split_whitespace()).map(|n| n.parse().unwrap_or(0));
+    Sync { remote, upstream, ahead: counts.next().unwrap_or(0), behind: counts.next().unwrap_or(0) }
 }
 
 fn text(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -172,8 +194,9 @@ fn read(project_dir: &str, limit: usize, known: Option<&str>) -> Result<Option<G
     let limit = limit.clamp(1, MAX_COMMITS);
     let refs = text(dir, &["for-each-ref", "--sort=-committerdate", "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream)"])?;
     let list = text(dir, &["worktree", "list", "--porcelain"])?;
+    let doing = doing(dir);
     let mut hasher = DefaultHasher::new();
-    (&refs, &list, limit).hash(&mut hasher);
+    (&refs, &list, limit, &doing).hash(&mut hasher);
     let key = format!("{:x}", hasher.finish());
     if known == Some(key.as_str()) {
         return Ok(None);
@@ -258,7 +281,61 @@ fn read(project_dir: &str, limit: usize, known: Option<&str>) -> Result<Option<G
         .filter_map(|body| serde_json::from_str::<TurnInfo>(body.trim()).ok())
         .collect();
     let root = repo_root(dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(Some(Graph { key, root, commits, more, folders, records, running }))
+    Ok(Some(Graph { key, root, commits, more, folders, records, running, doing, sync: sync(dir) }))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Branch {
+    pub name: String,
+    /// "branch" or "remote".
+    pub kind: &'static str,
+    pub id: String,
+    /// Everything in it is in the branch in use too.
+    pub mine: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Branches {
+    pub root: String,
+    /// Empty before the first commit.
+    pub head: String,
+    pub folders: Vec<GraphFolder>,
+    /// Latest commit first.
+    pub branches: Vec<Branch>,
+    pub doing: Option<Doing>,
+    pub sync: Sync,
+}
+
+/// Every branch, also those whose commits are too old for the graph.
+fn branches(project_dir: &str) -> Result<Branches, String> {
+    let dir = Path::new(project_dir);
+    if !dir.is_dir() || !is_git_repo(dir) {
+        return Err("reynr:not-a-git-repo".to_string());
+    }
+    let head = text(dir, &["rev-parse", "--verify", "-q", "HEAD"]).map(|h| h.trim().to_string()).unwrap_or_default();
+    let merged = if head.is_empty() { String::new() } else { text(dir, &["for-each-ref", "--merged", "HEAD", "--format=%(refname)", "refs/heads/", "refs/remotes/"])? };
+    let merged: HashSet<&str> = merged.lines().collect();
+    let list = text(dir, &["for-each-ref", "--sort=-committerdate", "--format=%(refname)%1f%(objectname)%1f%(symref)", "refs/heads/", "refs/remotes/"])?;
+    let branches = list
+        .lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split('\u{1f}').collect();
+            // A name that only stands for another, such as origin/HEAD, is left out.
+            let [name, id, ""] = parts[..] else { return None };
+            let (kind, short) = match name.strip_prefix("refs/heads/") {
+                Some(short) => ("branch", short),
+                None => ("remote", name.strip_prefix("refs/remotes/")?),
+            };
+            Some(Branch { name: short.to_string(), kind, id: id.to_string(), mine: merged.contains(name) })
+        })
+        .collect();
+    let root = repo_root(dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(Branches { root, head, folders: folders(&text(dir, &["worktree", "list", "--porcelain"])?), branches, doing: doing(dir), sync: sync(dir) })
+}
+
+#[tauri::command]
+pub async fn git_branches(project_dir: String) -> Result<Branches, String> {
+    tauri::async_runtime::spawn_blocking(move || branches(&project_dir)).await.map_err(|e| format!("Task join error: {e}"))?
 }
 
 #[tauri::command]
@@ -383,6 +460,31 @@ mod tests {
     }
 
     #[test]
+    fn every_branch_is_listed_with_where_it_stands() {
+        let dir = repo();
+        git(&dir, &["branch", "old"]);
+        git(&dir, &["switch", "-q", "-c", "side"]);
+        write(&dir, "a.txt", "side\n");
+        commit(&dir, "on the side");
+        git(&dir, &["switch", "-q", "main"]);
+        let far = dir.with_extension("git");
+        git(&dir, &["init", "-q", "--bare", "-b", "main", &far.to_string_lossy()]);
+        git(&dir, &["remote", "add", "origin", &far.to_string_lossy()]);
+        git(&dir, &["push", "-q", "-u", "origin", "main", "side"]);
+        git(&dir, &["remote", "set-head", "origin", "main"]);
+        git(&dir, &["branch", "-D", "side"]);
+        commit_empty(&dir);
+        let b = branches(&dir.to_string_lossy()).unwrap();
+        let mut names: Vec<_> = b.branches.iter().map(|x| (x.kind, x.name.as_str(), x.mine)).collect();
+        names.sort();
+        assert_eq!(names, [("branch", "main", true), ("branch", "old", true), ("remote", "origin/main", true), ("remote", "origin/side", false)]);
+        assert_eq!((b.sync.upstream.as_deref(), b.sync.ahead, b.sync.behind), (Some("origin/main"), 1, 0));
+        assert_eq!(b.head, git(&dir, &["rev-parse", "HEAD"]));
+        fs::remove_dir_all(&far).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_folder_without_commits_has_only_its_records() {
         let dir = std::env::temp_dir().join(format!("reynr-graph-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
@@ -391,6 +493,8 @@ mod tests {
         turn(&root, "one", || write(&root, "a.txt", "1\n"));
         let g = graph(&root);
         assert!(g.commits.is_empty() && g.records.len() == 1 && !g.more);
+        let b = branches(&root.to_string_lossy()).unwrap();
+        assert!(b.head.is_empty() && b.branches.is_empty());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { movedConversation, saveLastConversation, lastConversation } from "./knownConversations";
+import { movedConversation, saveMovedConversation, saveLastConversation, lastConversation } from "./knownConversations";
+import { sentTo } from "./sentMessages";
 import { readEarlierReplies, readReplies, type AgentStatus, type Replies } from "./tauri";
 import { conversationText, type ReplyCli } from "./terminalText";
 import { withEarlierTurns, withKnownTurns } from "./turns";
@@ -11,6 +12,10 @@ interface Entry {
   readAt: number;
   /** When a list was last open. Another conversation may have been chosen in it. */
   listAt: number;
+  cli?: ReplyCli;
+  cwd?: string;
+  /** The folder of the conversation that was just opened and is still looked for; see `followElsewhere`. */
+  elsewhere: string | null;
 }
 
 /** How long to look for another conversation once a list has closed; the CLI draws it a moment later. */
@@ -22,7 +27,7 @@ const listeners = new Set<() => void>();
 
 function entryOf(sessionId: string): Entry {
   let entry = entries.get(sessionId);
-  if (!entry) entries.set(sessionId, (entry = { data: undefined, known: lastConversation(sessionId) ?? movedConversation(sessionId), busy: false, readAt: 0, listAt: 0 }));
+  if (!entry) entries.set(sessionId, (entry = { data: undefined, known: lastConversation(sessionId) ?? movedConversation(sessionId), busy: false, readAt: 0, listAt: 0, elsewhere: null }));
   return entry;
 }
 
@@ -37,9 +42,24 @@ async function read(sessionId: string, cli: ReplyCli, cwd: string, quick: boolea
     const taken = [...entries].flatMap(([id, e]) => (id !== sessionId && e.data?.turns.length ? [e.data.id] : []));
     const screen = conversationText(sessionId);
     if (!screen) entry.listAt = Date.now();
+    if (entry.elsewhere !== null) {
+      const opened = screen ? await readReplies(sessionId, cli, cwd, screen, entry.known, false, false, taken, entry.elsewhere) : null;
+      if (!opened?.turns.length) return;
+      entry.elsewhere = null;
+      if (opened.id === entry.known) return;
+      saveMovedConversation(sessionId, opened.id);
+      saveLastConversation(sessionId, opened.id);
+      entry.known = opened.id;
+      entry.data = opened;
+      return listeners.forEach((notify) => notify());
+    }
     const same = quick && Date.now() - entry.listAt > AFTER_LIST_MS;
-    const found = await readReplies(sessionId, cli, cwd, screen, known, same || !screen, status === "working" || status === "blocked", taken);
-    next = withKnownTurns(entry.data, found);
+    // An older conversation is not taken for the one at work, for the same words may just have been sent again.
+    // Codex goes on by itself with one that got no answer, once it is chosen in a list. Nothing was sent then.
+    const chosen = Date.now() - entry.listAt <= AFTER_LIST_MS && sentTo(sessionId).length === 0;
+    const works = (status === "working" || status === "blocked") && !chosen;
+    const found = await readReplies(sessionId, cli, cwd, screen, known, same || !screen, works, taken);
+    next = withKnownTurns(entry.data, withoutLeft(sessionId, found));
     if (next?.turns.length && next.id !== lastConversation(sessionId)) saveLastConversation(sessionId, next.id);
     entry.known = next?.id ?? entry.known;
   } catch {
@@ -52,6 +72,48 @@ async function read(sessionId: string, cli: ReplyCli, cwd: string, quick: boolea
     entry.data = next;
     listeners.forEach((notify) => notify());
   }
+}
+
+const LOOK_ELSEWHERE_MS = 8000;
+/**
+ * A conversation of another folder was opened in this task. Shows it, and gives the time of its last
+ * message; null when it can't be told for sure which one it is.
+ */
+export async function followElsewhere(sessionId: string, folder: string): Promise<{ last: string | null } | null> {
+  const entry = entryOf(sessionId);
+  const { cli, cwd } = entry;
+  if (!cli || !cwd) return null;
+  entry.elsewhere = folder;
+  for (const end = Date.now() + LOOK_ELSEWHERE_MS; Date.now() < end; await new Promise((r) => setTimeout(r, 400))) {
+    await read(sessionId, cli, cwd, false, "idle");
+    if (entry.elsewhere === null) return { last: entry.data?.turns[entry.data.turns.length - 1]?.at ?? null };
+  }
+  entry.elsewhere = null;
+  return null;
+}
+
+/**
+ * omp writes down that it went back only with the next message. Until then the turns from that place on
+ * are left out here, `count` of them.
+ */
+export function leaveOut(sessionId: string, prompt: string, count: number): void {
+  leftOut.set(sessionId, { prompt, count });
+  const entry = entryOf(sessionId);
+  entry.data = withoutLeft(sessionId, entry.data);
+  listeners.forEach((notify) => notify());
+}
+const leftOut = new Map<string, { prompt: string; count: number; from?: number; to?: number }>();
+function withoutLeft<T extends Replies | null | undefined>(sessionId: string, replies: T): T {
+  const left = leftOut.get(sessionId);
+  if (!left || !replies) return replies;
+  if (left.from === undefined) {
+    const asked = replies.turns.filter((t) => !t.aside && t.prompt);
+    const first = asked[asked.length - left.count];
+    if (first?.prompt.replace(/\s+/g, "") !== left.prompt.replace(/\s+/g, "")) return replies;
+    left.from = first.from;
+    left.to = asked[asked.length - 1].from;
+  }
+  return { ...replies, turns: replies.turns.filter((t) => t.from < left.from! || t.from > left.to!) };
 }
 
 /** Puts the turns before the ones shown in front of them. */
@@ -97,6 +159,9 @@ export function useConversation(
   every: number | null
 ): Replies | null | undefined {
   const { sessionId, cli, cwd, status } = session;
+  useEffect(() => {
+    Object.assign(entryOf(sessionId), { cli, cwd });
+  }, [sessionId, cli, cwd]);
   useEffect(() => {
     if (!enabled) return;
     void read(sessionId, cli, cwd, false, status);

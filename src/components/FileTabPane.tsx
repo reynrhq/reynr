@@ -657,17 +657,14 @@ export default function FileTabPane({
             </button>
           )}
           {disk && !disk.truncated && hasPreview(path) && (
-            <button
-              type="button"
-              className="reynr-icon-btn"
-              data-on={preview}
-              aria-pressed={preview}
-              onClick={() => onPatch(id, { view: preview ? "edit" : "preview", jump: null })}
-              title={isKo ? "글자 대신 완성된 모습으로 보기" : "Show the finished document instead of its source"}
-            >
-              <LineIcon name="eye" />
-              <span className="hidden @lg:inline">{isKo ? "미리보기" : "Preview"}</span>
-            </button>
+            <div className="reynr-segment" role="group" aria-label={isKo ? "보기" : "Show"}>
+              <button type="button" aria-pressed={!preview && view === "edit"} onClick={() => onPatch(id, { view: "edit", jump: null })} title={isKo ? "글자를 보고 고치기" : "Show the source and edit it"}>
+                {isKo ? "편집" : "Edit"}
+              </button>
+              <button type="button" aria-pressed={preview} onClick={() => onPatch(id, { view: "preview", jump: null })} title={isKo ? "글자 대신 완성된 모습으로 보기" : "Show the finished document instead of its source"}>
+                {isKo ? "미리보기" : "Preview"}
+              </button>
+            </div>
           )}
           {canCompare && disk && (
             <button

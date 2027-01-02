@@ -1,7 +1,8 @@
+import type { Doing } from "./gitActions";
 import { Channel } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   isPermissionGranted,
   requestPermission,
@@ -14,6 +15,7 @@ import type { ReportInfo } from "./problemReport";
 import { loadSettings, type UiLanguage } from "./settings";
 import type { CliId } from "./clis";
 import { startScreen } from "./startScreen";
+import { boxHolds } from "./cliBox";
 import { asPaste, boxIsEmpty, listIsOpen, screenLines, terminalText } from "./terminalText";
 import { noteInput } from "./workGuess";
 
@@ -128,7 +130,24 @@ export interface GitGraph {
   folders: { root: string; head: string; branch: string | null }[];
   records: GraphRecord[];
   running: TurnInfo[];
+  doing: Doing | null;
+  /** How the branch stands to the one it is pushed to, as of the last fetch. */
+  sync: { remote: boolean; upstream: string | null; ahead: number; behind: number };
 }
+
+export interface GitBranch {
+  name: string;
+  kind: "branch" | "remote";
+  id: string;
+  /** Everything in it is in the branch in use too. */
+  mine: boolean;
+}
+/** Every branch, latest commit first. `head` is empty before the first commit. */
+export interface GitBranches extends Pick<GitGraph, "root" | "folders" | "doing" | "sync"> {
+  head: string;
+  branches: GitBranch[];
+}
+export const getGitBranches = (projectDir: string) => invoke<GitBranches>("git_branches", { projectDir });
 
 /** Commits, branches and records. Null when it is still the one with the key `known`. */
 export async function getGitGraph(projectDir: string, limit: number, known: string | null): Promise<GitGraph | null> {
@@ -198,6 +217,23 @@ export function pickProjectDirectory(lang: UiLanguage): Promise<string | null> {
   return pickDirectory(tr(lang, "프로젝트 폴더 선택", "Choose a project folder"));
 }
 
+export interface CloneProgress {
+  phase: "receiving" | "finishing";
+  percent: number;
+}
+
+/** Gets a repository into a new folder in `parent`. Returns that folder. */
+export async function cloneRepository(url: string, parent: string, name: string, onProgress: (p: CloneProgress) => void): Promise<string> {
+  const channel = new Channel<CloneProgress>();
+  channel.onmessage = onProgress;
+  return invoke<string>("clone_repository", { url, parent, name, onProgress: channel });
+}
+export const stopClone = (): Promise<void> => invoke("stop_clone");
+
+export function pickCloneFolder(lang: UiLanguage): Promise<string | null> {
+  return pickDirectory(tr(lang, "받을 위치 고르기", "Choose where to put it"));
+}
+
 async function pickDirectory(title: string): Promise<string | null> {
   if (!isTauriRuntime()) {
     const entered = window.prompt(
@@ -213,6 +249,32 @@ async function pickDirectory(title: string): Promise<string | null> {
   });
   return typeof selected === "string" ? selected : null;
 }
+
+/** Files or folders to name in a message. */
+export async function pickPaths(lang: UiLanguage, folders: boolean): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
+  const selected = await open({ directory: folders, multiple: true, title: folders ? tr(lang, "폴더 고르기", "Choose folders") : tr(lang, "파일이나 그림 고르기", "Choose files or pictures") });
+  return selected === null ? [] : [selected].flat();
+}
+
+/** The model Claude Code said it uses in this task, or null when it has not said so. */
+export const shownModel = (sessionId: string): Promise<string | null> => (isTauriRuntime() ? invoke<string | null>("shown_model", { sessionId }) : Promise.resolve(null));
+
+/** A picture anywhere on this computer that the user dropped or chose, as a `data:` address. */
+export const readPicture = (path: string): Promise<string> => invoke<string>("read_picture", { path });
+
+/** Asks where to, and copies the file of a picture there. False when the user chose no place. */
+export async function savePictureAs(lang: UiLanguage, path: string): Promise<boolean> {
+  const name = path.split(/[\\/]/).pop() ?? "picture.png";
+  const kind = name.split(".").pop()!.toLowerCase();
+  const to = await save({ title: tr(lang, "그림 저장", "Save picture"), defaultPath: name, filters: [{ name: tr(lang, "그림", "Picture"), extensions: [kind] }] });
+  if (!to) return false;
+  await invoke("save_picture", { path, to });
+  return true;
+}
+
+/** Puts a pasted picture (a `data:` address) into a temporary file and tells its path. */
+export const savePastedPicture = (url: string): Promise<string> => invoke<string>("save_pasted_picture", { url });
 
 /** Whether the install commands in `clis.ts` can run on this computer. */
 export async function npmAvailable(): Promise<boolean> {
@@ -526,7 +588,7 @@ export async function submitPrompt(sessionId: string, prompt: string): Promise<v
   if (!isTauriRuntime()) return;
   await lastWrite.get(sessionId)?.catch(() => {});
   try {
-    await invoke("submit_session", { sessionId, data: asPaste(sessionId, prompt) });
+    await invoke("submit_session", { sessionId, data: asPaste(sessionId, prompt, true) });
   } catch (err) {
     throw withOldDaemon(loadSettings().language, err);
   }
@@ -549,6 +611,10 @@ export async function submitFirstPrompt(sessionId: string, prompt: string): Prom
 
 /** Sessions whose last message was a command of the CLI, such as /model. */
 const commanded = new Set<string>();
+/** What was typed into each agent last. */
+const typedLast = new Map<string, string>();
+/** How long such a message can still be in the box after a question was answered. */
+const HELD_MS = 6000;
 
 /** Type a question into an agent when its input box is free; otherwise the error says why not. */
 export async function promptSession(
@@ -583,18 +649,29 @@ export async function promptSession(
       await new Promise((resolve) => setTimeout(resolve, 80));
       empty = boxIsEmpty(sessionId, cli);
     }
+    // Not the user's text but the message before this one: the CLI asked something just as it was typed,
+    // and its Enter follows once that is answered.
+    const last = typedLast.get(sessionId);
+    const mine = () => last !== undefined && boxHolds(terminalText(sessionId), cli, last);
+    for (const end = Date.now() + HELD_MS; !empty && mine() && Date.now() < end; ) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      empty = boxIsEmpty(sessionId, cli);
+    }
     if (!empty || listIsOpen(terminalText(sessionId)) || startScreen(screenLines(sessionId), cli) !== "ready") throw withOldDaemon(lang, err);
     if (!mistaken) {
       await send().catch((again) => Promise.reject(withOldDaemon(lang, again)));
       noteInput(sessionId, "\r");
+      typedLast.set(sessionId, text);
       return noteCommand(sessionId, text);
     }
-    await writeSession(sessionId, asPaste(sessionId, text));
+    await writeSession(sessionId, asPaste(sessionId, text, true));
     await new Promise((resolve) => setTimeout(resolve, 200));
     await writeSession(sessionId, "\r");
+    typedLast.set(sessionId, text);
     return noteCommand(sessionId, text);
   }
   noteInput(sessionId, "\r");
+  typedLast.set(sessionId, text);
   noteCommand(sessionId, text);
 }
 
@@ -739,10 +816,12 @@ export async function readReplies(
   /** The agent works, so the last message was sent in this task. */
   works = false,
   /** Conversations that other tasks show. */
-  taken: string[] = []
+  taken: string[] = [],
+  /** One of another folder was just opened: the folder the CLI named, or "" when it names none. */
+  elsewhere: string | null = null
 ): Promise<Replies | null> {
   if (!isTauriRuntime()) return null;
-  return invoke<Replies | null>("read_replies", { task, command, cwd, screen, known, quick, works, taken });
+  return invoke<Replies | null>("read_replies", { task, command, cwd, screen, known, quick, works, taken, elsewhere });
 }
 
 /** The turns of a conversation before the place `before` in its file. */

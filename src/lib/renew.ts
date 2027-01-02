@@ -1,14 +1,12 @@
+import { cliConversationId } from "./conversationId";
 import { resumeArgs, type TerminalSession } from "./sessions";
 import { movedConversation } from "./knownConversations";
 import { readReplies, type Replies } from "./tauri";
 import { replyCli, conversationText } from "./terminalText";
 
-const UUID_AT_END = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-
 /** Arguments that open exactly this conversation again, or null when its name is not usable. */
 export function conversationArgs(command: string | undefined, conversation: string): string[] | null {
-  // Codex names its files `rollout-<time>-<id>`, omp `<time>_<id>`.
-  const id = UUID_AT_END.exec(conversation)?.[0];
+  const id = cliConversationId(conversation);
   if (!id) return null;
   switch (command) {
     case "claude":
@@ -28,7 +26,7 @@ export function conversationArgs(command: string | undefined, conversation: stri
  * folder they run in, so they get a copy there. Codex and Copilot go on with the same one.
  */
 export function movedArgs(command: string | undefined, conversation: string | undefined, folder: string): string[] {
-  const id = conversation && UUID_AT_END.exec(conversation)?.[0];
+  const id = conversation && cliConversationId(conversation);
   if (!id) return [];
   switch (command) {
     case "claude":

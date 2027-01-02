@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CheckpointItem, FileButton, formatRelativeTime, RecordDetail, turnTitle, type RecordProps } from "./CheckpointList";
+import type { CommitMenu } from "./GitActions";
 import { LineIcon, SessionKindIcon } from "./Icons";
 import { cliName } from "../lib/clis";
 import { drawGraph, rowOf, type GraphLine, type GraphNode, type GraphRow } from "../lib/graph";
@@ -17,15 +18,17 @@ export function HistoryGraph({
   focus,
   onMissing,
   onMore,
-  onOpenNow,
+  onCommit,
+  menu,
   ...record
 }: RecordProps & {
   graph: GitGraph;
+  menu: CommitMenu;
   focus: { refName: string } | null;
   /** What was asked for is not in the graph. The list can show it. */
   onMissing: () => void;
   onMore: () => void;
-  onOpenNow: (path: string) => void;
+  onCommit: () => void;
 }) {
   const { lang, files } = record;
   const [open, setOpen] = useState<string | null>(null);
@@ -67,7 +70,8 @@ export function HistoryGraph({
           here={graph.root}
           open={open === row.node.id}
           onToggle={() => setOpen((prev) => (prev === row.node.id ? null : row.node.id))}
-          onOpenNow={onOpenNow}
+          onCommit={onCommit}
+          menu={menu}
         />
       ))}
       {graph.more && (
@@ -91,9 +95,11 @@ function Row({
   here,
   open,
   onToggle,
-  onOpenNow,
+  onCommit,
+  menu,
   ...record
 }: RecordProps & {
+  menu: CommitMenu;
   row: GraphRow;
   x: (lane: number) => number;
   width: number;
@@ -101,7 +107,7 @@ function Row({
   here: string;
   open: boolean;
   onToggle: () => void;
-  onOpenNow: (path: string) => void;
+  onCommit: () => void;
 }) {
   const { lang } = record;
   const { node, lane, lines } = row;
@@ -111,7 +117,7 @@ function Row({
   const color = own ?? COLORS[row.color];
   const hollow = node.kind === "now" || (node.kind === "commit" && node.commit.parents.length > 1 && !icon);
   return (
-    <div data-node={node.id} className={`relative rounded-lg ${open ? "bg-zinc-800/50" : ""}`}>
+    <div data-node={node.id} onContextMenu={node.kind === "commit" ? (e) => menu.onContextMenu(e, node.commit) : undefined} className={`group relative rounded-lg ${open ? "bg-zinc-800/50" : ""}`}>
       <svg aria-hidden="true" width={width} height={ROW} className="absolute left-0 top-0 pointer-events-none" fill="none" strokeWidth="2">
         {lines.map((l) => (
           <Line key={`${l.part}${l.lane}`} line={l} from={x(l.lane)} node={at} />
@@ -136,8 +142,8 @@ function Row({
       </span>
       <button
         type="button"
-        aria-expanded={open}
-        onClick={onToggle}
+        aria-expanded={node.kind === "now" ? undefined : open}
+        onClick={node.kind === "now" ? onCommit : onToggle}
         title={title}
         className="w-full flex flex-col justify-center pr-2.5 rounded-lg text-left hover:bg-zinc-800/40 transition"
         style={{ height: ROW, paddingLeft: width }}
@@ -160,9 +166,22 @@ function Row({
           {work && <span className="text-sky-400">{sub ? " · " : ""}{work}</span>}
         </span>
       </button>
+      {node.kind === "commit" && (
+        <button
+          type="button"
+          aria-haspopup="menu"
+          aria-label={tr(lang, "이 커밋으로 할 일", "Actions for this commit")}
+          title={tr(lang, "이 커밋으로 할 일", "Actions for this commit")}
+          onClick={(e) => menu.onButton(e.currentTarget, node.commit)}
+          className={`reynr-icon-btn absolute right-1 bg-zinc-800! ${open ? "" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"}`}
+          style={{ top: MID - 12 }}
+        >
+          <LineIcon name="more" />
+        </button>
+      )}
       {open && (
         <div className="pr-1 pb-1.5" style={{ paddingLeft: width - 8 }}>
-          <Opened node={node} here={here} onOpenNow={onOpenNow} {...record} />
+          <Opened node={node} here={here} {...record} />
         </div>
       )}
     </div>
@@ -185,7 +204,7 @@ function describe(node: GraphNode, lang: RecordProps["lang"]) {
   const isKo = lang === "ko";
   const when = (seconds: number) => formatRelativeTime(seconds, isKo);
   const plain = { refs: [] as { name: string; kind: string }[], work: null as string | null, own: null as string | null };
-  if (node.kind === "now") return { ...plain, title: tr(lang, "커밋하지 않은 변경", "Uncommitted changes"), sub: tr(lang, "지금", "Now"), icon: null };
+  if (node.kind === "now") return { ...plain, title: tr(lang, "커밋하지 않은 변경", "Uncommitted changes"), sub: tr(lang, "지금 · 눌러서 커밋하기", "Now · press to commit"), icon: null };
   if (node.kind === "running") {
     const { turn } = node;
     return { ...plain, title: displaySessionTitle(lang, turn.title), sub: cliName(turn.command), icon: agentIcon(turn.command), own: "text-sky-400", work: tr(lang, "작업 중", "Working") };
@@ -208,18 +227,10 @@ function describe(node: GraphNode, lang: RecordProps["lang"]) {
   return { ...plain, title: commit.title, sub: `${who} · ${when(commit.time)}`, refs: commit.refs, icon: agents.length > 0 ? agentIcon(agents[0]) : null };
 }
 
-function Opened({ node, here, onOpenNow, ...record }: RecordProps & { node: GraphNode; here: string; onOpenNow: (path: string) => void }) {
-  const { lang, files } = record;
-  if (node.kind === "now")
-    return (
-      <ul className="max-h-72 overflow-y-auto">
-        {files.map((f) => (
-          <li key={f.path} className="flex rounded-lg text-xs hover:bg-zinc-800/50 transition">
-            <FileButton lang={lang} file={f} onClick={() => onOpenNow(f.path)} />
-          </li>
-        ))}
-      </ul>
-    );
+function Opened({ node, here, ...record }: RecordProps & { node: GraphNode; here: string }) {
+  const { lang } = record;
+  // It opens the place where a commit is made, which lists the files.
+  if (node.kind === "now") return null;
   if (node.kind === "running")
     return <p className="px-2 pb-1 text-xs text-zinc-500 leading-relaxed">{tr(lang, "작업이 끝나면 바뀐 파일을 보고 되돌릴 수 있습니다.", "When it is done you can see the changed files and undo them.")}</p>;
   if (node.kind === "record") return <RecordDetail {...record} cp={node.record} elsewhere={isElsewhere(node.record, here)} />;

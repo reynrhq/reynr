@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { UndoneNote } from "./UndoneNote";
 import { CheckpointList, turnTitle, type RecordProps } from "./CheckpointList";
+import { useGitActions } from "./GitActions";
 import { HistoryGraph } from "./HistoryGraph";
 import type { CheckpointCompare } from "../lib/fileTabs";
 import type { Project } from "../lib/projects";
@@ -24,6 +25,9 @@ type View = "graph" | "list" | "checkpoints";
 const VIEW_KEY = "reynr.historyView.v1";
 const MORE_COMMITS = 200;
 
+/** The last one that was answered. The panel is made anew each time its tab opens. */
+let answered = 0;
+
 function loadView(): View {
   const saved = localStorage.getItem(VIEW_KEY);
   return saved === "list" || saved === "checkpoints" ? saved : "graph";
@@ -36,12 +40,15 @@ export interface HistoryPanelProps {
   refreshTrigger: number;
   /** An agent is changing this folder, so nothing is put back under it. */
   agentBusy: boolean;
+  graphRequest: number;
   /** Entry to open and scroll to. */
   focus: { refName: string } | null;
   active: (CheckpointCompare & { path: string }) | null;
   onOpen: (path: string, checkpoint: CheckpointCompare) => void;
   /** Opens a file that changed since the last commit. */
   onOpenNow: (path: string) => void;
+  /** Opens the place where a commit is made. */
+  onCommit: () => void;
   onSaved: (cp: GitCheckpoint) => void;
   onNotice: (title: string, body: string) => void;
   /** Agents that can still be told about an undo. */
@@ -57,9 +64,11 @@ export function HistoryPanel({
   refreshTrigger,
   agentBusy,
   focus,
+  graphRequest,
   active,
   onOpen,
   onOpenNow,
+  onCommit,
   onSaved,
   onNotice,
   agents,
@@ -112,6 +121,12 @@ export function HistoryPanel({
   };
 
   useEffect(() => {
+    if (graphRequest === answered) return;
+    answered = graphRequest;
+    setView("graph");
+  }, [graphRequest]);
+
+  useEffect(() => {
     void load();
     // Another window or the background daemon adds entries too.
     const timer = setInterval(() => document.hasFocus() && void load(), 5000);
@@ -134,6 +149,8 @@ export function HistoryPanel({
     await Promise.all([refresh(), load(), loadGraph()]);
     setBusy(false);
   };
+
+  const gitActions = useGitActions({ lang, root, graph: view === "graph" ? graph : null, busy, agentBusy, act, agent: agents[0] ?? null, onWritten, onOpenNow, changed: git.files.length, onCommit });
 
   const backedUp = isKo ? "직전 상태는 체크포인트로 저장했습니다." : "The previous state was saved as a checkpoint.";
   const nameOf = (cp: GitCheckpoint) => (cp.turn ? turnTitle(cp.turn, isKo) : displayCheckpointLabel(lang, cp.label));
@@ -244,6 +261,9 @@ export function HistoryPanel({
         </div>
       </div>
 
+      {gitActions.bar}
+      {gitActions.dialog}
+
       {error && (
         <p className="mx-2.5 mt-2 px-2.5 py-2 rounded-lg bg-rose-950/50 text-xs text-rose-300 leading-relaxed">{error}</p>
       )}
@@ -263,7 +283,8 @@ export function HistoryPanel({
             focus={focus}
             onMissing={() => entries?.some((e) => e.ref_name === focus?.refName) && setView("list")}
             onMore={() => setLimit((n) => n + MORE_COMMITS)}
-            onOpenNow={onOpenNow}
+            onCommit={onCommit}
+            menu={gitActions.menu}
           />
         )
       ) : (

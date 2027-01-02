@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { LineIcon } from "./Icons";
 import { closeMenu, useOpenMenu, type OpenMenu } from "../lib/contextMenu";
 
 const EDGE = 8;
@@ -25,9 +26,19 @@ function Menu({ menu }: { menu: OpenMenu }) {
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     ref.current?.focus({ preventScroll: true });
+    // Something else can take the cursor while it is open, such as the message box after a list has closed.
+    const onKey = (e: KeyboardEvent) => {
+      if (ref.current?.contains(e.target as Node)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") closeMenu();
+      else ref.current?.focus({ preventScroll: true });
+    };
+    window.addEventListener("keydown", onKey, true);
     window.addEventListener("blur", closeMenu);
     window.addEventListener("resize", closeMenu);
     return () => {
+      window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("blur", closeMenu);
       window.removeEventListener("resize", closeMenu);
       if (!document.activeElement || document.activeElement === document.body) before?.focus?.({ preventScroll: true });
@@ -78,7 +89,8 @@ function Menu({ menu }: { menu: OpenMenu }) {
             <button
               key={i}
               type="button"
-              role="menuitem"
+              role={entry.checked === undefined ? "menuitem" : "menuitemradio"}
+              aria-checked={entry.checked}
               disabled={entry.disabled}
               onPointerEnter={(e) => e.currentTarget.focus({ preventScroll: true })}
               onClick={() => {
@@ -88,7 +100,14 @@ function Menu({ menu }: { menu: OpenMenu }) {
                 entry.onSelect();
               }}
             >
-              <span>{entry.label}</span>
+              {entry.checked === undefined ? (
+                <span>{entry.label}</span>
+              ) : (
+                <span className="flex items-center gap-2">
+                  <span className="w-3.5 shrink-0 text-blue-300">{entry.checked && <LineIcon name="check" className="w-3.5 h-3.5" />}</span>
+                  {entry.label}
+                </span>
+              )}
               {entry.keys && <kbd>{entry.keys}</kbd>}
             </button>
           )

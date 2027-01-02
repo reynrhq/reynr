@@ -30,3 +30,8 @@ it("a task without a project goes by its folder", () => {
   expect(shortPath("/Users/me/projects/shop")).toBe("~/projects/shop");
   expect(shortPath("/opt/shop")).toBe("/opt/shop");
 });
+
+it("a task whose agent ended keeps its name as long as its chat is there", () => {
+  expect(taskName("en", { title: "Claude Code", ended: { status: "done" } })).toBe("Claude Code");
+  expect(taskName("en", { title: "Claude Code", ended: null })).toBe("Shell");
+});

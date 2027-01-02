@@ -17,7 +17,7 @@ export const focusChoices = (from: Element, key: string): boolean => {
  * `asks` is for a question the agent came up with. It never takes the keyboard by itself and marks
  * nothing, so that an Enter meant for something else can't answer it.
  */
-export function useChoiceKeys({ card, items, from, same, asks, onEnter, onSpace, onSide, onPast, onLeave }: {
+export function useChoiceKeys({ card, items, from, same, asks, onEnter, onSide, onPast, onLeave }: {
   card: RefObject<HTMLElement | null>;
   /** What can be marked, in the order shown, with the number shown at each. */
   items: { id: number; number: number | null }[];
@@ -27,7 +27,6 @@ export function useChoiceKeys({ card, items, from, same, asks, onEnter, onSpace,
   same: string;
   asks: boolean;
   onEnter: (id: number) => void;
-  onSpace?: (id: number) => void;
   /** The left and right arrows. */
   onSide?: (by: 1 | -1) => void;
   /** An arrow went past the first or the last one. */
@@ -80,7 +79,7 @@ export function useChoiceKeys({ card, items, from, same, asks, onEnter, onSpace,
       else onPast?.(step);
     } else if (side && onSide) onSide(side);
     else if (e.key === "Enter" && !e.repeat && (at >= 0 || items.length === 0)) onEnter(marked ?? -1);
-    else if (e.key === " " && !e.repeat && at >= 0) (onSpace ?? onEnter)(items[at].id);
+    else if (e.key === " " && !e.repeat && at >= 0) onEnter(items[at].id);
     else if (numbered && !e.repeat) {
       setMarked(numbered.id);
       onEnter(numbered.id);
@@ -93,6 +92,8 @@ export function useChoiceKeys({ card, items, from, same, asks, onEnter, onSpace,
     e.stopPropagation();
   };
   return {
+    /** After a press on one, so that Enter takes that one and not the one marked before. */
+    mark: (id: number) => setMarked(id),
     /** The one the keyboard would take, or null while the keyboard is elsewhere. */
     marked: shown,
     props: {

@@ -34,10 +34,6 @@ export function hintsIn(footer: string[], cli: ReplyCli): { key: string; words: 
 
 type Made = Omit<ListAction, "press"> & { press: string };
 const ctrl = (letter: string) => ({ ctrl: letter, press: String.fromCharCode(letter.charCodeAt(0) - 96) });
-const tabs = (): Made[] => [
-  { id: "tab-before", press: "left", ko: "이전 탭", en: "Previous tab" },
-  { id: "tab-after", press: "right", ko: "다음 탭", en: "Next tab" },
-];
 
 /** Only what is known to change nothing but the page. Everything else stays with the terminal. */
 function actionOf(cli: ReplyCli, key: string, words: string): Made[] | null {
@@ -50,19 +46,14 @@ function actionOf(cli: ReplyCli, key: string, words: string): Made[] | null {
     if (says === "ctrl+b only show current branch") return [{ id: "branches", ...ctrl("b"), ko: "현재 브랜치만 보기", en: "Only this branch" }];
     if (says === "ctrl+w show all worktrees") return [{ id: "worktrees", ...ctrl("w"), ko: "모든 작업 폴더 보기", en: "Show all worktrees" }];
     if (/^ctrl\+w only show current (?:worktree|directory)$/.test(says)) return [{ id: "worktrees", ...ctrl("w"), ko: "이 작업 폴더만 보기", en: "Only this worktree" }];
-    if (says === "←/→ switch") return tabs();
-    if (says === "r reset to auto") return [{ id: "auto", press: "r", ko: "자동으로 되돌리기", en: "Reset to auto" }];
   }
   // A wide terminal gets the longer words.
   if (cli === "codex" && /^←\/→ (?:change )?option$/.test(says)) return [{ id: "folders", press: "right", ko: "폴더 범위 바꾸기 (Cwd / All)", en: "Switch folders (Cwd / All)" }];
   if (cli === "copilot") {
     if (/^shift\+tab group: \S/.test(says)) return [{ id: "group", press: "\x1b[Z", ko: `묶는 기준: ${value}`, en: `Group: ${value}` }];
     if (says === "ctrl+r rescan providers") return [{ id: "rescan", ...ctrl("r"), ko: "모델 다시 찾기", en: "Look for models again" }];
-    if (says === "tab switch tab") return [{ id: "tab-after", press: "\t", ko: "다음 탭", en: "Next tab" }];
     if (says === "r refresh") return [{ id: "refresh", press: "r", ko: "새로 고침", en: "Refresh" }];
     if (/^s sort:\S/.test(says)) return [{ id: "sort", press: "s", ko: `정렬: ${value}`, en: `Sort: ${value}` }];
-    if (/^a levels:\S/.test(says)) return [{ id: "levels", press: "a", ko: `단계: ${value}`, en: `Levels: ${value}` }];
-    if (/^f finished:\S/.test(says)) return [{ id: "finished", press: "f", ko: `끝난 것: ${value}`, en: `Finished: ${value}` }];
   }
   if (cli === "omp") {
     if (says === "⇥ all projects") return [{ id: "projects", press: "\t", ko: "모든 프로젝트 보기", en: "Show all projects" }];
@@ -80,12 +71,9 @@ const WORDS: [RegExp, string][] = [
   [/^pin$/, "고정"],
   [/^add$/, "추가"],
   [/^manage$/, "관리"],
-  [/^editor$/, "편집기에서 열기"],
   [/^new session$/, "새 대화"],
-  [/^new agent$/, "새 에이전트"],
   [/^new$/, "새로 만들기"],
   [/^environments$/, "환경"],
-  [/^reorder$/, "순서 바꾸기"],
   [/^kind$/, "종류"],
   [/^learn more$/, "더 알아보기"],
   [/^default$/, "기본값으로"],
@@ -108,12 +96,8 @@ export function offersOf(cli: ReplyCli, footer: string[], page: string[]): { act
   }
   if (cli === "claude") {
     const all = page.join("\n");
-    const colors = /\(ctrl\+t to (enable|disable)\)/.exec(all)?.[1];
-    if (colors) add([{ id: "colors", ...ctrl("t"), ko: colors === "enable" ? "코드 색 켜기" : "코드 색 끄기", en: colors === "enable" ? "Turn on code colors" : "Turn off code colors" }]);
     const ultra = /\bUltracode\s+(on|off)\b/.exec(all)?.[1];
     if (ultra && /\btab to toggle\b/.test(all)) add([{ id: "ultracode", press: "\t", ko: ultra === "on" ? "Ultracode 끄기" : "Ultracode 켜기", en: ultra === "on" ? "Turn off Ultracode" : "Turn on Ultracode" }]);
-    // A long page names its keys only at its end, but its tabs are at the top.
-    if (/^\s+Settings\s{2,}Status\s{2,}\S/m.test(all)) add(tabs());
   }
   if (page.some((l) => /^\s*(?:⌕ type to search|Type to search\b|🔍 >|❯\s+Search \S+…|>\s*[│┃]?\s*$)/.test(l.replace(/^\s*│/, ""))) && !terminalOnly.some((t) => t.en === "search")) terminalOnly.push({ key: "", ko: "검색", en: "search" });
   return { actions, terminalOnly };

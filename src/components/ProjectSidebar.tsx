@@ -6,8 +6,8 @@ import { useEffect, useState } from "react";
 import { ChevronIcon, LineIcon, SessionKindIcon, StatusMark } from "./Icons";
 import { QuickFolderPicker } from "./QuickFolderPicker";
 import { placeEntries, startOrderDrag } from "../lib/order";
-import { openMenu, type MenuEntry } from "../lib/contextMenu";
-import { displaySessionTitle, t } from "../lib/i18n";
+import { openMenu, openMenuBelow, type MenuEntry } from "../lib/contextMenu";
+import { displaySessionTitle, t, tr } from "../lib/i18n";
 import type { SplitSide } from "../lib/split";
 import { taskName, taskLabel, folderLabel } from "../lib/taskNames";
 import { folderNameFromPath, type Project } from "../lib/projects";
@@ -42,6 +42,7 @@ export interface ProjectSidebarProps {
   outdated: boolean;
   onRenew: () => void;
   onAddProject: () => void;
+  onCloneProject: () => void;
   onRemoveProject: (projectId: string) => void;
   onPlaceProject: (projectId: string, before: string | null) => void;
   onPlaceSession: (sessionId: string, before: string | null) => void;
@@ -86,6 +87,7 @@ export function ProjectSidebar({
   outdated,
   onRenew,
   onAddProject,
+  onCloneProject,
   onRemoveProject,
   onPlaceProject,
   onPlaceSession,
@@ -384,7 +386,13 @@ export function ProjectSidebar({
             {AGENT_CLIS.map(({ id, name, short: label }) => {
               const cli = clis.find((c) => c.id === id);
               const installed = Boolean(cli?.installed);
-              const hint = installed
+              // Right after the start they are still looked for. That is not "not installed".
+              const checking = clis.length === 0;
+              const hint = checking
+                ? isKo
+                  ? `${label} 찾는 중`
+                  : `Looking for ${label}`
+                : installed
                 ? isKo
                   ? `${label}에게 바로 질문`
                   : `Ask ${label}`
@@ -397,6 +405,7 @@ export function ProjectSidebar({
                   type="button"
                   aria-label={hint}
                   title={hint}
+                  disabled={checking}
                   onClick={() => {
                     if (installed && cli) onLaunchQuickChat(name, cli.command);
                     else onInstallCli(id);
@@ -438,7 +447,13 @@ export function ProjectSidebar({
           </button>
           <button
             type="button"
-            onClick={onAddProject}
+            onClick={(e) =>
+              openMenuBelow(e.currentTarget, [
+                { label: tr(lang, "폴더 열기…", "Open a folder…"), onSelect: onAddProject },
+                { label: tr(lang, "GitHub에서 받기…", "Get from GitHub…"), onSelect: onCloneProject },
+              ])
+            }
+            aria-haspopup="menu"
             title={t(lang, "addFolder")}
             aria-label={t(lang, "addFolder")}
             className="reynr-icon-btn shrink-0"
@@ -457,6 +472,9 @@ export function ProjectSidebar({
               className="reynr-btn-primary reynr-btn-small w-full"
             >
               {t(lang, "addFirstFolder")}
+            </button>
+            <button type="button" onClick={onCloneProject} className="reynr-btn reynr-btn-small w-full">
+              {tr(lang, "GitHub에서 받기", "Get from GitHub")}
             </button>
           </div>
         ) : (

@@ -5,12 +5,14 @@ use tauri::{AppHandle, WebviewUrl, WebviewWindowBuilder};
 
 mod checks;
 mod cli;
+mod clone;
 mod collab;
 mod daemon;
 mod daemon_client;
 mod files;
 mod gh;
 mod git;
+mod gitops;
 mod graph;
 mod history;
 mod launch;
@@ -265,6 +267,10 @@ pub fn run() {
             git::git_list_checkpoints,
             git::git_restore_checkpoint,
             graph::git_graph,
+            graph::git_branches,
+            gitops::git_act,
+            gitops::git_act_preview,
+            gitops::git_act_undo,
             git::git_checkpoint_changes,
             git::git_checkpoint_file,
             git::git_delete_checkpoint,
@@ -276,6 +282,8 @@ pub fn run() {
             git::git_commit_and_push,
             git::git_file_ids,
             git::git_push,
+            clone::clone_repository,
+            clone::stop_clone,
             checks::run_check,
             checks::stop_check,
             gh::gh_pr_status,
@@ -288,6 +296,9 @@ pub fn run() {
             files::search_project_text,
             symbols::find_symbol,
             files::search_project_files,
+            files::save_pasted_picture,
+            files::read_picture,
+            files::save_picture,
             files::write_project_file,
             files::read_project_image,
             files::find_places,
@@ -311,6 +322,7 @@ pub fn run() {
             daemon_client::collab_request,
             daemon_client::team_board,
             usage::read_usage,
+            usage::shown_model,
             usage::show_copilot_usage,
             daemon_client::shutdown_daemon,
             daemon_client::daemon_outdated,

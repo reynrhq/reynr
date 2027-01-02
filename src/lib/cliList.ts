@@ -5,8 +5,6 @@ import { isCutOff, listIsOpen, popupText, type ReplyCli } from "./terminalText";
 export interface ListItem {
   label: string;
   note: string;
-  /** Whether it is on, where each can be switched. */
-  checked: boolean | null;
   /** The one in use now. */
   used: boolean;
 }
@@ -14,7 +12,7 @@ export interface ListItem {
 /** A list, a settings page or a page to read that a CLI opened after a command, in its own words. */
 export interface CliList {
   /** A page to read can only be closed. Any other page is left to the terminal. */
-  kind: "list" | "scale" | "text" | "read" | "other";
+  kind: "list" | "scale" | "read" | "other";
   title: string;
   /** What it says above the choices. For a page to read, all of it. */
   about: string;
@@ -27,13 +25,13 @@ export interface CliList {
   /** There are more items than the terminal shows. */
   above: boolean;
   below: boolean;
+  /** All of a list that is longer than what the terminal shows, put together from its parts. */
+  whole?: true;
   /** Steps that the left and right arrows go through, such as how much to think. */
   scale: { steps: string[]; current: number; /** Those already set, which Enter would take back. */ set?: boolean[] } | null;
   /** The one line that the arrows change where the steps are not all shown. */
   adjust: string | null;
-  /** What stands where the user writes something. */
-  field: string | null;
-  keys: { enter: boolean; space: boolean; session: boolean; save: boolean; /** Leaving the page keeps what was switched. */ escSaves: boolean };
+  keys: { enter: boolean; session: boolean; save: boolean };
   /** What else it can do, such as showing the conversations of all projects. */
   actions: ListAction[];
   /** What it can do only in the terminal. */
@@ -43,8 +41,22 @@ type Page = Omit<CliList, "actions" | "terminalOnly">;
 
 /** A line drawn between groups of choices. */
 const LINE = "\u0000";
+// Claude Code writes in it when many arrow keys come at once: "scroll wheel is sending arrow keys".
+const CLAUDE_EDGE = /^▔{10,}(?: [^▔]+ )?▔+$/;
 const RULE = /^[\s─╌━▔▄▀╭╮╰╯├┤│┃╹╻┴┬]*$/;
 const MARK = /^(\s*)([❯›])(\s+)(?:✔ )?(?=\S)/;
+/** The line that Claude Code folds its older models behind. Enter on it shows them in the same list, or hides them. */
+const FOLD = /^([▸▹▶▾▿▼])\s+(?=\S)/;
+export const foldOf = (item: ListItem | undefined): "closed" | "open" | null => {
+  const arrow = FOLD.exec(item?.label ?? "")?.[1];
+  return !arrow ? null : arrow === "▸" ? "closed" : "open";
+};
+/** The list as it opens the next time, when its older models are folded again. */
+export function folded(list: CliList): CliList {
+  const at = list.items.findIndex((i) => foldOf(i) === "open");
+  if (at < 0 || list.current >= at || list.items.findIndex((i) => i.used) > at) return list;
+  return { ...list, items: [...list.items.slice(0, at), { ...list.items[at], label: list.items[at].label.replace("▾", "▸") }] };
+}
 /** The keys at the bottom: parts such as "enter to save" with dots between them. */
 const KEY = /(?:^|[\s[])(?:↑\/↓|↑↓|←\/→|esc|⎋|⏎|enter|space|tab|⇥|ctrl\+\w|⌃\w|shift\+tab|\d-\d|PgUp\/PgDn|[a-z?/])\s+(?:to\s+)?\p{L}/iu;
 
@@ -66,9 +78,9 @@ const lastIndex = <T>(all: T[], from: number, test: (item: T) => boolean) => {
 };
 
 /** Where the list begins. Above it is the conversation, whose lines can look like choices too. */
-function startOf(lines: string[], footer: number, cli: ReplyCli): { start: number; title: string; said?: string } | null {
+export function startOf(lines: string[], footer: number, cli: ReplyCli): { start: number; title: string; said?: string } | null {
   if (cli === "claude") {
-    const top = lastIndex(lines, footer, (l) => /^▔{20,}$/.test(l.trim()));
+    const top = lastIndex(lines, footer, (l) => CLAUDE_EDGE.test(l.trim()));
     // The box to write in and questions for permission are drawn with another line.
     if (top >= 0) return lines.slice(top + 1, footer + 1).some((l) => /^─{20,}$/.test(l.trim())) ? null : { start: top + 1, title: "" };
     const rule = lastIndex(lines, footer, (l) => /^─{20,}$/.test(l.trim()));
@@ -111,20 +123,10 @@ function startOf(lines: string[], footer: number, cli: ReplyCli): { start: numbe
     if (/^\p{L}/u.test(lines[top] ?? "") && lines.slice(top, footer).some((l) => /^❯ \S/.test(l))) return { start: top, title: "" };
     return frame >= 0 ? null : { start: 0, title: "" };
   }
-  let said = lastIndex(lines, footer, (l) => /^[•■] |^\s+Worked for .+ • |^\s+permissions: /.test(l));
+  let said = lastIndex(lines, footer, (l) => /^[•■] |^\s+Worked for .+ • |^\s+permissions: |^\s*>_ OpenAI Codex\b/.test(l));
   // A long line goes on below.
   while (said >= 0 && said < footer && lines[said]) said++;
   return { start: said + 1, title: "" };
-}
-
-/** The first line of the page a CLI shows, below the conversation. */
-export function pageStart(lines: string[], cli: ReplyCli): number {
-  // The settings of Copilot have a line between two panes, and the whole screen.
-  const edge = lines.find((l) => /\S.*┃$/.test(l))?.length ?? 0;
-  if (cli === "copilot" && edge > 0 && lines.some((l) => l[edge - 1] === "│" && l.length > edge)) return 0;
-  const start = startOf(lines, lastIndex(lines, lines.length - 1, (l) => !RULE.test(l)), cli)?.start ?? 0;
-  // The frame of omp has the name of the page in it.
-  return cli === "omp" ? Math.max(0, start - 1) : start;
 }
 
 /** Where the keys at the bottom begin. They take two lines or three in a narrow terminal. */
@@ -155,12 +157,6 @@ export function readList(screen: string, cli: ReplyCli): CliList | null {
   const lines = pageLines(screen, cli);
   const footer = footerOf(lines);
   const offers = offersOf(cli, lines.slice(footer).map(bare), lines.slice(startOf(lines, footer - 1, cli)?.start ?? footer));
-  // The subagents of Copilot say in a column of their own whether they are on, which is not read. A press
-  // opens them, so what the space key does is left to the terminal and named.
-  if (page.kind === "list" && page.keys.space && page.keys.enter && page.items.length > 0 && page.items.every((i) => i.checked === null)) {
-    page.keys = { ...page.keys, space: false };
-    offers.terminalOnly.push({ key: "space", ko: "켜고 끄기", en: "turn on or off" });
-  }
   return { ...page, ...offers };
 }
 
@@ -169,7 +165,7 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
   if (!listIsOpen(screen) || (cli === "codex" && /· full transcript ·/.test(screen.trimEnd().split("\n").slice(-2).join(" ")))) return null;
   if (readQuestion(screen, cli)) return null;
   if (cli === "copilot" && isCutOff(screen)) {
-    return { kind: "other", title: "", about: "", items: [], current: -1, above: false, below: false, scale: null, adjust: null, field: null, keys: { enter: false, space: false, session: false, save: false, escSaves: false } };
+    return { kind: "other", title: "", about: "", items: [], current: -1, above: false, below: false, scale: null, adjust: null, keys: { enter: false, session: false, save: false } };
   }
   const lines = pageLines(screen, cli);
   let footer = footerOf(lines);
@@ -181,6 +177,22 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
   const from = startOf(lines, footer - 1, cli);
   if (!from || PERMISSION.test(lines.slice(Math.max(0, from.start - 1)).map((l) => bare(l)).join("\n")) || PERMISSION.test(lines[from.start - 1] ?? "")) return null;
   // Two lists side by side: the one with the mark is in use.
+  // omp asks how much the model shall think in that role next. Not all of the levels fit on the line.
+  const thinks = cli === "omp" ? /^│ (\S+ · \S+) → .*?\[ (?:\S )?(\S+) \]/.exec(lines[lines.length - 1]) : null;
+  if (thinks) {
+    return {
+      kind: "list",
+      title: thinks[1],
+      about: "",
+      items: [],
+      current: -1,
+      above: false,
+      below: false,
+      scale: null,
+      adjust: thinks[2],
+      keys: { enter: true, session: false, save: true },
+    };
+  }
   const roles = cli === "omp" ? /^│ (\S+) → (.*?)\s*…?\s*│$/.exec(lines[lines.length - 1]) : null;
   if (roles) {
     const steps = [...roles[2].matchAll(/\[ (.+?) \]|\S+(?: \S+)*/g)];
@@ -195,8 +207,7 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
       below: false,
       scale: { steps: steps.map((m) => plain(m[1] ?? m[0])), current: steps.findIndex((m) => m[1] !== undefined), set: steps.map((m) => / ✓$/.test(m[1] ?? m[0])) },
       adjust: null,
-      field: null,
-      keys: { enter: true, space: false, session: false, save: true, escSaves: false },
+      keys: { enter: true, session: false, save: true },
     };
   }
   const middle = cli === "omp" && from.start > 0 ? lines[from.start - 1].indexOf("┬") : -1;
@@ -264,13 +275,10 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
     below: false,
     scale: null,
     adjust: null,
-    field: null,
     keys: {
       enter: /(?:\benter(?:\/space)?|⏎)\s+(?:to\s+)?(?:select|save|confirm|apply|resume|open|continue|choose|view|default|models|assign)|⏎\/→ models/i.test(keys),
-      space: /\bspace\s+(?:to\s+)?(?:toggle|on\/off)|enter\/space to toggle|enter toggle/i.test(keys),
       session: /\bs (?:to use this session only|session)\b/.test(keys),
       save: /\benter (?:(?:to )?save|default)\b/.test(keys),
-      escSaves: /\besc save & close\b/.test(keys),
     },
   };
   // The place in the list goes on with the mark, and is no other list.
@@ -280,9 +288,9 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
   // Some of its answers are out of view.
   if (cli === "copilot" && START_QUESTION.test(list.title) && /\bto scroll\b/.test(keys)) return { ...list, kind: "other" };
 
-  /** What stands below the choices, such as what is set now or a warning. Not the sample code of /theme. */
+  /** What stands below the choices, such as what is set now or a warning. */
   const below = (rows: string[]) => {
-    const said = rows.map((l) => (l === LINE ? "" : l.trim())).filter((l) => l && !/^─|^\d+\s+\S|^Syntax theme:|^[↑↓]|←\/→ to adjust$|\bto (?:toggle|enable|disable)\b|^Unavailable\b|^(?:⌕|❯|>)/.test(l));
+    const said = rows.map((l) => (l === LINE ? "" : l.trim())).filter((l) => l && !/^─|^[↑↓]|←\/→ to adjust$|\bto (?:toggle|enable|disable)\b|^Unavailable\b|^(?:⌕|❯|>)/.test(l));
     return said.length > 0 && said.length <= 6 ? said.join("\n") : undefined;
   };
   const at = body.findIndex((l, i) => /^\s*[─━]*▲[─━]*/.test(l) && /\S\s{2,}\S/.test(body[i + 1] ?? ""));
@@ -304,14 +312,6 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
   const HINT = /^\s*(?:⌕ .*|Type to (?:search|filter)\b.*|🔍 >.*|Kind: ◀.*|>)$/;
   // Claude Code writes the folder and the branch that are searched right below.
   const text = (rows: string[]) => rows.filter((l, i) => !HINT.test(l) && !(l && /^\s*⌕ /.test(rows[i - 1] ?? ""))).map((l) => (l === LINE ? "" : l)).join("\n").replace(/\n{3,}/g, "\n\n").trimEnd();
-  const write = cli === "claude" ? /^\s*> (.*)$/ : cli === "codex" ? /^› (.*)$/ : cli === "omp" ? /^\s*Path:\s?(.*)$/ : null;
-  const box = write && /\benter (?:to add|submit)\b|⏎ confirm/.test(keys) ? lastIndex(body, body.length - 1, (l) => write.test(l)) : -1;
-  if (box >= 0) {
-    list.kind = "text";
-    list.field = write!.exec(body[box])![1].trim();
-    list.about = text(body.slice(0, box)).trim();
-    return list;
-  }
   // Copilot has a box to search in below its models. Those that can't be used come last.
   const search = cli === "copilot" && !models ? body.findIndex((l) => /^\s*❯\s+Search /.test(l)) : -1;
   if (search > 0) {
@@ -319,21 +319,16 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
     body.splice(none > 0 ? none : search);
   }
 
-  // The status line of Copilot shows below its choices how it will look, with a box of its own.
-  const sample = cli === "copilot" ? body.findIndex((l) => /^\s*Preview$/.test(l)) : -1;
-  if (sample > 0) body.splice(sample);
-
+  // Codex has numbers for nine of its models only, and the names of the others stand one place further in.
+  if (cli === "codex" && /^Select Model/.test(list.title) && body.some((l) => /^[ ›] \d\. \S/.test(l))) body.forEach((l, i) => (body[i] = l.replace(/^([ ›]) {5}(?=\S)/, "$1 0. ")));
   const marked = body.map((l, i) => (MARK.test(l) ? i : -1)).filter((i) => i >= 0);
-  // /memory of Claude Code marks two. Enter belongs to the lower one, and the keys change above it.
-  if (cli === "claude" && marked.length === 2 && list.keys.enter && !list.keys.space) {
-    body[marked[0]] = body[marked[0]].replace("❯ ", "");
-    marked.shift();
-  }
-  if ((!list.keys.enter && !list.keys.space) || marked.length !== 1) {
+  // On that line Enter saves nothing, so the keys below can say something else.
+  if (cli === "claude" && list.title === "Select model" && marked.length === 1 && FOLD.test(body[marked[0]].replace(MARK, ""))) list.keys.enter = true;
+  if (!list.keys.enter || marked.length !== 1) {
     // Only a page without any key but the one that closes it is there to be read.
     // Of keys that are cut off not all are known.
     list.kind = /\b(?:select|toggle|search|enter|edit|adjust|submit|confirm|navigate)\b|⏎|…$/i.test(keys) ? "other" : "read";
-    list.keys = { enter: false, space: false, session: false, save: false, escSaves: false };
+    list.keys = { enter: false, session: false, save: false };
     if (goesOn || (marked.length === 0 && body.some((l) => /^\s*No sessions\b/.test(l)))) list.kind = "read";
     list.below = goesOn;
     list.above = body.some((l) => /\s{3}↑$/.test(l));
@@ -398,19 +393,21 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
       continue;
     }
     if (i === marked[0]) list.current = list.items.length;
-    const found = /^(?:\d+\. )?(?:\[(.)\] |([•✓]) )?(.*?)( ?[✔✓])?(?:\s{2,}(.*))?$/.exec(line.slice(column))!;
-    // Copilot puts a tick before what is on and a dot before what is off, Claude Code writes the word.
-    const word = list.keys.space && /^(?:on|off)$/.test(found[5] ?? "") ? found[5] : null;
-    const tick = list.keys.space ? found[2] : undefined;
+    const found = /^(?:\d+\. +)?(?:\[(.)\] |([•✓]) )?(.*?)( ?[✔✓])?(?:\s{2,}(.*))?$/.exec(line.slice(column))!;
+    const fold = cli === "claude" ? FOLD.exec(line.slice(column)) : null;
+    if (fold) {
+      list.items.push({ label: `${"▸▹▶".includes(fold[1]) ? "▸" : "▾"} ${line.slice(column + fold[0].length).trim()}`, note: "", used: false });
+      continue;
+    }
     list.items.push({
-      label: ((!tick && found[2] ? `${found[2]} ` : "") + found[3]).replace(/ \(current\)$/, ""),
-      note: word ? "" : (found[5] ?? ""),
-      checked: word ? word === "on" : tick ? tick === "✓" : found[1] === undefined ? null : found[1] !== " " && found[1] !== "-",
+      label: ((found[2] ? `${found[2]} ` : "") + found[3]).replace(/ \(current\)$/, ""),
+      note: found[5] ?? "",
       used: Boolean(/^\s*(?:❯ )?\s*✔ /.test(line) || found[4]) || / \(current\)$/.test(found[3]),
     });
   }
   if (list.current < 0) return { ...list, kind: "other", items: [] };
   // The marked model has arrows around how much it thinks, and one that does not think has a dash.
+  const chosen = models ? /← (.+?) →/.exec(list.items[list.current].note)?.[1] ?? null : null;
   if (models) for (const item of list.items) item.note = item.note.replace(/← (.+?) →/, "$1").replace(/\s*—\s*$/, "").trim();
   // Codex writes the time first.
   for (const item of list.items) {
@@ -427,8 +424,10 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
   }
   list.about = [from.said, text(body.slice(0, first - (/^\s*↑/.test(body[first - 1] ?? "") ? 1 : 0))).trim()].filter(Boolean).join("\n");
   const after = body.slice(last + 1).map((l) => l.trim());
-  list.adjust = after.map((l) => /^(?:\S )?(.+?)\s+←\/→ to adjust$/.exec(l)?.[1]).find(Boolean) ?? null;
+  list.adjust = after.map((l) => /^(?:\S )?(.+?)\s+←\/→ to adjust$/.exec(l)?.[1]).find(Boolean) ?? chosen;
   if (middle < 0) list.after = below(body.slice(last + 1));
+  // Below its models omp says what the marked one is used for.
+  else if (list.title === "Models" && list.items[0]?.label !== "✦ Roles" && list.items[list.current] && lines.slice(from.start, footer).some((l) => /│\s+● default\b/.test(l))) list.items[list.current].used = true;
   return list;
 }
 
@@ -445,18 +444,20 @@ export function sameList(a: CliList | null, b: CliList | null): boolean {
   return a.items.map((i) => i.label).join("\n") === b.items.map((i) => i.label).join("\n");
 }
 
-export type ListKey = "up" | "down" | "left" | "right" | "enter" | "space" | "session" | "clear" | "pageUp" | "pageDown";
+export type ListKey = "up" | "down" | "left" | "right" | "enter" | "session" | "pageUp" | "pageDown";
 export interface ListTerminal {
   read: () => CliList | null;
-  press: (key: ListKey) => Promise<void>;
+  press: (key: ListKey, times?: number) => Promise<void>;
+  /** It takes several steps that are sent at once, which is a lot faster than waiting for each of them. */
+  strides?: boolean;
 }
 const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** Presses a key and waits until the terminal shows what it should do. */
 async function step(terminal: ListTerminal, key: ListKey, done: (now: CliList) => boolean, wait: typeof pause): Promise<boolean> {
   await terminal.press(key);
-  for (let i = 0; i < 40; i++) {
-    await wait(50);
+  for (let i = 0; i < 100; i++) {
+    await wait(20);
     const now = terminal.read();
     if (now && done(now)) return true;
   }
@@ -472,6 +473,15 @@ const shown = (l: CliList) => `${l.current}\n${l.items.map((x) => x.label).join(
 export async function markItem(list: CliList, index: number, terminal: ListTerminal, wait = pause): Promise<boolean> {
   let now = terminal.read();
   if (!now || !sameList(list, now)) return false;
+  if (terminal.strides && Math.abs(index - now.current) > 1 && onlyOnce(list, index)) {
+    await terminal.press(index > now.current ? "down" : "up", Math.abs(index - now.current));
+    for (let i = 0; i < 100; i++) {
+      await wait(20);
+      now = terminal.read();
+      if (now && now.kind === list.kind && now.title === list.title && now.items[now.current]?.label === list.items[index].label) return true;
+    }
+    return false;
+  }
   for (let at = now.current; at !== index; ) {
     const next: number = at + (index > at ? 1 : -1);
     const before: CliList = now;
@@ -485,14 +495,71 @@ export async function markItem(list: CliList, index: number, terminal: ListTermi
   return true;
 }
 
-/** What a press on a choice does: switch it, or take it. */
-export const switches = (list: CliList, index: number): boolean =>
-  list.keys.space && (list.items[index].checked !== null || (!list.keys.enter && list.items[index].note !== ""));
+const onlyOnce = (list: CliList, index: number) => list.items.filter((i) => i.label === list.items[index].label).length === 1;
+
+/**
+ * Goes several choices on from the marked one. `moved`: how far the list went under the mark, told by a
+ * choice that is in view before and after. `end`: the mark did not go that far. Null when it can't be told.
+ */
+async function stride(list: CliList, count: number, down: boolean, terminal: ListTerminal, wait: typeof pause): Promise<{ list: CliList; moved: number; end: boolean } | null> {
+  // Nothing is pressed once the list was closed, as the keys would go to the message box of the CLI.
+  if (terminal.read()?.title !== list.title) return null;
+  // After the last one Copilot can have models that can't be used, so it goes no further than what is seen.
+  count = Math.max(1, Math.min(count, down ? list.items.length - 1 - list.current : list.current));
+  await terminal.press(down ? "down" : "up", count);
+  let last = "";
+  for (let i = 0, still = 0; i < 100; i++) {
+    await wait(20);
+    const now = terminal.read();
+    if (now?.kind === "other" && count === 1) {
+      await terminal.press(down ? "up" : "down");
+      for (let n = 0; n < 50; n++) {
+        await wait(20);
+        const back = terminal.read();
+        if (back && back.title === list.title && back.items[back.current]?.label === list.items[list.current].label) return { list: back, moved: 0, end: true };
+      }
+      return null;
+    }
+    if (!now || now.title !== list.title) continue;
+    // Read while it is being drawn, a list can have one choice twice and lack another. So it is taken once it stays.
+    const drawn = shown(now) === last && new Set(now.items.map((i) => i.label)).size === now.items.length;
+    const same = now.items.findIndex((x) => list.items.some((y) => y.label === x.label));
+    // In a very small window nothing is in view before and after. One step moves the mark by one.
+    const moved = same < 0 ? (count === 1 && now.items.length > 0 ? list.current + (down ? 1 : -1) - now.current : null) : list.items.findIndex((y) => y.label === now.items[same].label) - same;
+    if (drawn && moved !== null && now.current + moved - list.current === (down ? count : -count)) return { list: now, moved, end: false };
+    still = drawn ? still + 1 : 0;
+    last = shown(now);
+    // Where nothing is left to go to nothing answers.
+    // Only Copilot does not say that there is more. The others are waited for, as a busy computer is slow to answer.
+    if (still >= 15 && (terminal.strides || !(down ? now.below : now.above))) return moved !== null ? { list: now, moved, end: true } : null;
+  }
+  return null;
+}
 
 export async function takeItem(list: CliList, index: number, terminal: ListTerminal, wait = pause): Promise<boolean> {
   if (!(await markItem(list, index, terminal, wait))) return false;
-  await terminal.press(switches(list, index) ? "space" : "enter");
+  await terminal.press("enter");
   return true;
+}
+
+/** Shows or hides what is folded. The mark goes back to the model in use when that can be seen. */
+export async function toggleFold(terminal: ListTerminal, wait = pause): Promise<boolean> {
+  const before = terminal.read();
+  const was = foldOf(before?.items[before.current]);
+  if (!was) return false;
+  await terminal.press("enter");
+  for (let i = 0, last = ""; i < 100; i++) {
+    await wait(20);
+    const now = terminal.read();
+    const is = foldOf(now?.items[now.current]);
+    // Taken once it stays, as it can be read while it is being drawn.
+    if (now && is && is !== was && shown(now) === last) {
+      const used = now.items.findIndex((x) => x.used);
+      return used < 0 || markItem(now, used, terminal, wait);
+    }
+    last = now ? shown(now) : "";
+  }
+  return false;
 }
 
 export async function setScale(list: CliList, index: number, terminal: ListTerminal, wait = pause): Promise<boolean> {
@@ -503,6 +570,68 @@ export async function setScale(list: CliList, index: number, terminal: ListTermi
     now = terminal.read();
   }
   return sameList(list, now);
+}
+
+/** How much a model can think, from little to much. Only for telling the direction and the name. */
+const LEVELS = ["inherit", "off", "none", "auto", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+/** How much the marked model thinks now. Null when it says something else there, such as how Fusion routes. */
+export function levelOf(list: CliList | null): string | null {
+  const word = /^(extra high|\S+)(?: effort\b.*)?$/i.exec(list?.adjust ?? "")?.[1].toLowerCase().replace("extra ", "x") ?? "";
+  return LEVELS.includes(word) ? word : null;
+}
+
+/** How often the screen is looked at after a key for a level. */
+const LEVEL_LOOKS = 20;
+/** Goes one level on and tells which one it is then. Null where the key changes nothing. `pace`: the most looks an answer took so far. */
+async function nextLevel(direction: "left" | "right", terminal: ListTerminal, wait: typeof pause, pace = { looks: 0 }): Promise<string | null> {
+  const before = levelOf(terminal.read());
+  if (before === null) return null;
+  await terminal.press(direction);
+  // At an end nothing answers. How long the others took tells how long to wait for that.
+  const most = pace.looks === 0 ? LEVEL_LOOKS : Math.min(LEVEL_LOOKS, Math.max(8, pace.looks * 4));
+  for (let i = 1; i <= most; i++) {
+    await wait(20);
+    const now = levelOf(terminal.read());
+    if (now === null || now === before) continue;
+    pace.looks = Math.max(pace.looks, i);
+    return now;
+  }
+  return null;
+}
+
+/** False when the terminal does not get there. */
+export async function setLevel(level: string, terminal: ListTerminal, wait = pause): Promise<boolean> {
+  for (let i = 0; i < LEVELS.length; i++) {
+    const now = levelOf(terminal.read());
+    if (now === null) return false;
+    if (now === level) return true;
+    if (!(await nextLevel(LEVELS.indexOf(level) > LEVELS.indexOf(now) ? "right" : "left", terminal, wait))) return false;
+  }
+  return levelOf(terminal.read()) === level;
+}
+
+/**
+ * The levels the marked model has. A CLI shows only the one that is set, so this goes to both ends and
+ * back, which changes nothing until the list is saved. omp goes on from the last one to the first. Null
+ * when it was stopped on the way.
+ */
+export async function findLevels(terminal: ListTerminal, stopped: () => boolean, wait = pause): Promise<string[] | null> {
+  const from = levelOf(terminal.read());
+  if (from === null) return null;
+  const found = new Set([from]);
+  let round = false;
+  const pace = { looks: 0 };
+  for (const direction of ["right", "left"] as const) {
+    while (!round && !stopped()) {
+      const now = await nextLevel(direction, terminal, wait, pace);
+      if (now === null) break;
+      // On the way back from the end the ones in between were seen before.
+      round = direction === "right" && found.has(now);
+      found.add(now);
+    }
+  }
+  const back = await setLevel(from, terminal, wait);
+  return back && !stopped() ? LEVELS.filter((l) => found.has(l)) : null;
 }
 
 /** As many choices as have a number key. */
@@ -533,7 +662,27 @@ export async function turnPage(list: CliList, start: number, direction: "up" | "
   // Every step moves the mark by one, so the choice is as far from it as it was, and one more each time.
   const place = (l: CliList, steps: number) => l.current + (next - edge) + (down ? -steps : steps);
   let steps = 0;
-  for (; ; ) {
+  let strode: number | null = null;
+  if (terminal.strides) {
+    for (strode = place(now, 0); !end && beyond(now); ) {
+      const lacks: number = PAGE - (down ? now.items.length - strode : strode + 1);
+      const most = Math.min(lacks, Math.max(1, Math.floor(now.items.length / 2)), down ? strode : now.items.length - 1 - strode);
+      if (most < 1) break;
+      let gone: Awaited<ReturnType<typeof stride>> = await stride(now, most, down, terminal, wait);
+      if (!gone) return null;
+      strode -= gone.moved;
+      now = gone.list;
+      end = gone.end;
+      // Near its ends the list can move further than the mark, so that the next choice is out of sight.
+      while (down ? strode < 0 : strode >= now.items.length) {
+        gone = await stride(now, 1, !down, terminal, wait);
+        if (!gone || gone.end) return null;
+        strode -= gone.moved;
+        now = gone.list;
+        if (down ? strode >= 0 : strode < now.items.length) return { list: now, start: Math.max(0, down ? strode : strode - PAGE + 1), end: false };
+      }
+    }
+  } else for (; ; ) {
     const at = place(now, steps);
     // One step further could take it out of sight.
     if ((down ? now.items.length - at >= PAGE || at <= 0 : at + 1 >= PAGE || at >= now.items.length - 1) || !beyond(now)) break;
@@ -546,28 +695,90 @@ export async function turnPage(list: CliList, start: number, direction: "up" | "
     if (!now || now.title !== list.title) return null;
     steps++;
   }
-  const at = place(now, steps);
+  const at = strode ?? place(now, steps);
   // Nothing new came: this was the last page already.
   if (down ? at >= now.items.length : at < 0) return end || !beyond(now) ? { list: now, start: pageOf(now), end: true } : null;
   return { list: now, start: Math.max(0, down ? at : at - PAGE + 1), end };
 }
 
-/** Writes in the place of what stands there, and sends it once the terminal shows exactly that. */
-export async function writeField(list: CliList, text: string, terminal: ListTerminal & { type: (text: string) => Promise<void> }, wait = pause): Promise<boolean> {
-  const words = text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
-  if (!words || !sameList(list, terminal.read())) return false;
-  await terminal.press("clear");
-  await wait(150);
-  await terminal.type(words);
-  const plain = (s: string) => s.normalize("NFC").replace(/\s+/g, "");
-  for (let i = 0; i < 40; i++) {
-    await wait(50);
-    const now = terminal.read();
-    if (!sameList(list, now) || plain(now!.field ?? "") !== plain(words)) continue;
-    // Codex takes a key right after other text as part of a paste.
-    await wait(300);
-    await terminal.press("enter");
-    return true;
+/**
+ * Goes to both ends of a list and puts it together, so that all of it can be shown at once. Ends on the
+ * choice in use, or where it was. Null when it did not get there.
+ */
+export async function readWhole(terminal: ListTerminal, stopped: () => boolean, wait = pause): Promise<CliList | null> {
+  const title = terminal.read()?.title;
+  // On a busy computer a list can stay half drawn for a moment. What does not fit together then is read again.
+  for (let tries = 0; tries < 3; tries++) {
+    const whole = await readOnce(terminal, stopped, wait);
+    if (whole || stopped()) return whole;
+    await wait(150);
+    if (terminal.read()?.title !== title) return null;
+  }
+  return null;
+}
+
+async function readOnce(terminal: ListTerminal, stopped: () => boolean, wait: typeof pause): Promise<CliList | null> {
+  let first = terminal.read();
+  for (let i = 0, before = ""; i < 20 && first && shown(first) !== before; i++) {
+    before = shown(first);
+    await wait(20);
+    first = terminal.read();
+  }
+  if (!first || first.items.length === 0) return null;
+  let now = first;
+  /** Where the first choice in view stands, counted from the one that was first at the start. */
+  let from = 0;
+  const all = new Map(now.items.map((item, i) => [i, item]));
+  for (const down of [true, false]) {
+    const last = (l: CliList) => l.current === (down ? l.items.length - 1 : 0);
+    for (let end = false, i = 0; !end && !(last(now) && !(down ? now.below : now.above)) && i < 200; i++) {
+      if (stopped()) return null;
+      const gone = await stride(now, Math.max(1, Math.floor(now.items.length / 2)), down, terminal, wait);
+      if (!gone) return null;
+      now = gone.list;
+      from += gone.moved;
+      end = gone.end;
+      now.items.forEach((item, n) => all.set(from + n, item));
+    }
+  }
+  const places = [...all.keys()].sort((a, b) => a - b);
+  const items = places.map((n) => all.get(n)!);
+  // Two of the same name could not be told apart, and none may be missing in between.
+  if (new Set(items.map((i) => i.label)).size !== items.length || places.at(-1)! - places[0] !== items.length - 1) return null;
+  const used = items.findIndex((i) => i.used);
+  const whole: CliList = { ...now, items, current: from + now.current - places[0], above: false, below: false, whole: true };
+  const back = used >= 0 ? used : first.current - places[0];
+  return (await markInWhole(whole, back, terminal, wait)) ? { ...whole, current: back, adjust: terminal.read()?.adjust ?? null } : null;
+}
+
+/** Whether what the terminal shows is a part of the whole list, in the same order. A model that was chosen moves to its start. */
+export function isPartOf(list: CliList, whole: CliList): boolean {
+  const from = whole.items.findIndex((i) => i.label === list.items[0]?.label);
+  return from >= 0 && list.items.every((i, n) => whole.items[from + n]?.label === i.label);
+}
+
+/** Marks a choice of a whole list, also one that the terminal does not show now. False if it does not get there. */
+export async function markInWhole(whole: CliList, index: number, terminal: ListTerminal, wait = pause): Promise<boolean> {
+  const label = (l: CliList | null) => (l && l.title === whole.title ? l.items[l.current]?.label : undefined);
+  const at = whole.items.findIndex((i) => i.label === label(terminal.read()));
+  if (at < 0 || !whole.items[index]) return false;
+  if (at === index) return true;
+  await terminal.press(index > at ? "down" : "up", Math.abs(index - at));
+  for (let i = 0; i < 100; i++) {
+    await wait(20);
+    if (label(terminal.read()) === whole.items[index].label) return true;
   }
   return false;
+}
+
+/**
+ * The page as it is once its first or last choice was marked. Copilot moves its list with the mark, so
+ * other choices can be in view than when the page was turned.
+ */
+export function pageAfterMark(turned: { list: CliList; start: number; end: boolean }, mark: number, now: CliList | null, direction: "up" | "down"): { list: CliList; start: number; mark: number } {
+  const at = now?.items.findIndex((i) => i.label === turned.list.items[mark]?.label) ?? -1;
+  if (!now || at < 0 || sameList(turned.list, now)) return { list: turned.list, start: turned.start, mark };
+  const first = direction === "down" ? at : Math.max(0, at - PAGE + 1);
+  // Nothing comes after the last page, so it is filled up with what stands before it.
+  return { list: now, start: turned.end && direction === "down" ? Math.min(first, Math.max(0, now.items.length - PAGE)) : first, mark: at };
 }
