@@ -8,6 +8,7 @@ import net from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import { agyChat } from "./agy.mjs";
 import { startFakeModels, SUGGESTED } from "./fake-models.mjs";
 
 const [installer, older] = process.argv.slice(2);
@@ -284,7 +285,7 @@ function prepare() {
   const folders = [PROJECT, HOME];
   writeFileSync(join(HOME, ".copilot", "config.json"), JSON.stringify({ trustedFolders: folders, trusted_folders: folders }));
   const agy = join(HOME, ".gemini", "antigravity-cli");
-  writeFileSync(join(agy, "settings.json"), JSON.stringify({ modelProvider: "gemini", toolPermission: "always-proceed", trustedWorkspaces: folders }));
+  writeFileSync(join(agy, "settings.json"), JSON.stringify({ modelProvider: "gemini", toolPermission: "request-review", trustedWorkspaces: folders }));
   writeFileSync(join(agy, "cache", "onboarding.json"), JSON.stringify({ consumerOnboardingComplete: true, enterpriseOnboardingComplete: false, onboardingComplete: true }));
 }
 const seed = () =>
@@ -714,6 +715,21 @@ async function main() {
     await sleep(3500);
     await page.keyboard.press("Escape");
     ok("Esc stops the work", await until(async () => /idle|done/.test(await status(claude)), 8), [await status(claude), await screen(claude)]);
+  }, true);
+
+  await step("Antigravity in the chat", async () => {
+    await show(agy);
+    await agyChat({
+      id: agy, pane, status, screen, models, ok, until, sleep, picture,
+      edit: EDIT,
+      exists: (file) => existsSync(join(PROJECT, file)),
+      copyPicture: async (box) => {
+        ps("Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $i=New-Object Drawing.Bitmap 40,30; [Drawing.Graphics]::FromImage($i).Clear([Drawing.Color]::Tomato); [Windows.Forms.Clipboard]::SetImage($i)");
+        await box.click();
+        await page.keyboard.press("Control+v");
+      },
+    });
+    rmSync(join(PROJECT, "agy-yes.txt"), { force: true });
   }, true);
 
   await step("what a list offers besides its choices", async () => {

@@ -119,7 +119,8 @@ export function startFakeModels(port, log) {
       const path = req.url.split("?")[0];
       const google = /:(stream)?[gG]enerateContent$/.exec(path);
       const tools = (google ? (r.tools ?? []).flatMap((t) => t.functionDeclarations ?? []) : (r.tools ?? [])).map((t) => t.name).join();
-      appendFileSync(log, `${path} [${tools.slice(0, 160)}] ${JSON.stringify(r.messages ?? r.input ?? r.contents ?? "").slice(-1500)}\n`);
+      const pictures = google ? (r.contents ?? []).flatMap((c) => c.parts ?? []).filter((p) => p.inlineData).length : 0;
+      appendFileSync(log, `${path} [${tools.slice(0, 160)}]${pictures ? ` pictures:${pictures}` : ""} ${JSON.stringify(r.messages ?? r.input ?? r.contents ?? "").slice(-1500)}\n`);
       if (google) {
         const events = gemini(r);
         const answer = JSON.stringify(events);
