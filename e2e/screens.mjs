@@ -4032,6 +4032,24 @@ await Promise.all([
     t.ok("a version that was put off says nothing again", (await t.page.locator("[data-update-notice]").count()) === 0);
   }),
 
+  // A task in its own workspace is refused another one, so that is not suggested there.
+  test("team-own-copy", { setup: `localStorage.setItem("reynr.collab.v1", '["p1"]'); window.__demo.own = () => true; window.__demo.files = []; window.__demo.guided = ["s1"]` }, async (t) => {
+    const { page, ok } = t, examples = page.locator("[data-team-examples] button");
+    await t.row("s1").click();
+    await t.button("Team").click();
+    ok("three in the project folder", await until(async () => (await examples.count()) === 3, 5), await examples.count());
+    await page.locator("aside").first().getByRole("button", { name: /^shop: / }).click();
+    const dialog = page.locator(".reynr-overlay .reynr-dialog");
+    await until(() => dialog.getByRole("checkbox", { name: /isolated workspace/ }).isChecked());
+    await dialog.getByRole("button", { name: "Start Task" }).click();
+    await until(async () => (await t.calls("spawn_session")).some((c) => JSON.stringify(c).includes('"/w/task-7"')));
+    const id = JSON.stringify((await t.calls("spawn_session")).at(-1)).match(/"session_?[iI]d":"([^"]+)"/)?.[1];
+    await page.evaluate((id) => window.__demo.guided.push(id), id);
+    await t.button("Team").click();
+    ok("two in a workspace", await until(async () => (await examples.count()) === 2, 6), [id, await examples.allInnerTexts()]);
+    ok("none asks for a workspace", !(await examples.allInnerTexts()).join().includes("isolated"));
+  }),
+
   // Work can be handed over from where it is explained, and the examples go into the message box.
   ...["en", "ko"].map((lang) => test(`team-${lang}`, { lang, setup: `localStorage.setItem("reynr.collab.v1", '["p1"]'); window.__demo.guided = ["s1"]` }, async (t) => {
     const { page, ok } = t, w = (k, e) => (lang === "ko" ? k : e);

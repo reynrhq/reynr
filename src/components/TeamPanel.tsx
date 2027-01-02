@@ -162,7 +162,8 @@ export function TeamPanel({ lang, projectId, sessions, collab, onCollab, onOpenS
             <div data-team-examples className="mt-2">
               <p className="text-zinc-400">{isKo ? "이렇게 시켜 보세요. 누르면 입력칸에 들어갑니다." : "Try one of these. Pressing it puts it into the message box."}</p>
               <ul className="mt-1 -mx-1.5">
-                {examples(lang, other).map((text) => (
+                {/* From its own workspace an agent can't start another one in a workspace, which the last asks for. */}
+                {examples(lang, other).slice(0, agent.worktreePath ? 2 : 3).map((text) => (
                   <li key={text}>
                     <button type="button" onClick={() => onWrite(agent.id, text)} className="w-full px-1.5 py-1.5 rounded-lg text-left text-zinc-200 leading-relaxed hover:bg-zinc-800/60 transition">
                       {text}
