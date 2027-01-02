@@ -29,6 +29,9 @@ describe("lists of the real CLIs", () => {
     // From the first model there is nothing above.
     expect(readList(screens["omp models"].replace("❯ ⬢", "  ⬢").replace("│   fake/fake-1", "│ ❯ fake/fake-1"), "omp")).toMatchObject({ current: 0, above: false, below: true });
     expect(read("omp models right")).toMatchObject({ title: "Models", current: 0, items: [{ label: "on-device" }] });
+    // A long name has only one space behind it.
+    const long = screens["omp models right"].replace("on-device                           4.1k ◫", "Anthropic/claude-haiku-4-5-202510… 200k ◫");
+    expect(readList(long, "omp")?.items[0]).toMatchObject({ label: "Anthropic/claude-haiku-4-5-202510…", note: expect.stringContaining("200k ◫") });
     expect(read("omp roles")?.scale).toMatchObject({ current: 1, steps: expect.arrayContaining(["default", "smol", "slow"]) });
     expect(read("omp roles")?.scale?.set?.slice(0, 2)).toEqual([true, false]);
   });

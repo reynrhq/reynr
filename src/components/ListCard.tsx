@@ -823,6 +823,8 @@ export function ListCard({
             {order.map((i, shown) => {
               const item = view.items[i];
               const on = marks && (going !== null ? item.label === going : i === view.current);
+              // How many there are stands beside the name in omp, too.
+              const count = cli === "omp" && view.title === "Models" && /^\d+(?:\/\d+)?$/.test(item.note);
               return (
                 <li key={i}>
                   <button
@@ -844,8 +846,9 @@ export function ListCard({
                     </span>
                     <span className="min-w-0 flex-1 break-words">
                       {label(i)}
-                      {item.note && <span className="block text-xs leading-5 text-zinc-400">{remote ? (REMOTE_KO[item.note] ?? item.note) : item.note}</span>}
+                      {item.note && !count && <span className="block text-xs leading-5 text-zinc-400">{remote ? (REMOTE_KO[item.note] ?? item.note) : item.note}</span>}
                     </span>
+                    {count && <span data-count className="shrink-0 text-xs leading-6 tabular-nums text-zinc-400">{item.note}</span>}
                     {item.used && <span className="shrink-0 text-xs leading-6 text-zinc-400">{tr(lang, "사용 중", "In use")}</span>}
                   </button>
                 </li>

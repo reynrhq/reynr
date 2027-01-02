@@ -407,7 +407,9 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
       continue;
     }
     if (i === marked[0]) list.current = list.items.length;
-    const found = /^(?:\d+\. +)?(?:\[(.)\] |([•✓]) )?(.*?)( ?[✔✓])?(?:\s{2,}(.*))?$/.exec(line.slice(column))!;
+    // omp leaves one space between a long name and how much the model can hold.
+    const text = cli === "omp" ? line.slice(column).replace(/(\S) (?=\d[\d.]*[km] ◫)/, "$1  ") : line.slice(column);
+    const found = /^(?:\d+\. +)?(?:\[(.)\] |([•✓]) )?(.*?)( ?[✔✓])?(?:\s{2,}(.*))?$/.exec(text)!;
     const fold = cli === "claude" ? FOLD.exec(line.slice(column)) : null;
     if (fold) {
       list.items.push({ label: `${"▸▹▶".includes(fold[1]) ? "▸" : "▾"} ${line.slice(column + fold[0].length).trim()}`, note: "", used: false });

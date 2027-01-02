@@ -1604,6 +1604,27 @@ await Promise.all([
     await page.keyboard.press("Enter");
     ok("and Enter takes it", await until(async () => /^(?:down,down,enter|3)$/.test(await keys())), await keys());
   }),
+  // The providers of omp, as it draws them: how many models stands beside the name, and one that is not set up starts no login.
+  test("list-providers", { setup: `const all = ["✦ Roles             2/16", "⬢ All models          65", "", "● Anthropic           23", "● Web search engines  25", "", "○ Abliteration", "○ ai&"]; let at = 1, open = true; window.__demo.metas[2].command = "omp"; window.__keys = [];
+    const draw = () => { const off = all[at].startsWith("○"), right = off ? [" " + all[at].slice(2) + " · not configured", "", "  " + all[at].slice(2) + " has no credentials configured", "", "  Set A_KEY in your environment", "  ❯ Log in with OAuth (⏎)", "", "  3 models in catalog:"] : [" All available models", " Kind: ◀ all ▶  chat ┆ tiny", " 🔍 >", "", "  a/one      200k ◫  free", "  a/two      200k ◫  free", "", ""];
+      const pad = (s, n) => s + " ".repeat(Math.max(0, n - s.length));
+      return "\\x1b[2J\\x1b[H" + (open ? ["╭─ Models " + "─".repeat(19) + "┬" + "─".repeat(40) + "╮", ...all.map((l, i) => "│" + (l ? pad((i === at ? " ❯ " : "   ") + l, 28) : " " + "─".repeat(26) + " ") + "│" + pad(right[i], right[i].includes("🔍") ? 39 : 40) + "│"), "├" + "─".repeat(28) + "┴" + "─".repeat(40) + "┤", "│ " + pad(off ? "⏎ log in · ↑/↓ providers · ⎋ close" : "⏎/→ models · ↑/↓ providers · ⎋ close", 68) + "│", "╰" + "─".repeat(69) + "╯"].join("\\r\\n") : "╭─ ⬢ One ──╮\\r\\n│          │\\r\\n╰──────────╯"); };
+    window.__demo.screens.s3 = draw();
+    const quick = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = async (c, a, ...r) => { if (c === "write_session" && a.sessionId === "s3") { const by = /[[O]B/.test(a.data) ? 1 : /[[O]A/.test(a.data) ? -1 : 0; if (by) { do at = (at + by + all.length) % all.length; while (!all[at]); } else if (!a.data.startsWith("\\x1b[?")) window.__keys.push(a.data); setTimeout(() => window.__demo.out("s3", draw()), 20); return null; } return quick(c, a, ...r); };` }, async (t) => {
+    const { page, ok } = t;
+    await t.row("s3").click();
+    await page.locator('[data-session-pane="s3"]').getByRole("button", { name: EN.chat, exact: true }).click();
+    const card = page.locator("[data-list-card]"), row = (name) => card.locator("li button").filter({ hasText: name });
+    ok("the providers are in the chat", await until(() => row("Anthropic").isVisible(), 5));
+    const lines = await card.locator("li button").evaluateAll((all) => all.map((b) => { const n = b.querySelector("[data-count]"), r = b.getBoundingClientRect(); return { high: Math.round(r.height), count: n?.textContent ?? "", fromRight: n ? Math.round(r.right - n.getBoundingClientRect().right) : null }; }));
+    ok("how many there are is said for each that says so", lines.map((l) => l.count).join() === "2/16,65,23,25,,", lines);
+    ok("at the right, on the line of the name", lines.every((l) => l.high === lines.at(-1).high && (l.fromRight === null || l.fromRight < 20)), lines);
+    await page.waitForTimeout(700);
+    await row("Abliteration").click();
+    ok("one that is not set up says what it needs", await until(() => card.locator("[data-list-lacks]").isVisible(), 5), await card.innerText());
+    ok("and no login is started", (await page.evaluate(() => window.__keys.join())) === "", await page.evaluate(() => window.__keys));
+    await t.look("list-providers");
+  }),
   // What the terminal offers with a key is a button in the chat. Without it, no conversation could be reached here.
   test("list-offers", { setup: `const rule = "▔".repeat(60); let all = false, open = true;
     const draw = () => "\\x1b[2J\\x1b[H" + (open ? "\\r\\n" + rule + "\\r\\n  Resume session\\r\\n\\r\\n  ⌕ type to search\\r\\n    shop\\r\\n\\r\\n" + (all ? "  ❯ Fix the menu\\r\\n    1 hour ago · main\\r\\n\\r\\n  enter to resume · ctrl+a to only show current repo · ctrl+b to only show\\r\\n  current branch · ctrl+r to rename · esc to close" : "  No sessions in this project yet\\r\\n\\r\\n  ctrl+a to show all projects · ctrl+b to only show current branch · esc to\\r\\n  close") : "\\r\\n" + "─".repeat(60) + "\\r\\n❯ \\r\\n" + "─".repeat(60));
