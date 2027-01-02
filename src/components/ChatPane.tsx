@@ -4,10 +4,12 @@ import { Composer, writeMessage } from "./Composer";
 import { LineIcon, StatusMark } from "./Icons";
 import { canTakeBack, takeWaiting } from "../lib/waitingMessages";
 import { forkArgs } from "../lib/forkAt";
+import { openPlaceMenu, urlMenu, type OpenFile } from "../lib/places";
 import { promptSession } from "../lib/tauri";
 import { endPictures, smallPicture } from "../lib/pictures";
 import { ChatFind } from "./ChatFind";
 import { PictureView } from "./PictureView";
+import type { FolderState } from "./TaskFacts";
 import { isFindKey } from "../lib/shortcuts";
 import { CopyButton, Markdown } from "./Markdown";
 import { cliName } from "../lib/clis";
@@ -26,7 +28,7 @@ import { readQuestion } from "../lib/cliQuestion";
 import { isStartQuestion, useCliList } from "../lib/useCliList";
 import { forgetPlace, keepPlace, wayBack } from "../lib/chatPlace";
 import { sendNow } from "../lib/sendNow";
-import { awayConversation, isSaid, placed, resultText, stoppedText, useCommandNotes, watchCommand, type CommandNote } from "../lib/commandNotes";
+import { awayConversation, isSaid, placed, remoteAddress, resultText, stoppedText, useCommandNotes, watchCommand, type CommandNote } from "../lib/commandNotes";
 import { isEmpty } from "../lib/renew";
 import { noteTakenBack, withoutTakenBack } from "../lib/takenBack";
 import { whyStopped } from "../lib/failure";
@@ -57,6 +59,8 @@ export interface ChatPaneProps {
   sessionId: string;
   cli: ReplyCli;
   cwd: string;
+  project: string | null;
+  git: FolderState | null;
   status: AgentStatus;
   statusMessage?: string;
   /** An agent is changing this folder. */
@@ -74,7 +78,7 @@ export interface ChatPaneProps {
   onShowTerminal: () => void;
   onRenew: () => void;
   onOpenChange: (path: string, checkpoint: CheckpointCompare) => void;
-  onOpenFile: (path: string, line?: number) => void;
+  onOpenFile: OpenFile;
   /** Files were put back. */
   onChanged: () => void;
   /** Opens a new task with the conversation up to a message, or an empty one. `back` counts the messages after it. */
@@ -103,6 +107,8 @@ export default function ChatPane({
   sessionId,
   cli,
   cwd,
+  project,
+  git,
   status,
   statusMessage,
   agentBusy,
@@ -122,7 +128,7 @@ export default function ChatPane({
 }: ChatPaneProps) {
   const openFileRef = useRef(onOpenFile);
   openFileRef.current = onOpenFile;
-  const places = useMemo(() => ({ dir: cwd, open: (path: string, line?: number) => openFileRef.current(path, line) }), [cwd]);
+  const places = useMemo(() => ({ dir: cwd, open: ((...to) => openFileRef.current(...to)) as OpenFile }), [cwd]);
   const replies = useConversation({ sessionId, cli, cwd, status }, true, REFRESH_MS);
   const recorded = replies?.turns ?? [];
   const turns = withoutTakenBack(sessionId, recorded);
@@ -822,6 +828,9 @@ export default function ChatPane({
         sessionId={sessionId}
         cli={cli}
         cwd={cwd}
+        project={project}
+        git={git}
+        conversation={replies?.id ?? null}
         earlier={earlier}
         status={status}
         asked={[...pending.map((m) => m.text), ...(latest ? [latest.prompt] : [])]}
@@ -1043,6 +1052,11 @@ function CommandNotes({ lang, cli, notes, onShowTerminal, onBring }: { lang: UiL
           : n.silent
             ? tr(lang, "명령을 보냈습니다. 결과는 터미널에서 볼 수 있습니다.", "Sent. The result is in the terminal.")
             : resultText(lang, n)}
+        {remoteAddress(n.result) && (
+          <button type="button" data-remote-address onClick={(e) => openPlaceMenu(e, remoteAddress(n.result)!, urlMenu(lang, remoteAddress(n.result)!))} className="ml-1.5 text-left text-zinc-200 underline underline-offset-2 break-all">
+            {remoteAddress(n.result)}
+          </button>
+        )}
         {n.silent && (
           <button type="button" onClick={onShowTerminal} className="ml-2 text-zinc-200 hover:underline">
             {tr(lang, "터미널 보기", "Show the terminal")}

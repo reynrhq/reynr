@@ -657,7 +657,7 @@ pub fn handle(
                         "reynr:worktree-needs-first-commit" => "An isolated workspace needs a first commit in the repository.".to_string(),
                         _ => e,
                     })?;
-                (made.path.clone(), Some(made.path), Some(made.branch))
+                (made.folder, Some(made.path), Some(made.branch))
             } else {
                 (me.cwd.clone(), me.worktree_path.clone(), me.worktree_branch.clone())
             };

@@ -34,7 +34,8 @@ Run Claude Code, Codex, Copilot and omp side by side, in their real terminals or
 - **Work goes on when you close the window.** After a reboot, reopen interrupted tasks in the same folders.
 - **Subscription usage.** See how much of each plan you have used, as Claude Code, Codex, Copilot and omp report it.
 - **Get a project from GitHub.** Paste the address of a repository and start working in it, with the Git login you already have.
-- **Isolated workspaces.** Give a task its own branch and folder, with your `.env` files copied in.
+- **Isolated workspaces.** Each new AI task gets its own branch and folder, with your `.env` files copied in. Turn it off when you start a task.
+- **Up to eight panes.** Tasks of different projects and quick questions next to each other.
 - **Preview.** See your `localhost` page beside the agent and point at what to change.
 
 Korean and English, seven colour themes, and [keyboard shortcuts](https://reynr.dev/docs/shortcuts/) you can change. The [docs](https://reynr.dev/docs/) cover the rest.

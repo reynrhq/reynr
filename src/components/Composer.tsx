@@ -2,6 +2,7 @@ import { focusChoices } from "../lib/useChoiceKeys";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronIcon, LineIcon } from "./Icons";
 import { PictureView } from "./PictureView";
+import { TaskMeter, TaskPlace, type FolderState } from "./TaskFacts";
 import { insertPaths, pathInMessage, takePaths, writeInMessage } from "../lib/drop";
 import { openMenuAbove } from "../lib/contextMenu";
 import { bestFiles, mentionAt, type Mention } from "../lib/mention";
@@ -18,10 +19,14 @@ import { clearPutBack, onlyCommandRuns, stopAgent } from "../lib/stopAgent";
 import { isMacOS, isWindows, listProjectFiles, mayBeStarting, oldDaemonMessage, pickPaths, promptSession, readPicture, savePastedPicture, searchProjectFiles, shownModel, writeSession, type AgentStatus, type FileEntry } from "../lib/tauri";
 import { canTakeFirst, startScreen } from "../lib/startScreen";
 import { useSlashMenu } from "../lib/useSlashMenu";
-import { listIsOpen, screenLines, suggestionOf, terminalText, type ReplyCli } from "../lib/terminalText";
+import { listIsOpen, quietFor, screenLines, suggestionOf, terminalText, type ReplyCli } from "../lib/terminalText";
 import { leaveList } from "../lib/commandNotes";
 import { SlashList } from "./SlashList";
 import { noteSent } from "../lib/undone";
+
+/** How long after the last change of the screen it is still looked at often, and how seldom after that. */
+const SETTLED_MS = 4000;
+const REST_MS = 10_000;
 
 /** Unsent text of each session, kept while the terminal is shown. */
 const drafts = new Map<string, string>();
@@ -59,6 +64,11 @@ export interface ComposerProps {
   cli: ReplyCli;
   /** Where the agent works. */
   cwd: string;
+  /** The name of the project it belongs to. */
+  project: string | null;
+  git: FolderState | null;
+  /** The conversation that the chat shows. */
+  conversation: string | null;
   /** What was sent before in this conversation, the last one first. */
   earlier: string[];
   status: AgentStatus;
@@ -99,6 +109,9 @@ export function Composer({
   sessionId,
   cli,
   cwd,
+  project,
+  git,
+  conversation,
   earlier,
   status,
   asked,
@@ -526,9 +539,13 @@ export function Composer({
   useEffect(() => {
     if (!inFront || off) return;
     let stale = false;
+    let lookedAt = 0;
     const look = async () => {
+      // A screen that stands still says the same again. Claude Code writes the model down a moment after it drew.
+      if (quietFor(sessionId) > SETTLED_MS && Date.now() - lookedAt < REST_MS) return;
       // While a list or a question is open its lines stand where these do.
       if (document.hidden || asksNow()) return;
+      lookedAt = Date.now();
       const now = cliState(screenLines(sessionId), cli);
       if (cli === "claude") now.model = (await shownModel(sessionId).catch(() => null)) ?? now.model;
       // Copilot leaves out how much it thinks where it has no room for that.
@@ -833,7 +850,8 @@ export function Composer({
               <ChevronIcon open className="w-2.5 h-2.5 shrink-0" />
             </button>
           )}
-          <span className="flex-1" />
+          <TaskPlace lang={lang} cwd={cwd} project={project} known={git} status={status} front={inFront} />
+          <TaskMeter lang={lang} sessionId={sessionId} cli={cli} cwd={cwd} conversation={conversation} status={status} front={inFront} />
           {suggestion && (
             <button
               type="button"

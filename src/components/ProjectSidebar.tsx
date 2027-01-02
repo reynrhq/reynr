@@ -18,18 +18,26 @@ import {
 } from "../lib/sessions";
 import type { UiLanguage } from "../lib/settings";
 import { FinishUpdate } from "./FinishUpdate";
+import { UpdateNotice } from "./UpdateNotice";
+import type { UpdateInfo } from "../lib/update";
 import { revealLabel, revealPath, type DetectedCli, type SessionMeta } from "../lib/tauri";
 
 export interface ProjectSidebarProps {
   lang?: UiLanguage;
   width?: number;
   projects: Project[];
+  /** Those whose folder is gone. */
+  missing: ReadonlySet<string>;
+  onFindFolder: (projectId: string) => void;
+  updateInfo: UpdateInfo | null;
+  onUpdate: () => void;
   activeProjectId: string | null;
   sessions: TerminalSession[];
   interrupted: SessionMeta[];
   nextWaitingShortcut: string;
   activeSessionId: string | null;
-  secondarySessionId: string | null;
+  /** The ids of all tasks on screen, one in each line. */
+  shownIds: string;
   clis: DetectedCli[];
   newTaskShortcut: string;
   notificationsEnabled: boolean;
@@ -38,6 +46,7 @@ export interface ProjectSidebarProps {
   /** Changes when a task finished, which is when the figures move. */
   usageRefresh: number;
   onOpenSettings: () => void;
+  onOpenUsage: () => void;
   /** The tasks still run in the version from before an update. */
   outdated: boolean;
   onRenew: () => void;
@@ -71,18 +80,23 @@ export function ProjectSidebar({
   lang = "ko",
   width = 256,
   projects,
+  missing,
+  onFindFolder,
+  updateInfo,
+  onUpdate,
   activeProjectId,
   sessions,
   interrupted,
   nextWaitingShortcut,
   activeSessionId,
-  secondarySessionId,
+  shownIds,
   clis,
   newTaskShortcut,
   notificationsEnabled,
   onToggleNotifications,
   showUsage,
   usageRefresh,
+  onOpenUsage,
   onOpenSettings,
   outdated,
   onRenew,
@@ -189,7 +203,8 @@ export function ProjectSidebar({
   ];
 
   const projectMenu = (p: Project): MenuEntry[] => [
-    { label: isKo ? "새 작업" : "New task", keys: p.id === activeProjectId ? newTaskShortcut : undefined, onSelect: () => onOpenNewSession(p.id) },
+    ...(missing.has(p.id) ? ([{ label: tr(lang, "폴더 다시 찾기…", "Find the folder…"), onSelect: () => onFindFolder(p.id) }, "line"] satisfies MenuEntry[]) : []),
+    { label: isKo ? "새 작업" : "New task", disabled: missing.has(p.id), keys: p.id === activeProjectId ? newTaskShortcut : undefined, onSelect: () => onOpenNewSession(p.id) },
     { label: isKo ? "새 창으로 열기" : "Open in new window", onSelect: () => onOpenProjectWindow(p.id, p.name) },
     "line",
     { label: revealLabel(lang), onSelect: () => void revealPath(p.path).catch(() => {}) },
@@ -233,7 +248,7 @@ export function ProjectSidebar({
         className={`group relative select-none rounded-lg transition ${drag?.id === s.id ? "opacity-40" : ""} ${
           s.id === activeSessionId
             ? "bg-raised"
-            : s.id === secondarySessionId
+            : shownIds.split("\n").includes(s.id)
               ? "bg-raised/50"
               : "hover:bg-raised/50"
         }`}
@@ -540,7 +555,9 @@ export function ProjectSidebar({
                       </button>
                       <div className="min-w-0 flex flex-col">
                         <span className="text-[13px] font-medium truncate">{proj.name}</span>
-                        {proj.branch && (
+                        {missing.has(proj.id) ? (
+                          <span className="text-[11px] text-amber-300 leading-tight">{tr(lang, "폴더를 찾을 수 없음", "Folder is missing")}</span>
+                        ) : proj.branch && (
                           <span
                             className="text-[11px] text-zinc-500 break-all leading-tight"
                             title={proj.branch}
@@ -625,8 +642,12 @@ export function ProjectSidebar({
         )}
       </div>
 
-      {outdated && !later && <FinishUpdate lang={lang} onRenew={onRenew} onLater={() => setLater(true)} />}
-      {showUsage && <UsageMeter lang={lang} refresh={usageRefresh} copilots={sessions.filter((s) => replyCli(s.command) === "copilot").map((s) => s.id)} />}
+      {outdated && !later ? (
+        <FinishUpdate lang={lang} onRenew={onRenew} onLater={() => setLater(true)} />
+      ) : (
+        updateInfo && <UpdateNotice lang={lang} info={updateInfo} onUpdate={onUpdate} />
+      )}
+      {showUsage && <UsageMeter lang={lang} refresh={usageRefresh} onOpen={onOpenUsage} copilots={sessions.filter((s) => replyCli(s.command) === "copilot").map((s) => s.id)} />}
       <div className="px-1.5 py-1 flex items-center gap-0.5 shrink-0">
         <button type="button" onClick={onOpenSettings} className="reynr-icon-btn flex-1 !justify-start">
           <LineIcon name="sliders" />

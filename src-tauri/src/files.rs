@@ -1,6 +1,7 @@
 use crate::cli::{resolve_command, resolved_path};
 use serde::Serialize;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -136,6 +137,47 @@ fn read_project_file_sync(project_dir: String, rel_path: String) -> Result<FileP
         content,
         truncated,
     })
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OutsideDocument {
+    pub content: String,
+    pub truncated: bool,
+}
+
+/// A document the user pressed that is not in the project. An agent wrote its path, so nothing but
+/// Markdown is read, also when a link by such a name leads to something else. It is never written.
+fn read_outside_document_sync(path: &str) -> Result<OutsideDocument, String> {
+    let named = Path::new(path);
+    // Asking for "\\server\file" would contact that server.
+    if !named.is_absolute() || path.starts_with("\\\\") || path.starts_with("//") {
+        return Err("reynr:path-not-found".to_string());
+    }
+    let real = fs::canonicalize(named).map_err(|_| "reynr:path-not-found".to_string())?;
+    let is_document = |p: &Path| p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["md", "markdown", "mdx"].contains(&e.to_ascii_lowercase().as_str()));
+    if !is_document(named) || !is_document(&real) {
+        return Err("reynr:not-a-document".to_string());
+    }
+    if !real.is_file() {
+        return Err("reynr:not-a-file".to_string());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(&real)
+        .and_then(|f| f.take(MAX_READ_BYTES as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|e| format!("reynr:file-read-failed: {e}"))?;
+    if bytes[..bytes.len().min(4096)].contains(&0) {
+        return Err("reynr:binary-file".to_string());
+    }
+    let truncated = bytes.len() > MAX_READ_BYTES;
+    bytes.truncate(MAX_READ_BYTES);
+    Ok(OutsideDocument { content: String::from_utf8_lossy(&bytes).into_owned(), truncated })
+}
+
+#[tauri::command]
+pub async fn read_outside_document(path: String) -> Result<OutsideDocument, String> {
+    tauri::async_runtime::spawn_blocking(move || read_outside_document_sync(&path))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
 }
 
 /// Changes whenever the file is written; None when it does not exist.
@@ -651,6 +693,34 @@ mod tests {
             assert!(save_picture_in(&dir, bad).is_err(), "{bad}");
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shows_only_documents_from_outside_the_project() {
+        let dir = std::env::temp_dir().join(format!("reynr-outside-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(dir.join("folder.md")).unwrap();
+        let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        fs::write(at("보고서.MD"), "# 결과").unwrap();
+        fs::write(at("secret.txt"), "key").unwrap();
+        fs::write(at("program.md"), b"\x7fELF\0\0").unwrap();
+        fs::write(at("long.md"), "a".repeat(MAX_READ_BYTES + 5)).unwrap();
+        assert_eq!(read_outside_document_sync(&at("보고서.MD")).unwrap().content, "# 결과");
+        let long = read_outside_document_sync(&at("long.md")).unwrap();
+        assert_eq!((long.content.len(), long.truncated), (MAX_READ_BYTES, true));
+        let refused = |name: &str| read_outside_document_sync(name).unwrap_err();
+        assert_eq!(refused(&at("secret.txt")), "reynr:not-a-document");
+        assert_eq!(refused(&at("program.md")), "reynr:binary-file");
+        assert_eq!(refused(&at("folder.md")), "reynr:not-a-file");
+        assert_eq!(refused(&at("none.md")), "reynr:path-not-found");
+        assert_eq!(refused("notes.md"), "reynr:path-not-found");
+        assert_eq!(refused("//server/share/a.md"), "reynr:path-not-found");
+        assert_eq!(refused("\\\\server\\share\\a.md"), "reynr:path-not-found");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(at("secret.txt"), at("link.md")).unwrap();
+            assert_eq!(refused(&at("link.md")), "reynr:not-a-document");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

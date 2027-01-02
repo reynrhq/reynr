@@ -169,6 +169,8 @@ async function stopOmpHelpers(sessionId: string): Promise<number> {
  * its box when it had not begun to answer: left there, the next message would be added to it.
  */
 export async function stopAgent(sessionId: string, cli: ReplyCli, asked: string[]): Promise<string | null> {
+  // It says that it works a moment before the message leaves its box, and ignores the key until then.
+  for (let i = 0; i < 20 && putBack(sessionId, cli, asked) !== undefined; i++) await wait(50);
   // Its key could answer a question that has just appeared.
   const screen = terminalText(sessionId);
   if (readQuestion(screen, cli)) return null;

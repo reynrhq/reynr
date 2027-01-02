@@ -20,6 +20,4 @@ export function useStackedSplit(area: RefObject<HTMLElement | null>, key: string
     watch.observe(el);
     return () => watch.disconnect();
   }, [area, key]);
-  /** The next split of this project is a new one. */
-  return (project: string) => void told.current.delete(project);
 }

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { GitAsk, useGitRun } from "./GitActions";
 import { ChevronIcon, LineIcon } from "./Icons";
-import { branchChoices, type Choice } from "../lib/gitActions";
+import { branchChoices, branchNote, lookAtRemote, type Choice } from "../lib/gitActions";
 import { tr } from "../lib/i18n";
 import type { UiLanguage } from "../lib/settings";
 import { getGitBranches, type GitBranch, type GitBranches } from "../lib/tauri";
@@ -10,6 +10,8 @@ import { useDialog } from "../lib/useDialog";
 /** So many of each kind are drawn. The search finds the others. */
 const SHOWN = 60;
 const DONE_MS = 15_000;
+/** On the way to the menu at the side the pointer passes other branches. Only then they wait. */
+const PASSING_MS = 120;
 const WIDTH = 300;
 const SIDE_WIDTH = 230;
 
@@ -33,16 +35,29 @@ export function BranchMenu({ lang, root, branch, changedCount, agentBusy, onChan
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<GitBranches | null>(null);
+  const [look, setLook] = useState<"looking" | "failed" | null>(null);
   const rootRef = useRef(root);
   rootRef.current = root;
 
   const load = async () => {
     try {
       const next = await getGitBranches(root);
-      if (rootRef.current === root) setData(next);
+      if (rootRef.current !== root) return;
+      setData(next);
+      if (!next.sync.remote) return;
     } catch (err) {
       if (rootRef.current === root) setError(String(err));
+      return;
     }
+    const looking = lookAtRemote(root);
+    if (!looking) return;
+    setLook("looking");
+    const failed = await looking.then(() => false, () => true);
+    if (rootRef.current !== root) return;
+    setLook(failed ? "failed" : null);
+    if (failed) return;
+    const next = await getGitBranches(root).catch(() => null);
+    if (next && rootRef.current === root) setData(next);
   };
   const act = async (run: () => Promise<void>) => {
     setBusy(true);
@@ -60,6 +75,7 @@ export function BranchMenu({ lang, root, branch, changedCount, agentBusy, onChan
     setOpen(false);
     setError(null);
     setData(null);
+    setLook(null);
   }, [root]);
   const { last, setLast } = git;
   useEffect(() => {
@@ -105,6 +121,7 @@ export function BranchMenu({ lang, root, branch, changedCount, agentBusy, onChan
           at={place}
           data={data}
           failed={error}
+          look={look}
           why={why}
           stopped={!!doing}
           changedCount={changedCount}
@@ -149,6 +166,8 @@ interface PanelProps {
   at: { left: number; top: number };
   data: GitBranches | null;
   failed: string | null;
+  /** New branches are being looked for on the remote, or could not be. */
+  look: "looking" | "failed" | null;
   why: string | null;
   stopped: boolean;
   changedCount: number;
@@ -160,7 +179,7 @@ interface PanelProps {
   onChoice: (choice: Choice) => void;
 }
 
-function Panel({ lang, at, data, failed, why, stopped, changedCount, onClose, onUpdate, onPush, onCommit, onConflict, onChoice }: PanelProps) {
+function Panel({ lang, at, data, failed, look, why, stopped, changedCount, onClose, onUpdate, onPush, onCommit, onConflict, onChoice }: PanelProps) {
   const overlay = useDialog(true, onClose);
   const list = useRef<HTMLDivElement>(null);
   const side = useRef<HTMLDivElement>(null);
@@ -168,6 +187,13 @@ function Panel({ lang, at, data, failed, why, stopped, changedCount, onClose, on
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<{ branch: GitBranch; top: number } | null>(null);
   useEffect(() => setPicked(null), [query]);
+  const pointing = useRef<{ row: Element | null; timer: number }>({ row: null, timer: 0 });
+  const pointer = useRef({ x: 0, y: 0 });
+  const stopPointing = () => {
+    window.clearTimeout(pointing.current.timer);
+    pointing.current = { row: null, timer: 0 };
+  };
+  useEffect(() => stopPointing, []);
 
   const words = query.trim().toLowerCase();
   const fits = (text: string) => text.toLowerCase().includes(words);
@@ -215,6 +241,27 @@ function Panel({ lang, at, data, failed, why, stopped, changedCount, onClose, on
     if (box === list.current && now === 0 && by < 0) return search.current?.focus();
     all[now < 0 ? (by > 0 ? 0 : all.length - 1) : (now + by + all.length) % all.length]?.focus();
   };
+  /** Only when the pointer moves: rows also come under it by typing or scrolling. */
+  const point = (e: React.PointerEvent) => {
+    if (e.pointerType === "touch") return;
+    const right = e.clientX - pointer.current.x, down = Math.abs(e.clientY - pointer.current.y);
+    pointer.current = { x: e.clientX, y: e.clientY };
+    const row = (e.target as Element).closest<HTMLElement>("button");
+    const toTheSide = picked !== null && right > 0 && right * 2 > down;
+    // Still on its way: it has not stopped at this one.
+    if (!row || (row === pointing.current.row && !(toTheSide && pointing.current.timer))) return;
+    stopPointing();
+    const open = () => {
+      pointing.current.timer = 0;
+      const b = data?.branches.find((x) => x.name === row.dataset.branch && x.kind === row.dataset.kind);
+      if (b) openSide(b, row, false);
+      else setPicked(null);
+    };
+    pointing.current = { row, timer: toTheSide ? window.setTimeout(open, PASSING_MS) : 0 };
+    if (!toTheSide) open();
+  };
+  const isPicked = (b: GitBranch) => picked?.branch.name === b.name && picked.branch.kind === b.kind;
+  const note = picked && data ? branchNote(picked.branch, data, lang) : null;
   const choices = picked && data ? branchChoices(picked.branch, data, lang) : [];
   const sideLeft = at.left + WIDTH + 6 + SIDE_WIDTH + 8 <= window.innerWidth ? at.left + WIDTH + 6 : Math.max(8, window.innerWidth - SIDE_WIDTH - 8);
   const openSide = (b: GitBranch, row: HTMLElement, enter: boolean) => {
@@ -223,7 +270,7 @@ function Panel({ lang, at, data, failed, why, stopped, changedCount, onClose, on
   };
   // It is as high as what can be done, and stays inside the window.
   const sideRows = choices.reduce((n, g) => n + g.length, 0);
-  const sideTop = Math.max(8, Math.min(picked?.top ?? 0, window.innerHeight - sideRows * 30 - choices.length * 12 - 16));
+  const sideTop = Math.max(8, Math.min(picked?.top ?? 0, window.innerHeight - sideRows * 30 - choices.length * 12 - (note ? 44 : 0) - 16));
 
   const row = (b: GitBranch): ReactNode => {
     const here = b.kind === "branch" && b.name === current;
@@ -233,16 +280,20 @@ function Panel({ lang, at, data, failed, why, stopped, changedCount, onClose, on
         type="button"
         role="menuitem"
         data-branch={b.name}
+        data-kind={b.kind}
         aria-haspopup="menu"
-        aria-expanded={picked?.branch === b}
+        aria-expanded={isPicked(b)}
         title={b.name}
-        onClick={(e) => openSide(b, e.currentTarget, true)}
+        onClick={(e) => {
+          stopPointing();
+          openSide(b, e.currentTarget, true);
+        }}
         onKeyDown={(e) => {
           if (e.key !== "ArrowRight") return;
           e.preventDefault();
           openSide(b, e.currentTarget, true);
         }}
-        className={picked?.branch === b ? "bg-zinc-800" : ""}
+        className={isPicked(b) ? "bg-zinc-800" : ""}
       >
         <span className="min-w-0 flex items-center gap-2">
           <LineIcon name={here ? "check" : "branch"} className={`w-3.5 h-3.5 shrink-0 ${here ? "text-blue-300" : "text-zinc-500"}`} />
@@ -272,7 +323,12 @@ function Panel({ lang, at, data, failed, why, stopped, changedCount, onClose, on
         aria-label={tr(lang, "브랜치와 Git 작업", "Branches and Git actions")}
         style={{ left: Math.min(at.left, window.innerWidth - WIDTH - 8), top: at.top, width: WIDTH, maxHeight: `calc(100vh - ${at.top + 8}px)` }}
         className="reynr-popover reynr-menu"
-        onScroll={() => setPicked(null)}
+        onPointerMove={point}
+        onPointerLeave={stopPointing}
+        onScroll={() => {
+          stopPointing();
+          setPicked(null);
+        }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return;
           if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -311,6 +367,11 @@ function Panel({ lang, at, data, failed, why, stopped, changedCount, onClose, on
           <>
             {group(tr(lang, "내 브랜치", "Local branches"), groups.branch)}
             {group(tr(lang, "원격 브랜치", "Remote branches"), groups.remote)}
+            {look && !words && (
+              <p data-branch-look className="px-2.5 py-1 text-xs text-zinc-500">
+                {look === "looking" ? tr(lang, "원격의 새 브랜치를 확인하는 중…", "Looking for new branches on the remote…") : tr(lang, "원격을 확인하지 못했습니다. 업데이트를 누르면 이유가 나옵니다.", "The remote could not be reached. Update says why.")}
+              </p>
+            )}
             {words && todo.length + groups.branch.length + groups.remote.length === 0 && <p className="px-2.5 py-1.5 text-xs text-zinc-500">{tr(lang, "찾은 것이 없습니다", "Nothing found")}</p>}
           </>
         )}
@@ -322,7 +383,7 @@ function Panel({ lang, at, data, failed, why, stopped, changedCount, onClose, on
           aria-label={picked.branch.name}
           data-branch-side
           style={{ left: sideLeft, top: sideTop, width: SIDE_WIDTH, minWidth: 0 }}
-          className="reynr-popover reynr-menu"
+          className="reynr-popover reynr-menu animate-none!"
           onKeyDown={(e) => {
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
@@ -334,6 +395,7 @@ function Panel({ lang, at, data, failed, why, stopped, changedCount, onClose, on
             }
           }}
         >
+          {note && <p className="px-2.5 py-1 text-xs text-zinc-500 leading-relaxed">{note}</p>}
           {choices.map((g, i) => (
             <div key={i} role="group">
               {i > 0 && <div role="separator" className="reynr-menu-line" />}

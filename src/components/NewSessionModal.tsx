@@ -6,7 +6,8 @@ import type { CustomPreset } from "../lib/presets";
 import type { Project } from "../lib/projects";
 import { modelArgs, roleSummary, type Role } from "../lib/roles";
 import type { UiLanguage } from "../lib/settings";
-import type { DetectedCli } from "../lib/tauri";
+import type { TerminalSession } from "../lib/sessions";
+import { canHaveWorktree, getGitStatus, type DetectedCli } from "../lib/tauri";
 import { useDialog } from "../lib/useDialog";
 
 export interface PresetLaunchSpec {
@@ -18,6 +19,10 @@ export interface LaunchOptions {
   isolated?: boolean;
   taskName?: string;
   copyEnv?: boolean;
+  /** Start in the folder of this task, also when that is a workspace of its own. */
+  beside?: Pick<TerminalSession, "cwd" | "worktreePath" | "worktreeBranch">;
+  /** The empty pane it was started from. */
+  pane?: number;
   modelArgs?: string[];
 }
 
@@ -25,6 +30,8 @@ export interface NewSessionModalProps {
   lang?: UiLanguage;
   open: boolean;
   project: Project | null;
+  /** The one to start with, when it was chosen before. */
+  tool?: string | null;
   clis: DetectedCli[];
   customPresets?: CustomPreset[];
   /** Those that can start now. */
@@ -48,6 +55,7 @@ export function NewSessionModal({
   lang = "ko",
   open,
   project,
+  tool = null,
   clis,
   customClis,
   customPresets = [],
@@ -63,7 +71,10 @@ export function NewSessionModal({
   const isKo = lang === "ko";
   const [selectedSingle, setSelectedSingle] = useState<string>("claude");
   const [devCommand, setDevCommand] = useState("npm run dev");
-  const [isolated, setIsolated] = useState(false);
+  /** Null until the user chooses: agents get a workspace, terminals stay in the folder. */
+  const [wantsOwn, setWantsOwn] = useState<boolean | null>(null);
+  /** Whether a workspace can be made, and how many changes it would not have. Null while that is looked up. */
+  const [room, setRoom] = useState<{ can: boolean; changes: number } | null>(null);
   const [taskName, setTaskName] = useState("");
   const [copyEnv, setCopyEnv] = useState(true);
   const [addingPreset, setAddingPreset] = useState(false);
@@ -77,23 +88,36 @@ export function NewSessionModal({
 
   useEffect(() => {
     if (!open) return;
-    setSelectedSingle(firstInstalled ?? "shell");
-  }, [open, firstInstalled]);
+    setSelectedSingle(tool ?? firstInstalled ?? "shell");
+  }, [open, tool, firstInstalled]);
 
   // Choices for one task do not carry over to the next.
   useEffect(() => {
     if (!open) return;
-    setIsolated(false);
+    setWantsOwn(null);
     setTaskName("");
   }, [open]);
+  const path = project?.path ?? null;
+  useEffect(() => {
+    setRoom(null);
+    if (!open || !path) return;
+    let gone = false;
+    void Promise.all([canHaveWorktree(path).catch(() => false), getGitStatus(path).then((s) => s.files.length, () => 0)]).then(
+      ([can, changes]) => !gone && setRoom({ can, changes })
+    );
+    return () => {
+      gone = true;
+    };
+  }, [open, path]);
 
   const checking = clis.length === 0;
   const overlay = useDialog(open && project !== null, onClose);
 
   if (!open || !project) return null;
 
+  const isolated = Boolean(room?.can) && (wantsOwn ?? selectedSingle !== "shell");
   const launchOpts = (): LaunchOptions | undefined =>
-    isolated && project.isGitRepo
+    isolated
       ? { isolated: true, taskName: taskName.trim() || undefined, copyEnv }
       : undefined;
 
@@ -232,7 +256,7 @@ export function NewSessionModal({
             )}
           </div>
 
-          {project.isGitRepo && (
+          {room?.can && (
             <div className="px-2.5 space-y-2.5">
               <label className="flex items-start justify-between gap-3 cursor-pointer">
                 <span>
@@ -241,19 +265,26 @@ export function NewSessionModal({
                   </span>
                   <span className="block mt-0.5 text-xs text-zinc-400">
                     {isKo
-                      ? "별도 브랜치에서 작업해 다른 에이전트와 파일이 겹치지 않습니다."
-                      : "Works on its own branch, so files never clash with other agents."}
+                      ? "별도 브랜치와 폴더에서 일해 다른 작업과 파일이 겹치지 않습니다. 끝나면 병합하기를 누릅니다."
+                      : "Works on its own branch and folder, so files never clash with other tasks. Press Merge when it is done."}
                   </span>
                 </span>
                 <input
                   type="checkbox"
                   checked={isolated}
-                  onChange={(e) => setIsolated(e.target.checked)}
+                  onChange={(e) => setWantsOwn(e.target.checked)}
                   className="w-4 h-4 mt-0.5 accent-blue-500 shrink-0"
                 />
               </label>
               {isolated && (
                 <>
+                  {room.changes > 0 && (
+                    <p role="status" className="text-xs text-amber-300 leading-relaxed">
+                      {isKo
+                        ? `커밋하지 않은 파일 ${room.changes}개의 변경은 이 작업에 보이지 않습니다. 필요하면 먼저 커밋하거나 위 선택을 끄세요.`
+                        : `Uncommitted changes (files: ${room.changes}) are not visible to this task. If it needs them, commit first or turn this off.`}
+                    </p>
+                  )}
                   <input
                     type="text"
                     value={taskName}
@@ -280,7 +311,7 @@ export function NewSessionModal({
           )}
 
           <div className="px-2.5 pt-4 border-t border-hairline space-y-2">
-            <div className="text-xs text-zinc-400">{isKo ? "나란히 열기" : "Open side by side"}</div>
+            <div className="text-xs text-zinc-400">{isKo ? "나란히 열기 (프로젝트 폴더에서)" : "Open side by side (in the project folder)"}</div>
             <div className="flex items-center gap-2">
               <span className="shrink-0 text-[13px] text-zinc-200">
                 {claude?.installed ? "Claude Code" : isKo ? "셸" : "Shell"} +
@@ -476,7 +507,7 @@ export function NewSessionModal({
           <button type="button" onClick={onClose} className="reynr-btn">
             {isKo ? "취소" : "Cancel"}
           </button>
-          <button type="button" onClick={handleLaunchSelectedSingle} className="reynr-btn-primary">
+          <button type="button" onClick={handleLaunchSelectedSingle} disabled={room === null} className="reynr-btn-primary">
             {isKo ? "작업 시작" : "Start Task"}
           </button>
         </div>

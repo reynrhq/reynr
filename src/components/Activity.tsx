@@ -277,7 +277,7 @@ export function ActivityStrip({ lang, sessionId, cli, cwd, status, visible, answ
         e.stopPropagation();
         close();
       }}
-      className={`reynr-activity shrink-0 pb-1.5 text-zinc-300 ${answers ? "px-7" : "px-2"} ${answers && !someAlive ? "invisible" : ""}`}
+      className={`reynr-activity shrink-0 pb-1.5 text-zinc-300 ${answers ? "px-7" : "px-2"} ${answers && !someAlive ? "reynr-activity-hidden invisible" : ""}`}
     >
       {/* As wide as the box to write in, when that is above it. */}
       <div className={`relative ${answers ? "max-w-[720px] mx-auto" : ""}`}>
@@ -324,7 +324,7 @@ export function ActivityStrip({ lang, sessionId, cli, cwd, status, visible, answ
           </div>
         </section>
       )}
-      {(busy || someAlive) && helpers.length > 0 && (
+      {(someAlive || (busy && !answers)) && helpers.length > 0 && (
         <div className="flex gap-1.5 pb-1 overflow-x-auto [scrollbar-width:none]">
           {helpers.map((h) => (
             <HelperCard

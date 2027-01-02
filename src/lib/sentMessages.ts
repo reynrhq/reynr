@@ -53,13 +53,13 @@ export function keepSent(sessionId: string, sent: SentMessage[]): void {
   else localStorage.removeItem(KEY);
 }
 
-const PICTURE = "\u{fffc}";
+export const PICTURE = "\u{fffc}";
 /**
  * The same whichever way it is written. macOS writes the Hangul of file names in parts (NFD), and the CLIs
  * record it whole. A picture is sent as its path, and recorded as `[Image #1]` by Claude Code, as that with
  * an `<image>` before it by Codex, and as `[image: name.png]` by Copilot.
  */
-const plain = (text: string) =>
+export const plainMessage = (text: string) =>
   partsOfMessage(text.normalize("NFC").replace(/<image\b[^>]*>|<\/image>/g, " "))
     .map((p) => (p.picture ? PICTURE : p.text.replace(/\[Image #\d+\]|\[image: [^\]\n]+\]/g, PICTURE)))
     .join("")
@@ -71,14 +71,14 @@ const CLOCK_MS = 2000;
 export function stillPending(all: SentMessage[], turns: Pick<ReplyTurn, "prompt" | "at" | "aside">[]): SentMessage[] {
   // omp answers these beside the conversation, before those that wait for the agent.
   const asides = turns.filter((t) => t.aside);
-  const sent = all.filter((m) => !asides.some((t) => plain(t.prompt) === plain(m.text).replace(/^(?:\/btw|\?) */, "? ") && Date.parse(t.at ?? "") > m.at - CLOCK_MS));
+  const sent = all.filter((m) => !asides.some((t) => plainMessage(t.prompt) === plainMessage(m.text).replace(/^(?:\/btw|\?) */, "? ") && Date.parse(t.at ?? "") > m.at - CLOCK_MS));
   const last = turns[turns.length - 1]?.at ?? null;
   const since = (m: SentMessage) => turns.slice(turns.findIndex((t) => t.at === m.after) + 1).filter((t) => !t.aside);
   // A turn is used up by the messages it was made of: the next one can have the same words, or just a picture too.
-  const left = new Map(turns.map((t) => [t, plain(t.prompt)]));
+  const left = new Map(turns.map((t) => [t, plainMessage(t.prompt)]));
   const found = new Map<SentMessage, (typeof turns)[number] | undefined>();
   for (const m of sent) {
-    const words = plain(m.text);
+    const words = plainMessage(m.text);
     const turn = since(m).find((t) => left.get(t)!.includes(words));
     if (turn) left.set(turn, left.get(turn)!.replace(words, () => ""));
     found.set(m, turn);
@@ -94,7 +94,7 @@ export function stillPending(all: SentMessage[], turns: Pick<ReplyTurn, "prompt"
     const others = new Set(before.map(turnOf));
     // Copilot makes one turn of those that wait together.
     const rest = (t: Pick<ReplyTurn, "prompt">) =>
-      before.filter((b) => turnOf(b) === t).reduce((left, b) => left.replace(plain(b.text), () => ""), plain(t.prompt));
-    return since(m).every((t) => others.has(t) && !rest(t).includes(plain(m.text)));
+      before.filter((b) => turnOf(b) === t).reduce((left, b) => left.replace(plainMessage(b.text), () => ""), plainMessage(t.prompt));
+    return since(m).every((t) => others.has(t) && !rest(t).includes(plainMessage(m.text)));
   });
 }

@@ -171,14 +171,18 @@ fn git_status_sync(project_dir: String) -> Result<GitStatusSummary, String> {
         return Err(format!("Project directory does not exist: {project_dir}"));
     }
 
-    if !is_git_repo(dir) {
+    // Asked every few seconds, so as few programs as possible are started. Status paths are relative to the
+    // repository root; the project may be a folder inside it.
+    let place = run_git(dir, &["rev-parse", "--is-inside-work-tree", "--show-prefix"]).ok().filter(|o| o.status.success());
+    let place = place.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let Some(prefix) = place.strip_prefix("true").map(|rest| rest.trim_matches(['\r', '\n']).to_string()) else {
         return Ok(GitStatusSummary {
             is_repo: false,
             branch: None,
             files: Vec::new(),
             large: Vec::new(),
         });
-    }
+    };
 
     let branch = run_git(dir, &["symbolic-ref", "--short", "HEAD"])
         .ok()
@@ -187,13 +191,11 @@ fn git_status_sync(project_dir: String) -> Result<GitStatusSummary, String> {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let (numstat, against_head) = parse_numstat(dir);
-    // Status paths are relative to the repository root; the project may be a folder inside it.
-    let prefix = run_git(dir, &["rev-parse", "--show-prefix"])
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim_end_matches(['\r', '\n']).to_string())
-        .unwrap_or_default();
     // Use default `-unormal` (not `-uall`) so large untracked directories do not stall git.
     let status_out = run_git(dir, &["status", "--porcelain", "-z", "--no-renames", "--", "."])?;
+    // New files have no lines to compare.
+    let followed = nul_fields(&status_out.stdout).iter().any(|entry| !entry.starts_with("??"));
+    let (numstat, against_head) = if followed { parse_numstat(dir) } else { (HashMap::new(), true) };
 
     let mut files = Vec::new();
     let mut large = Vec::new();
@@ -887,7 +889,10 @@ pub async fn git_undelete_checkpoint(
 
 #[derive(Debug, Clone, Serialize)]
 pub struct GitWorktreeInfo {
+    /// The top of the workspace.
     pub path: String,
+    /// The same place in it as the project has in its repository. Most projects are a repository of their own.
+    pub folder: String,
     pub branch: String,
     pub name: String,
     pub copied_env_files: Vec<String>,
@@ -955,22 +960,83 @@ fn sanitize_worktree_slug(raw: &str) -> String {
     }
 }
 
+/// Where the project lies in its repository, such as `apps/web`. Empty at the top.
+fn place_in_repo(dir: &Path) -> String {
+    run_git(dir, &["rev-parse", "--show-prefix"])
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim_end_matches(['\r', '\n', '/']).to_string())
+        .unwrap_or_default()
+}
+
+/// Whether the last commit has the project, so that a workspace made from it has it too.
+fn can_have_worktree(dir: &Path) -> Result<(), String> {
+    if !dir.is_dir() || !is_git_repo(dir) {
+        return Err("reynr:worktree-needs-git-repo".to_string());
+    }
+    let tree = format!("HEAD:{}", place_in_repo(dir));
+    match run_git(dir, &["rev-parse", "--verify", "--quiet", &tree]) {
+        Ok(out) if out.status.success() => Ok(()),
+        _ => Err("reynr:worktree-needs-first-commit".to_string()),
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct WorktreeLeft {
+    /// It holds work that the project does not have yet.
+    unmerged: bool,
+    /// Files that Git does not follow, so that no backup has them. Those copied from the project are not in here.
+    ignored: Vec<String>,
+}
+
+fn git_worktree_left_sync(project_dir: String, worktree_path: String) -> Result<WorktreeLeft, String> {
+    let (dir, wt_dir) = (Path::new(&project_dir), Path::new(&worktree_path));
+    if !dir.is_dir() || !wt_dir.join(".git").exists() {
+        return Err("reynr:worktree-not-found".to_string());
+    }
+    let out = run_git(wt_dir, &["status", "--porcelain", "-z", "--ignored", "--no-renames"])?;
+    if !out.status.success() {
+        return Err(git_error(&out));
+    }
+    let place = place_in_repo(dir);
+    let same = |path: &str| {
+        let own = Path::new(path).strip_prefix(&place).unwrap_or(Path::new(path));
+        matches!((fs::read(dir.join(own)), fs::read(wt_dir.join(path))), (Ok(a), Ok(b)) if a == b)
+    };
+    let ignored = nul_fields(&out.stdout)
+        .iter()
+        .filter_map(|entry| entry.strip_prefix("!! "))
+        .filter(|path| !same(path))
+        .map(str::to_string)
+        .collect();
+    Ok(WorktreeLeft { unmerged: has_unmerged_work(dir, wt_dir), ignored })
+}
+
+#[tauri::command]
+pub async fn git_worktree_left(project_dir: String, worktree_path: String) -> Result<WorktreeLeft, String> {
+    tauri::async_runtime::spawn_blocking(move || git_worktree_left_sync(project_dir, worktree_path))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn git_can_have_worktree(project_dir: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || can_have_worktree(Path::new(&project_dir)).is_ok())
+        .await
+        .map_err(|e| format!("Task join error: {e}"))
+}
+
 pub(crate) fn git_create_worktree_sync(
     project_dir: String,
     task_name: Option<String>,
     copy_env: bool,
 ) -> Result<GitWorktreeInfo, String> {
     let dir = Path::new(&project_dir);
-    if !dir.is_dir() || !is_git_repo(dir) {
-        return Err("reynr:worktree-needs-git-repo".to_string());
-    }
-    // Worktree requires at least one commit (HEAD).
-    if !run_git(dir, &["rev-parse", "--verify", "HEAD"])
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-    {
-        return Err("reynr:worktree-needs-first-commit".to_string());
-    }
+    can_have_worktree(dir)?;
+    let place = place_in_repo(dir);
+    // Next to the repository. Next to a project inside one it would be a new folder in the repository.
+    let depth = Path::new(&place).components().count();
+    let dir = dir.ancestors().nth(depth).unwrap_or(dir);
 
     let base_slug = sanitize_worktree_slug(task_name.as_deref().unwrap_or(""));
     let suffix = SystemTime::now()
@@ -995,14 +1061,16 @@ pub(crate) fn git_create_worktree_sync(
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
 
+    let folder = if place.is_empty() { wt_path.clone() } else { wt_path.join(&place) };
     let copied_env_files = if copy_env {
-        copy_root_env_files(dir, &wt_path)
+        copy_root_env_files(Path::new(&project_dir), &folder)
     } else {
         Vec::new()
     };
 
     Ok(GitWorktreeInfo {
         path: wt_path_str,
+        folder: folder.to_string_lossy().into_owned(),
         branch,
         name: base_slug,
         copied_env_files,
@@ -1159,6 +1227,23 @@ pub async fn git_merge_worktree(
     })
     .await
     .map_err(|e| format!("Task join error: {e}"))?
+}
+
+/// Each workspace has the path of its project written down, which is wrong once that was moved.
+fn git_repair_worktrees_sync(project_dir: String) -> Result<(), String> {
+    let dir = Path::new(&project_dir);
+    if !is_git_repo(dir) {
+        return Ok(());
+    }
+    let out = run_git(dir, &["worktree", "repair"])?;
+    if out.status.success() { Ok(()) } else { Err(git_error(&out)) }
+}
+
+#[tauri::command]
+pub async fn git_repair_worktrees(project_dir: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || git_repair_worktrees_sync(project_dir))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
 }
 
 #[tauri::command]
@@ -1746,6 +1831,32 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_works_again_after_its_project_was_moved() {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("reynr-moved-test-{nanos}"));
+        let repo = root.join("shop");
+        fs::create_dir_all(&repo).unwrap();
+        git_init_repo_sync(repo.to_string_lossy().into_owned()).unwrap();
+        fs::write(repo.join("a.txt"), "a\n").unwrap();
+        run_git(&repo, &["add", "-A"]).unwrap();
+        let who = ["-c", "user.name=Test", "-c", "user.email=test@reynr.local"];
+        assert!(run_git(&repo, &[&who[..], &["commit", "-m", "first"]].concat()).unwrap().status.success());
+        let wt = git_create_worktree_sync(repo.to_string_lossy().into_owned(), None, false).unwrap();
+        let works = || run_git(Path::new(&wt.path), &["status"]).unwrap().status.success();
+        assert!(works());
+
+        let moved = root.join("store");
+        fs::rename(&repo, &moved).unwrap();
+        assert!(!works(), "the workspace has lost its project");
+        git_repair_worktrees_sync(moved.to_string_lossy().into_owned()).unwrap();
+        assert!(works());
+
+        // A folder without Git has nothing to repair.
+        git_repair_worktrees_sync(root.to_string_lossy().into_owned()).unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn creates_merges_and_removes_worktree_safely() {
         let root = std::env::temp_dir().join(format!(
             "reynr-wt-test-{}",
@@ -1813,6 +1924,54 @@ mod tests {
         });
         assert!(kept);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A project that is a folder of a larger repository gets its own folder in the workspace.
+    #[test]
+    fn a_worktree_of_a_folder_in_a_repository() {
+        let root = std::env::temp_dir().join(format!("reynr-wt-sub-{}", uuid::Uuid::new_v4().simple()));
+        let repo = root.join("mono");
+        let app = repo.join("apps/web");
+        fs::create_dir_all(&app).unwrap();
+        let text = |p: &Path| p.to_string_lossy().into_owned();
+        assert!(can_have_worktree(&app).is_err(), "no repository");
+        git_init_repo_sync(text(&repo)).expect("init");
+        fs::write(repo.join(".gitignore"), ".env\n*.db\n").unwrap();
+        fs::write(repo.join("top.txt"), "top\n").unwrap();
+        let commit = |what: &str| {
+            run_git(&repo, &["add", "-A"]).unwrap();
+            let who = ["-c", "user.name=Test", "-c", "user.email=test@reynr.local", "commit", "-qm", what];
+            assert!(run_git(&repo, &who).unwrap().status.success());
+        };
+        commit("without the project");
+        fs::write(app.join("index.js"), "1\n").unwrap();
+        assert!(can_have_worktree(&app).is_err(), "the last commit does not have the project");
+        commit("with it");
+        fs::write(app.join(".env"), "PORT=1\n").unwrap();
+
+        let wt = git_create_worktree_sync(text(&app), Some("a".into()), true).unwrap();
+        let (top, folder) = (Path::new(&wt.path), Path::new(&wt.folder));
+        assert_eq!(folder, top.join("apps/web"));
+        assert!(folder.join("index.js").exists() && folder.join(".env").exists());
+        let status = run_git(&repo, &["status", "--porcelain"]).unwrap();
+        assert!(status.stdout.is_empty(), "nothing new in the repository: {}", String::from_utf8_lossy(&status.stdout));
+
+        let left = || git_worktree_left_sync(text(&app), wt.path.clone()).unwrap();
+        assert!(!left().unmerged && left().ignored.is_empty(), "the copied file is not lost: {:?}", left());
+        fs::write(folder.join("data.db"), "rows").unwrap();
+        fs::write(folder.join(".env"), "PORT=2\n").unwrap();
+        let mut ignored = left().ignored;
+        ignored.sort();
+        assert_eq!(ignored, ["apps/web/.env", "apps/web/data.db"]);
+        fs::write(folder.join("index.js"), "2\n").unwrap();
+        assert!(left().unmerged);
+
+        git_merge_worktree_sync(text(&app), wt.path.clone(), wt.branch.clone()).unwrap();
+        assert_eq!(fs::read_to_string(app.join("index.js")).unwrap(), "2\n");
+        assert!(!left().unmerged);
+        git_remove_worktree_sync(text(&app), wt.path.clone(), wt.branch.clone()).unwrap();
+        assert!(!top.exists());
         let _ = fs::remove_dir_all(&root);
     }
 }

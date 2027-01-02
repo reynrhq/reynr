@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { awayConversation, otherFolder, placed, resultOf, resultText } from "../commandNotes";
+import { awayConversation, otherFolder, placed, remoteAddress, resultOf, resultText } from "../commandNotes";
 import { commandAtEnter } from "../slashMenu";
 
 describe("the result of a command", () => {
@@ -24,6 +24,17 @@ describe("the result of a command", () => {
     // The same again is new too, and what was there before is not.
     expect(resultOf([...said, ...said, ...foot], [...said, ...foot], "claude", "/remote-control")).toBe(text);
     expect(resultOf([...said, ...foot], [...said, ...foot], "claude", "/clear")).toBeNull();
+  });
+  it("is that remote control is on, which has no mark, and its address", () => {
+    const foot = ["────", "❯", "────"];
+    const on = ["❯ /remote-control", "", "  /remote-control is active · Continue here, on your phone, or at", "  https://claude.ai/code/session_01H1", "  BmaM", ""];
+    const result = resultOf([...on, ...foot], foot, "claude", "/remote-control");
+    expect(remoteAddress(result)).toBe("https://claude.ai/code/session_01H1BmaM");
+    expect(resultText("ko", { command: "/remote-control", result })).toMatch(/^원격 연결을 켰습니다/);
+    // Pressed again it opens a menu. What stood there before is not said again.
+    expect(resultOf([...on, "❯ /remote-control", "", ...foot], [...on, ...foot], "claude", "/remote-control")).toBeNull();
+    expect(resultText("ko", { command: "/remote-control", result: resultOf([...on, "❯ /remote-control", "  ⎿  Remote Control disconnected.", ...foot], [...on, ...foot], "claude", "/remote-control") })).toBe("원격 연결을 끊었습니다.");
+    expect(remoteAddress("/remote-control needs a Claude subscription.")).toBeNull();
   });
   it("is the new line of Codex, also when the same was there before", () => {
     const before = ["• An answer", "• Model changed to a"];

@@ -36,7 +36,12 @@ export interface CliList {
   actions: ListAction[];
   /** What it can do only in the terminal. */
   terminalOnly: TerminalHint[];
+  /** The marked provider of omp can't be used yet: it wants a login or a key. */
+  lacks?: "login" | "key";
 }
+
+/** A provider of omp without a login or a key. Enter on it can start a login. */
+export const isUnset = (list: CliList, index: number): boolean => list.title === "Models" && /^○ /.test(list.items[index]?.label ?? "");
 type Page = Omit<CliList, "actions" | "terminalOnly">;
 
 /** A line drawn between groups of choices. */
@@ -215,14 +220,23 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
   let bar = "";
   /** The models of omp are in the right of two panes. Without a bar beside them all are shown. */
   let right = false;
+  let unset: { lacks: "login" | "key"; said: string } | null = null;
   if (middle > 0) {
     from.title = "Models";
     rows = rows.filter((l) => !/^├/.test(l));
-    const side = rows.some((l) => /^\s*❯/.test(l.slice(middle + 1))) ? 1 : 0;
+    // A name in Chinese is wider than it has letters, so the left one ends at its edge and not at a place.
+    // A provider that is not set up has a mark of its own at the right, before its login.
+    const side = !rows.some((l) => /^│ ❯/.test(l)) && rows.some((l) => /^\s*❯/.test(l.slice(middle + 1))) ? 1 : 0;
+    if (side === 0 && rows.some((l) => /^│ ❯ ○ /.test(l))) {
+      const beside = rows.map((l) => (l.split("│")[2] ?? "").trim());
+      const catalog = beside.findIndex((l) => /^\d+ models? in catalog/.test(l));
+      const login = beside.some((l) => /^❯ Log in\b/.test(l));
+      unset = { lacks: login ? "login" : "key", said: beside.slice(1, catalog < 0 ? undefined : catalog).filter((l) => l && !/^❯/.test(l)).join("\n") };
+    }
     right = side === 1;
     // The icons of omp can move the edge by one, so that two lines stand there.
     if (side) bar = rows.map((l) => /([█│])\s*│+$/.exec(l.slice(middle + 1))?.[1] ?? " ").join("").trim();
-    rows = rows.map((l) => (side ? l.slice(middle + 1).replace(/\s*[█│]?\s*│+$/, "") : l.slice(1, middle)).trimEnd());
+    rows = rows.map((l) => (side ? l.slice(middle + 1).replace(/\s*[█│]?\s*│+$/, "") : (l.split("│")[1] ?? "")).trimEnd());
   }
   // The conversations of omp have the bar inside the frame.
   if (cli === "omp" && middle < 0 && rows.some((l) => /█\s*│$/.test(l))) {
@@ -276,7 +290,7 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
     scale: null,
     adjust: null,
     keys: {
-      enter: /(?:\benter(?:\/space)?|⏎)\s+(?:to\s+)?(?:select|save|confirm|apply|resume|open|continue|choose|view|default|models|assign)|⏎\/→ models/i.test(keys),
+      enter: unset !== null || /(?:\benter(?:\/space)?|⏎)\s+(?:to\s+)?(?:select|save|confirm|apply|resume|open|continue|choose|view|default|models|assign)|⏎\/→ (?:models|roles)/i.test(keys),
       session: /\bs (?:to use this session only|session)\b/.test(keys),
       save: /\benter (?:(?:to )?save|default)\b/.test(keys),
     },
@@ -393,7 +407,9 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
       continue;
     }
     if (i === marked[0]) list.current = list.items.length;
-    const found = /^(?:\d+\. +)?(?:\[(.)\] |([•✓]) )?(.*?)( ?[✔✓])?(?:\s{2,}(.*))?$/.exec(line.slice(column))!;
+    // omp leaves one space between a long name and how much the model can hold.
+    const text = cli === "omp" ? line.slice(column).replace(/(\S) (?=\d[\d.]*[km] ◫)/, "$1  ") : line.slice(column);
+    const found = /^(?:\d+\. +)?(?:\[(.)\] |([•✓]) )?(.*?)( ?[✔✓])?(?:\s{2,}(.*))?$/.exec(text)!;
     const fold = cli === "claude" ? FOLD.exec(line.slice(column)) : null;
     if (fold) {
       list.items.push({ label: `${"▸▹▶".includes(fold[1]) ? "▸" : "▾"} ${line.slice(column + fold[0].length).trim()}`, note: "", used: false });
@@ -426,6 +442,7 @@ function readPage(screen: string, cli: ReplyCli): Page | null {
   const after = body.slice(last + 1).map((l) => l.trim());
   list.adjust = after.map((l) => /^(?:\S )?(.+?)\s+←\/→ to adjust$/.exec(l)?.[1]).find(Boolean) ?? chosen;
   if (middle < 0) list.after = below(body.slice(last + 1));
+  else if (unset) [list.lacks, list.after] = [unset.lacks, unset.said || undefined];
   // Below its models omp says what the marked one is used for.
   else if (list.title === "Models" && list.items[0]?.label !== "✦ Roles" && list.items[list.current] && lines.slice(from.start, footer).some((l) => /│\s+● default\b/.test(l))) list.items[list.current].used = true;
   return list;
@@ -634,6 +651,23 @@ export async function findLevels(terminal: ListTerminal, stopped: () => boolean,
   return back && !stopped() ? LEVELS.filter((l) => found.has(l)) : null;
 }
 
+/**
+ * What the terminal shows once it is drawn. omp draws its providers in two parts, and a list that is half
+ * drawn has one of them twice or lacks another.
+ */
+async function drawn(terminal: ListTerminal, wait: typeof pause): Promise<CliList | null> {
+  let last: string | null = null;
+  for (let i = 0, same = 0; i < 100; i++) {
+    const now = terminal.read();
+    const is = now && new Set(now.items.map((x) => x.label)).size === now.items.length ? shown(now) : null;
+    same = is !== null && is === last ? same + 1 : 0;
+    if (same >= 3) return now;
+    last = is;
+    await wait(20);
+  }
+  return null;
+}
+
 /** As many choices as have a number key. */
 export const PAGE = 9;
 
@@ -656,7 +690,7 @@ export async function turnPage(list: CliList, start: number, direction: "up" | "
 
   const edge = down ? count - 1 : 0;
   if (!(await markItem(list, edge, terminal, wait))) return null;
-  let now = terminal.read();
+  let now = list.title === "Models" ? await drawn(terminal, wait) : terminal.read();
   if (!now) return null;
   let end = false;
   // Every step moves the mark by one, so the choice is as far from it as it was, and one more each time.
@@ -691,8 +725,15 @@ export async function turnPage(list: CliList, start: number, direction: "up" | "
       end = true;
       break;
     }
-    now = terminal.read();
+    now = list.title === "Models" ? await drawn(terminal, wait) : terminal.read();
     if (!now || now.title !== list.title) return null;
+    // After its last provider omp goes on with the first, and says nowhere that it was the last.
+    if (down && now.title === "Models" && now.current === 0 && now.items[0].label === "✦ Roles") {
+      if (!(await step(terminal, "up", (l) => shown(l) === shown(before), wait))) return null;
+      now = before;
+      end = true;
+      break;
+    }
     steps++;
   }
   const at = strode ?? place(now, steps);

@@ -155,11 +155,16 @@ async function newTask(label, isolated = null) {
   await side().getByRole("button", { name: /^데모 앱: / }).click();
   const dialog = page.locator(".reynr-overlay .reynr-dialog");
   await dialog.getByRole("radio", { name: label }).click();
+  // The button waits until it is known whether the task can have its own workspace, which agents get otherwise.
+  const start = dialog.locator(".reynr-btn-primary").last();
+  await until(() => start.isEnabled(), 10);
+  const own = dialog.getByRole("checkbox", { name: /독립 작업 공간/ });
+  if (isolated === null && (await own.count())) await own.uncheck();
   if (isolated !== null) {
-    await dialog.getByRole("checkbox").first().check();
+    await own.check();
     await dialog.getByPlaceholder(/작업 이름/).fill(isolated);
   }
-  await dialog.locator(".reynr-btn-primary").last().click();
+  await start.click();
   await until(async () => !(await dialog.count()), 5);
   // Agents open as a chat. These tests type in the terminal, except the one about the chat.
   const terminal = page.getByRole("button", { name: "터미널", exact: true }).filter({ visible: true }).last();

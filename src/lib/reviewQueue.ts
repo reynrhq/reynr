@@ -11,8 +11,9 @@ export interface PendingWork {
   files: number;
 }
 
-export function sessionRoot(s: Pick<TerminalSession, "cwd" | "worktreePath">): string {
-  return s.worktreePath ?? s.cwd;
+/** Also in a workspace: a project inside a repository has its own folder there. */
+export function sessionRoot(s: Pick<TerminalSession, "cwd">): string {
+  return s.cwd;
 }
 
 export function pendingWork(

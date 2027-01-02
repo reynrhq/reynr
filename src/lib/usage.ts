@@ -26,6 +26,9 @@ export async function readUsage(): Promise<CliUsage[]> {
   return invoke<CliUsage[]>("read_usage");
 }
 
+/** From here on a limit is near. */
+export const HIGH = 80;
+
 const PLAN_KEY = "reynr.copilotPlan.v1";
 const MONTH = 43_200;
 

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronIcon, LineIcon } from "./Icons";
-import { findLevels, foldOf, isPartOf, levelOf, markItem, PAGE, pageOf, setLevel, setScale, takeItem, toggleFold, trustedFolder, markInWhole, readWhole, pageAfterMark, turnPage, type CliList, type ListKey } from "../lib/cliList";
+import { findLevels, foldOf, isPartOf, isUnset, levelOf, markItem, PAGE, pageOf, setLevel, setScale, takeItem, toggleFold, trustedFolder, markInWhole, readWhole, pageAfterMark, turnPage, type CliList, type ListKey } from "../lib/cliList";
 import { closeList, escKey, leaveList } from "../lib/commandNotes";
 import { levelName } from "../lib/cliState";
 import { keepLevels, keepList, knownFor, knownLevels, knownList, noteUsed } from "../lib/knownModels";
@@ -28,7 +28,9 @@ const TITLES: Record<string, string> = {
   "Resume Session (current folder)": "이어서 할 대화",
   "Resume Session (all projects)": "이어서 할 대화",
   "Working directory · resume": "어느 폴더에서 이어 할까요?",
+  "Remote Control": "원격 연결이 켜져 있습니다",
 };
+const REMOTE_KO: Record<string, string> = { "Disconnect this session": "이 대화의 연결 끊기", "Show QR code": "QR 코드 보기", "Scan with your phone to open this session": "휴대폰으로 찍으면 이 대화가 열립니다. 코드는 터미널에 나옵니다", Continue: "그대로 두기" };
 const STEPS: Record<string, string> = { low: "낮음", medium: "보통", high: "높음", xhigh: "더 높음", max: "최대" };
 
 /** What fits beside a model: its version or its price. All of it is in the hint. */
@@ -541,6 +543,8 @@ export function ListCard({
   const choose = (i: number) => {
     if (justTurned()) return;
     if (foldOf(view.items[i])) return turnFold(i);
+    // Enter would start a login in the browser. What is missing is said, and the login is left to the terminal.
+    if (cli === "omp" && isUnset(list, i)) return act(() => markItem(list, i, terminal), false);
     if (!view.whole || !marks) return act(async () => (view.whole ? (await mark(i)) && (await press("enter")()) : marks ? markItem(list, i, terminal) : takeItem(list, i, terminal)), !marks);
     if (going !== null) return goTo(view.items[i].label, false);
     if (busy) return;
@@ -612,8 +616,10 @@ export function ListCard({
   });
   const folder = start ? trustedFolder(list) : null;
   const trust = folder !== null;
+  const remote = list.title === "Remote Control" && lang === "ko";
   const label = (i: number): string => {
     const text = view.items[i].label;
+    if (remote) return REMOTE_KO[text] ?? text;
     if (foldOf(view.items[i])) return text === "▸ More models" ? tr(lang, "모델 더 보기", "More models") : text.slice(2);
     if (!trust || lang !== "ko") return text;
     if (cli === "copilot") return /remember/.test(text) ? "네, 앞으로도 믿습니다" : /^Yes\b/.test(text) ? "네, 이번에만 믿습니다" : "아니요";
@@ -646,6 +652,8 @@ export function ListCard({
         `${cli === "codex" ? "Codex" : "Claude Code"}가 이 폴더의 파일을 읽고, 고치고, 실행할 수 있게 됩니다. 직접 만들었거나 아는 폴더일 때만 고르세요.`,
         `${cli === "codex" ? "Codex" : "Claude Code"} will be able to read, edit and run the files in this folder. Only choose this for a folder you made or know.`
       )
+    : remote
+    ? list.about.replace(/^This session is available in the Claude mobile app and at\s+(\S+?)\.?$/, "휴대폰의 Claude 앱이나 이 주소에서 이어 갈 수 있습니다.\n$1")
     : list.about;
   // omp goes back to its models after this, where nothing is left to do.
   async function assign() {
@@ -815,6 +823,8 @@ export function ListCard({
             {order.map((i, shown) => {
               const item = view.items[i];
               const on = marks && (going !== null ? item.label === going : i === view.current);
+              // How many there are stands beside the name in omp, too.
+              const count = cli === "omp" && view.title === "Models" && /^\d+(?:\/\d+)?$/.test(item.note);
               return (
                 <li key={i}>
                   <button
@@ -836,8 +846,9 @@ export function ListCard({
                     </span>
                     <span className="min-w-0 flex-1 break-words">
                       {label(i)}
-                      {item.note && <span className="block text-xs leading-5 text-zinc-400">{item.note}</span>}
+                      {item.note && !count && <span className="block text-xs leading-5 text-zinc-400">{remote ? (REMOTE_KO[item.note] ?? item.note) : item.note}</span>}
                     </span>
+                    {count && <span data-count className="shrink-0 text-xs leading-6 tabular-nums text-zinc-400">{item.note}</span>}
                     {item.used && <span className="shrink-0 text-xs leading-6 text-zinc-400">{tr(lang, "사용 중", "In use")}</span>}
                   </button>
                 </li>
@@ -880,6 +891,13 @@ export function ListCard({
         {list.after && (
           <p data-list-after className="px-2.5 pt-1 pb-1.5 max-h-32 overflow-y-auto text-xs leading-5 text-zinc-400 whitespace-pre-line break-words">
             {list.after}
+          </p>
+        )}
+        {list.lacks && (
+          <p data-list-lacks className="px-2.5 pb-1.5 text-xs leading-5 text-zinc-300">
+            {list.lacks === "login"
+              ? tr(lang, "아직 로그인하지 않은 회사입니다. 로그인하려면 터미널에서 보기를 누르고 터미널에서 Enter를 누르세요.", "You are not logged in to this provider. To log in, press Open the terminal, then Enter there.")
+              : tr(lang, "API 키가 있어야 쓸 수 있습니다. 키는 omp에서 설정합니다.", "This provider needs an API key. It is set up in omp.")}
           </p>
         )}
         {saves && (
