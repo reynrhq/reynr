@@ -69,6 +69,7 @@ export function modelArgs({ cli, model, effort }: Pick<Role, "cli" | "model" | "
   if (cli === "claude") return [...args, "--effort", effort];
   if (cli === "omp") return [...args, "--thinking", effort];
   if (cli === "copilot") return [...args, "--reasoning-effort", effort];
+  if (cli === "agy") return [...args, "--effort", effort];
   return [...args, "-c", `model_reasoning_effort=${effort}`];
 }
 

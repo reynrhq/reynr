@@ -26,6 +26,7 @@ import { QuestionCard } from "./QuestionCard";
 import { isForChat, opensInChat } from "../lib/chatLists";
 import { readQuestion } from "../lib/cliQuestion";
 import { isStartQuestion, useCliList } from "../lib/useCliList";
+import { useStoppedEarly } from "../lib/useStoppedEarly";
 import { forgetPlace, keepPlace, wayBack } from "../lib/chatPlace";
 import { sendNow } from "../lib/sendNow";
 import { awayConversation, isSaid, placed, remoteAddress, resultText, stoppedText, useCommandNotes, watchCommand, type CommandNote } from "../lib/commandNotes";
@@ -142,6 +143,7 @@ export default function ChatPane({
   const [listDone, setListDone] = useState(0);
   const isNew = fresh || (!!replies && isEmpty(replies));
   const working = status === "working" || status === "blocked";
+  const stoppedEarly = useStoppedEarly(sessionId, cli, !working);
   /** When it was seen to come to rest. The record of a stopped turn gets its end a moment later. */
   const [restedAt, setRestedAt] = useState<number | null>(null);
   const [wasWorking, setWasWorking] = useState(working);
@@ -676,11 +678,11 @@ export default function ChatPane({
                         <p className="text-xs text-zinc-500">{tr(lang, "답변을 멈추고 아래 지시로 이어졌습니다", "Stopped here to go on with the message below")}</p>
                       )
                     : !turn.waits &&
-                      (current ? !!turn.stopped && !working : true) && (
+                      (current ? (!!turn.stopped || stoppedEarly) && !working : true) && (
                         <p className="text-xs text-zinc-500">
                           {wentOnWith(turn, next)
                             ? tr(lang, "아래 지시로 이어졌습니다", "Went on with the message below")
-                            : turn.stopped
+                            : turn.stopped || (current && stoppedEarly)
                               ? tr(lang, "중단했습니다", "You stopped it")
                               : tr(lang, "답변 없이 끝났습니다", "Ended without an answer")}
                         </p>

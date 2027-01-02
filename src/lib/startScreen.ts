@@ -23,6 +23,8 @@ export function startScreen(lines: string[], cli: ReplyCli): "ready" | "asks" | 
   // Codex marks its choices with the sign of its box.
   if (lines.some((l) => CHOICE.test(l))) return "asks";
   if (boxText(lines, cli)) return "ready";
+  // The steps of its first setup end with the keys that are used there.
+  if (cli === "agy" && lines.some((l) => /↑\/↓ navigate · enter \w/.test(l))) return "asks";
   return lines.some((l) => !SHELL_GREETING.test(l) && WANTS.test(l)) ? "asks" : null;
 }
 

@@ -9,11 +9,11 @@ const RULE = /^\s*─{20,}/;
 const plain = (text: string) => text.normalize("NFC").replace(/\s+/g, "");
 
 /** What is in Claude Code's own message box, the last one between two lines, without its spaces. */
-export function claudeBox(screen: string): string {
+export function claudeBox(screen: string, sign = "❯"): string {
   const lines = screen.split("\n");
   const [start, end] = lines.flatMap((l, i) => (RULE.test(l) ? [i] : [])).slice(-2);
   const box = lines.slice(start + 1, end);
-  return end !== undefined && /^\s*❯/.test(box[0] ?? "") ? plain(box.join("\n").replace("❯", "")) : "";
+  return end !== undefined && (box[0] ?? "").trimStart().startsWith(sign) ? plain(box.join("\n").replace(sign, "")) : "";
 }
 
 /** What is in omp's box, which is at the very end. Of a long message only the last lines are shown. */
@@ -39,6 +39,16 @@ export function handedBack(box: string, asked: string[]): string | undefined {
   );
 }
 
+/** Antigravity puts back all that waited for its turn, one below the other. */
+export function agyHandedBack(box: string, asked: string[]): string | undefined {
+  for (let from = 0; box && from < asked.length; from++)
+    for (let to = from + 1; to <= asked.length; to++) {
+      const text = asked.slice(from, to).join("\n");
+      if (plain(text) === box) return text;
+    }
+  return undefined;
+}
+
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const ON_ITS_WAY_MS = 3000;
@@ -48,7 +58,18 @@ const DRAWN_MS = 400;
 function putBack(sessionId: string, cli: ReplyCli, asked: string[]): string | undefined {
   const screen = terminalText(sessionId);
   if (cli === "omp") return ompHandedBack(ompBox(screen), asked);
+  if (cli === "agy") return agyHandedBack(claudeBox(screen, ">"), asked);
   return cli === "claude" ? handedBack(claudeBox(screen), asked) : undefined;
+}
+
+/** Empties the box. In Antigravity Ctrl+C leaves the text there, and a second one ends the program. */
+async function emptyBox(sessionId: string, cli: ReplyCli): Promise<void> {
+  if (cli !== "agy") return writeSession(sessionId, "\x03");
+  // A line at a time, from the last one.
+  for (let i = 0; i < 200 && !boxIsEmpty(sessionId, cli) && !readQuestion(terminalText(sessionId), cli); i++) {
+    await writeSession(sessionId, "\x15\x7f");
+    await wait(40);
+  }
 }
 
 /**
@@ -69,7 +90,7 @@ export async function clearPutBack(sessionId: string, cli: ReplyCli, asked: stri
     back = putBack(sessionId, cli, asked);
   }
   if (back === undefined) return null;
-  await writeSession(sessionId, "\x03");
+  await emptyBox(sessionId, cli);
   for (let i = 0; i < 10 && putBack(sessionId, cli, asked) !== undefined; i++) await wait(100);
   return back;
 }
@@ -105,12 +126,24 @@ async function noteWhenGone(sessionId: string, cli: ReplyCli, helpers: number | 
 export function onlyCommandRuns(screen: string, cli: ReplyCli): boolean {
   const lines = screen.split("\n");
   if (cli === "copilot") return lines.filter((l) => l.trim()).slice(-2).some((l) => /^\s*\S Waiting for background shells\b/.test(l));
+  if (cli === "agy") return /^\? for shortcuts\s.*\s\d+ (?:task\(s\)|subagents?)(?: |$)/.test(lines.filter((l) => l.trim()).at(-1) ?? "");
   if (cli !== "claude") return false;
   const box = lines.flatMap((l, i) => (RULE.test(l) ? [i] : [])).at(-2);
   // Below its last line there may be one more with a hint.
   const above = lines.slice(0, box).filter((l) => l.trim()).slice(-2);
   return box !== undefined && above.some((l) => /^\s*\S\s+\S+ for .* · \d+ shells? still running\s*$/.test(l));
 }
+/**
+ * Whether Antigravity says right above its box that it was stopped. Its record says nothing of that when
+ * it had not begun to answer.
+ */
+export function saysStopped(screen: string): boolean {
+  const lines = screen.split("\n").filter((l) => l.trim());
+  const below = lines.map((l) => /^─{20,}$/.test(l)).lastIndexOf(true);
+  const above = lines.slice(0, Math.max(0, below)).map((l) => /^─{20,}$/.test(l)).lastIndexOf(true);
+  return above > 0 && /^\s*⎿\s+Interrupted ·/.test(lines[above - 1]);
+}
+
 const ASKS_AGAIN = /ctrl\+x ctrl\+k again to stop/;
 
 /**
@@ -165,7 +198,7 @@ async function stopOmpHelpers(sessionId: string): Promise<number> {
 }
 
 /**
- * Stops what the agent does, as its own key would. Returns the message Claude Code or omp puts back into
+ * Stops what the agent does, as its own key would. Returns what Claude Code, omp or Antigravity puts back into
  * its box when it had not begun to answer: left there, the next message would be added to it.
  */
 export async function stopAgent(sessionId: string, cli: ReplyCli, asked: string[]): Promise<string | null> {
@@ -174,6 +207,8 @@ export async function stopAgent(sessionId: string, cli: ReplyCli, asked: string[
   // Its key could answer a question that has just appeared.
   const screen = terminalText(sessionId);
   if (readQuestion(screen, cli)) return null;
+  // It has answered, and only what it left in the background goes on. Esc twice would open its list to go back.
+  if (cli === "agy" && onlyCommandRuns(screen, cli)) return null;
   if (cli === "claude" && waitsForHelpers(screen)) {
     await stopHelpers(sessionId);
     void noteWhenGone(sessionId, cli, helpersLeft(screen, cli));
@@ -183,13 +218,13 @@ export async function stopAgent(sessionId: string, cli: ReplyCli, asked: string[
   // Copilot goes on after Esc.
   await writeSession(sessionId, cli === "copilot" ? "\x03" : "\x1b");
   // Text that was there before is the user's own.
-  const mayReturn = cli === "claude" ? claudeBox(screen) === "" : cli === "omp" && empty;
+  const mayReturn = cli === "claude" ? claudeBox(screen) === "" : (cli === "omp" || cli === "agy") && empty;
   for (let i = 0; mayReturn && i < 10; i++) {
     await wait(150);
     const back = putBack(sessionId, cli, asked);
     if (back === undefined) continue;
     // With text in the box this only empties it.
-    await writeSession(sessionId, "\x03");
+    await emptyBox(sessionId, cli);
     return back;
   }
   // Esc stops only the agent itself: subagents it has just started would go on. Copilot stops them too.

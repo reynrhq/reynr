@@ -12,6 +12,7 @@ describe("roles", () => {
     expect(modelArgs({ cli: "claude", ...role })).toEqual(["--model", "m", "--effort", "high"]);
     expect(modelArgs({ cli: "codex", ...role })).toEqual(["-m", "m", "-c", "model_reasoning_effort=high"]);
     expect(modelArgs({ cli: "omp", ...role })).toEqual(["--model", "m", "--thinking", "high"]);
+    expect(modelArgs({ cli: "agy", ...role })).toEqual(["--model", "m", "--effort", "high"]);
     expect(modelArgs({ cli: "copilot", ...role })).toEqual(["--model", "m", "--reasoning-effort", "high"]);
     expect(modelArgs({ cli: "codex", model: "", effort: "" })).toEqual([]);
   });

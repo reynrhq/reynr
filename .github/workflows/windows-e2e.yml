@@ -68,6 +68,11 @@ jobs:
         run: |
           irm https://omp.sh/install.ps1 | iex
           & "$env:LOCALAPPDATA\omp\omp.exe" --version
+      - name: Install Antigravity CLI
+        shell: pwsh
+        run: |
+          irm https://antigravity.google/cli/install.ps1 | iex
+          & "$env:LOCALAPPDATA\agy\bin\agy.exe" --version
       - name: Get an older version
         if: matrix.part == 'upgrade'
         shell: bash

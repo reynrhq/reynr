@@ -52,6 +52,8 @@ pub struct OscScanner {
     carry: String,
     /// The program that reported last, by its own name.
     pub app: Option<String>,
+    /// Antigravity said that it is ready, or asks something.
+    started: bool,
 }
 
 impl OscScanner {
@@ -76,8 +78,20 @@ impl OscScanner {
                 return events;
             };
             let payload = &after[..end];
-            events.extend(parse_payload(payload));
-            if let Some(app) = app_name(payload) {
+            let app = app_name(payload);
+            let mut event = parse_payload(payload);
+            if app == Some("antigravity") {
+                // It calls its own start work, before anything was asked.
+                let works = matches!(&event, Some(OscEvent::Status(s)) if s.status == AgentStatus::Working);
+                if works && !self.started {
+                    event = None;
+                }
+                self.started |= !works;
+            } else if matches!(event, Some(OscEvent::Clear)) {
+                self.started = false;
+            }
+            events.extend(event);
+            if let Some(app) = app {
                 self.app = Some(app.to_string());
             }
             rest = &after[end + term_len..];
@@ -410,6 +424,19 @@ mod tests {
     fn ignores_normal_output_in_heuristic() {
         let input = "\x1b[32m✓ 12 tests passed in 0.4s\x1b[0m\n";
         assert!(detect_heuristic_prompt(input).is_none());
+    }
+
+    #[test]
+    fn the_start_of_antigravity_is_not_a_turn() {
+        let says = |state: &str| format!("\x1b]7501;state={state}:app=antigravity\x1b\\");
+        let mut scanner = OscScanner::default();
+        assert!(scanner.feed(&says("working")).is_empty());
+        assert_eq!(scanner.feed(&says("idle")).len(), 1);
+        assert_eq!(scanner.feed(&says("working")).len(), 1);
+        // After a question about the folder it begins at once.
+        let mut scanner = OscScanner::default();
+        scanner.feed(&says("working"));
+        assert_eq!(scanner.feed(&(says("blocked:kind=permission") + &says("working"))).len(), 2);
     }
 
     #[test]

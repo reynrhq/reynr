@@ -290,7 +290,7 @@ pub fn record_session(
                     });
                 }
             } else if counted.is_none() {
-                if let Some(cli) = command.lock().ok().and_then(|c| c.clone()).filter(|c| ["claude", "codex", "copilot", "omp"].contains(&c.as_str())) {
+                if let Some(cli) = command.lock().ok().and_then(|c| c.clone()).filter(|c| crate::collab::AGENT_CLIS.contains(&c.as_str())) {
                     crate::spending::count_turn(&cli);
                     counted = Some((cli, now_ms()));
                 }

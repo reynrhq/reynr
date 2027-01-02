@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub(crate) const AGENT_CLIS: [&str; 4] = ["claude", "codex", "copilot", "omp"];
+pub(crate) const AGENT_CLIS: [&str; 5] = ["claude", "codex", "copilot", "omp", "agy"];
 const MAX_MESSAGE_CHARS: usize = 8_000;
 const MAX_REPLY_CHARS: usize = 6_000;
 /// Requests agents may make before the user types something in that project again.
@@ -238,6 +238,8 @@ pub struct Mailbox {
     started: Instant,
     /// It was told how to work with the other agents.
     pub guided: bool,
+    /// Antigravity: Ctrl+C leaves the text in its box, and Ctrl+U takes one line of it.
+    pub keeps_text: bool,
 }
 
 impl Mailbox {
@@ -254,6 +256,7 @@ impl Mailbox {
             waiting_for_end: Vec::new(),
             started: Instant::now(),
             guided: false,
+            keeps_text: false,
         }
     }
 
@@ -278,6 +281,7 @@ impl Mailbox {
             // Option+Delete, like Ctrl+W.
             None if data == "\x1b\x7f" || data == "\x1b\x08" => "\x17",
             // Arrow keys, mouse and focus reports.
+            None if self.keeps_text && data == "\x1b\r" => "\n",
             None if data.starts_with('\x1b') => return false,
             None => data,
         };
@@ -288,6 +292,8 @@ impl Mailbox {
                     self.draft.clear();
                     sent = true;
                 }
+                '\x03' if self.keeps_text => {}
+                '\x15' if self.keeps_text => self.draft.truncate(self.draft.rfind('\n').map_or(0, |i| i + 1)),
                 '\x03' | '\x15' => self.draft.clear(),
                 '\x17' => {
                     let words = self.draft.trim_end();
@@ -297,6 +303,7 @@ impl Mailbox {
                 '\x7f' | '\x08' => {
                     self.draft.pop();
                 }
+                '\n' if self.keeps_text => self.draft.push(c),
                 c if !c.is_control() => self.draft.push(c),
                 _ => {}
             }
@@ -666,6 +673,7 @@ pub fn handle(
                 (None, "claude") => "Claude Code",
                 (None, "codex") => "Codex CLI",
                 (None, "omp") => "omp",
+                (None, "agy") => "Antigravity CLI",
                 _ => "Copilot CLI",
             };
             let model_args = role.as_ref().map(|r| r.args.clone()).unwrap_or_default();
@@ -814,6 +822,33 @@ pub fn report_back(state: Arc<Mutex<DaemonState>>, done: String, waiting: Vec<As
     });
 }
 
+/// A message as it is pasted. Antigravity takes a picture only from a paste that is nothing but its path.
+fn as_paste(command: Option<&str>, text: &str) -> String {
+    let mut words = text;
+    let mut pictures = Vec::new();
+    while let Some((before, path)) = (command == Some("agy")).then(|| picture_at_end(words)).flatten() {
+        pictures.insert(0, path);
+        words = before;
+    }
+    let parts = (!words.is_empty()).then_some(words).into_iter().chain(pictures);
+    parts.map(|part| format!("\x1b[200~{part}\x1b[201~")).collect()
+}
+
+/// The whole path of a picture that a text ends with, in quotes when it has spaces, and what stands before it.
+fn picture_at_end(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_end();
+    let at = match text.strip_suffix('"') {
+        Some(rest) => rest.rfind('"')?,
+        None => text.rfind(char::is_whitespace).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8)),
+    };
+    let (before, path) = text.split_at(at);
+    let bare = path.trim_matches('"');
+    let lower = bare.to_lowercase();
+    let whole = (bare.starts_with('/') && !bare.starts_with("//")) || (bare.get(1..3) == Some(":\\") && bare.starts_with(|c: char| c.is_ascii_alphabetic()));
+    let picture = [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|end| lower.ends_with(end));
+    (whole && picture && (before.is_empty() || before.ends_with(char::is_whitespace))).then(|| (before.trim_end(), path))
+}
+
 /// Type waiting messages into every agent that is free. Called a few times a second.
 pub fn deliver(state: &Arc<Mutex<DaemonState>>) {
     let Ok(mut guard) = state.lock() else { return };
@@ -831,7 +866,7 @@ pub fn deliver(state: &Arc<Mutex<DaemonState>>) {
         let working = matches!(status, Some((AgentStatus::Working, _)));
         let mails = sess.mail.take_next(working);
         let text = mails.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n");
-        let _ = sess.writer.write_all(format!("\x1b[200~{text}\x1b[201~").as_bytes());
+        let _ = sess.writer.write_all(as_paste(sess.meta.command.as_deref(), &text).as_bytes());
         let _ = sess.writer.flush();
         sess.mail.delivering = Some(Instant::now());
         sess.mail.entered = false;
@@ -869,7 +904,7 @@ const USAGE: &str = "Work with the other agents of this project in Reynr.
   reynr task read <id> [count]       Last answers of another agent
   reynr task send <id> <message>     Ask another agent; its answer comes back to you as a message
   reynr task start <who> <message>   Start a new agent with this request. <who> is claude, codex,
-                                     copilot, omp or a role shown by `list`
+                                     copilot, omp, agy or a role shown by `list`
   reynr task start --isolated <who> <message>
                                      The same, on its own copy of the last commit
   reynr task notes                   Shared notes of this project
@@ -987,6 +1022,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn antigravity_gets_each_picture_in_a_paste_of_its_own() {
+        let paste = |parts: &[&str]| parts.iter().map(|p| format!("\x1b[200~{p}\x1b[201~")).collect::<String>();
+        let agy = |text: &str| as_paste(Some("agy"), text);
+        assert_eq!(agy("look at it /a/b.png \"/a/c d.JPG\""), paste(&["look at it", "/a/b.png", "\"/a/c d.JPG\""]));
+        assert_eq!(agy("/a/b.png"), paste(&["/a/b.png"]));
+        assert_eq!(agy("두 줄\n글 C:\\a\\b.webp"), paste(&["두 줄\n글", "C:\\a\\b.webp"]));
+        for text in ["see /a/b.png please", "a/b.png", "https://x.test/b.png", "//server/b.png", "x\"/a/b.png\"", "그림", "\"", ""] {
+            assert_eq!(agy(text), if text.is_empty() { String::new() } else { paste(&[text]) }, "{text}");
+        }
+        assert_eq!(as_paste(Some("claude"), "see /a/b.png"), paste(&["see /a/b.png"]));
+    }
+
+    #[test]
     fn presses_the_enter_that_a_question_held_back_only_once_it_is_answered() {
         let osc = StatusSource::Osc;
         let held = || {
@@ -1046,6 +1094,21 @@ mod tests {
         repair_command(bin.clone());
         assert!(leads_to(&exe));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn keeps_what_antigravity_keeps() {
+        let mut m = Mailbox::new(None);
+        m.keeps_text = true;
+        m.typed("one", false);
+        m.typed("\x1b\r", false);
+        m.typed("two", false);
+        m.typed("\x03", false);
+        assert_eq!(m.draft, "one\ntwo");
+        m.typed("\x15", false);
+        assert_eq!(m.draft, "one\n");
+        m.typed("\x7f\x15", false);
+        assert_eq!(m.draft, "");
     }
 
     #[test]

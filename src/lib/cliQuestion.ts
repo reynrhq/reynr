@@ -33,18 +33,22 @@ export interface CliQuestion {
     note?: boolean;
     /** Nothing has to be chosen. */
     optional?: boolean;
+    /** Enter answers with all that are chosen, from any of them. */
+    enterSends?: boolean;
+    /** The user's own words are written in a field that Enter opens: whether it is open. */
+    writing?: boolean;
   };
 }
 
 
 /** How each CLI begins the questions that are read here. Any other question is left to the terminal. */
-const ASKS: Record<ReplyCli, RegExp> = {
+const ASKS: Record<Exclude<ReplyCli, "agy">, RegExp> = {
   claude: /^Do you want to .+\?$/,
   codex: /^Would you like to .+\?$/,
   copilot: /^Do you want to .+\?$/,
   omp: /^╭─ (Allow tool: \S+) ─+╮$/,
 };
-const FOOTERS: Record<ReplyCli, RegExp> = {
+const FOOTERS: Record<Exclude<ReplyCli, "agy">, RegExp> = {
   claude: /\besc to cancel\b/i,
   codex: /^Press enter to confirm or esc to cancel$/i,
   copilot: /\benter to select · esc to cancel\b/i,
@@ -356,6 +360,60 @@ function ompChoice(lines: string[]): CliQuestion | null {
   };
 }
 
+/** What Antigravity asks: before a command, before a change, or with its question tool. */
+function readAgy(lines: string[]): CliQuestion | null {
+  const said = lines.flatMap((l, i) => (l && !/^esc disabled\b/.test(l) ? [i] : []));
+  const keysAt = said[said.length - 2] ?? -1;
+  const keys = (lines[keysAt] ?? "").trim();
+  const field = keys === "enter submit · esc back";
+  if (!/^esc to cancel(\s{2,}|$)/.test(lines[said[said.length - 1]] ?? "") || !(field || keys.startsWith("↑/↓ navigate · "))) return null;
+  // Were it there twice, one could be part of a command and hide the rest of it.
+  const tops = lines.flatMap((l, i) => (/^─{20,}$/.test(l) && /^(Command|Pending edit|Question)$/.test(lines[i - 1] ?? "") ? [i] : []));
+  if (tops.length !== 1) return null;
+  const top = tops[0];
+  const tool = lines[top - 1] === "Question";
+
+  const OPTION = /^(?:(>) | {2})(\d+)\. (?:\[(.)\] )?(.+)$/;
+  const fieldAt = field ? lastIndex(lines, keysAt, (l) => l.trim() === "Your answer:") : keysAt;
+  const start = lastIndex(lines, fieldAt - 1, (l) => OPTION.exec(l)?.[2] === "1");
+  if (start <= top) return null;
+  const options: string[] = [];
+  const checked: (boolean | null)[] = [];
+  let current = -1;
+  for (const line of lines.slice(start, fieldAt)) {
+    if (!line) continue;
+    const found = OPTION.exec(line);
+    if (found) {
+      if (Number(found[2]) !== options.length + 1) return null;
+      if (found[1]) current = options.length;
+      options.push(found[4]);
+      checked.push(found[3] === undefined ? null : found[3] !== " ");
+    } else options[options.length - 1] += ` ${line.trim()}`;
+  }
+  if (options.length < 2 || current < 0) return null;
+
+  const head = lines.slice(top + 1, start);
+  if (!tool) {
+    while (head.length && !head[head.length - 1]) head.pop();
+    const ask = head.pop() ?? "";
+    const shown = head.map((l) => l.trimEnd()).join("\n").trim();
+    return /^(Run this command|Accept this file edit)\?$/.test(ask) && shown ? { ask, subject: shown, options, current } : null;
+  }
+  const ask = /^Question \d+\/\d+: (.+)$/.exec(head.map((l) => l.trim()).filter(Boolean).join(" "))?.[1];
+  const last = options.length - 1;
+  if (!ask || options[last] !== "Write-in...") return null;
+  const several = checked.some((c) => c !== null);
+  if (several && (field || !/ space toggle · enter submit/.test(keys))) return null;
+  options[last] = (field && lines.slice(fieldAt + 1, keysAt).map((l) => l.trim()).filter(Boolean).join(" ")) || "";
+  return {
+    ask,
+    subject: "",
+    options,
+    current,
+    choice: { notes: options.map(() => ""), checked: several ? checked : null, other: several ? -1 : last, wordsEnd: true, review: false, ...(several ? { enterSends: true } : { writing: field }) },
+  };
+}
+
 /**
  * The question at the end of the screen, or null when it is not exactly of a known shape: some
  * choices take text or allow several, and a cut-off command must not be approved unseen.
@@ -363,6 +421,7 @@ function ompChoice(lines: string[]): CliQuestion | null {
 export function readQuestion(screen: string, cli: ReplyCli): CliQuestion | null {
   const lines = screen.split("\n").map((l) => l.trimEnd());
   while (lines.length && !lines[lines.length - 1]) lines.pop();
+  if (cli === "agy") return readAgy(lines);
   const choice = cli === "claude" ? claudeChoice(lines) : cli === "copilot" ? copilotChoice(lines) : cli === "omp" ? ompChoice(lines) : null;
   if (choice) return choice;
   const text = lines.map((l) => bare(l).trim());
@@ -498,6 +557,14 @@ export async function chooseOption(question: CliQuestion, index: number, termina
   }
   // Space would be written into the user's own words there.
   if (question.choice?.checked && index === question.choice.other) return false;
+  // An arrow would move in the field there.
+  if (question.choice?.writing) return false;
+  if (question.choice?.enterSends && question.choice.checked?.[index] === null) {
+    const at = question.choice.checked[question.current] === null ? 0 : question.current;
+    if (!(await moveTo(question, at, terminal, wait))) return false;
+    await terminal.press("enter");
+    return true;
+  }
   if (!(await moveTo(question, index, terminal, wait))) return false;
   await terminal.press(typeof question.choice?.checked?.[index] === "boolean" ? "space" : "enter");
   return true;
@@ -575,6 +642,12 @@ export async function answerInWords(
   const at = question.choice?.other ?? -1;
   const text = words.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
   if (at < 0 || !text || !(await moveTo(question, at, terminal, wait))) return false;
+  if (question.choice?.writing !== undefined && !terminal.read()?.choice?.writing) {
+    await terminal.press("enter");
+    for (let i = 0; i < 40 && !terminal.read()?.choice?.writing; i++) await wait(50);
+    const opened = terminal.read();
+    if (!opened?.choice?.writing || !sameQuestion(question, opened)) return false;
+  }
   // Something is written there already, in the terminal.
   if (terminal.read()?.options[at] !== "") return false;
   await terminal.type(text);

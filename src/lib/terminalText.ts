@@ -170,7 +170,7 @@ export function suggestedMessage(sessionId: string): string | null {
 }
 
 /** The start of the line to write in. */
-const PROMPT: Record<CliId, RegExp> = { claude: /^❯(?=\s|$)/, codex: /^›(?=\s|$)/, copilot: /^[┃❯](?=\s|$)/, omp: /^╰─(?=\s|$)/ };
+const PROMPT: Record<CliId, RegExp> = { claude: /^❯(?=\s|$)/, codex: /^›(?=\s|$)/, copilot: /^[┃❯](?=\s|$)/, omp: /^╰─(?=\s|$)/, agy: /^>(?=\s|$)/ };
 
 /** Lines on the screen of the terminal, not those scrolled away. */
 export function screenLines(sessionId: string): string[] {
@@ -188,6 +188,11 @@ export function boxText(lines: string[], cli: CliId): { row: number; text: strin
     if (cli === "claude" && !/^\s*(?:[─╌]{3}|[─╌]+$)/.test(lines[row - 1] ?? "")) continue;
     // On Windows it draws lines above and below instead of a bar at the side.
     if (cli === "copilot" && !(lines[row].startsWith("❯") ? /^─{10,}/ : /^\s*╻/).test(lines[row - 1] ?? "")) continue;
+    // Antigravity marks what was asked and what is chosen in a list with the same sign. Its box has a line on both sides.
+    if (cli === "agy") {
+      const end = lines.findIndex((l, i) => i > row && FRAME.test(l));
+      if (!/^─{20,}$/.test(lines[row - 1] ?? "") || !/^─{20,}$/.test(lines[end] ?? "")) continue;
+    }
     return { row, text: lines[row].replace(PROMPT[cli], "").trim() };
   }
   return null;
@@ -230,7 +235,7 @@ export function boxIsEmpty(sessionId: string, cli: CliId): boolean {
 const FRAME = /^[─╌━╭╮╰╯├┤│┃╹╻▄▀\s]*$/;
 /** Claude Code's note below its box that it goes on when the limit is over. Its Esc closes no list. */
 const GOES_ON_LATER = /^\s*Continuing automatically at .* esc to cancel\s*$/i;
-const WAY_OUT = /(\besc|⎋)\s+(to\s+)?(save & close|close|clear|cancel|back|go back|exit|deny|decline|use session)\b/i;
+const WAY_OUT = /(\besc|⎋)\s+(to\s+)?(save & close|close|dismiss|clear|cancel|back|go back|exit|deny|decline|use session)\b/i;
 /** The pages of omp, whose keys are cut off before the one that closes them in a narrow terminal. */
 const CUT_OFF = /^│ (?:\[?(?:[⏎⌫⌦↑↓←→␣⇥⎋⌃⌥]|F\d|PgUp)\S* .*…|(?:\S+ · )?\S+ → .*\[ .+ \].*)\s*│$/;
 /** A page of Claude Code that is longer than the terminal has its keys further down. */
@@ -260,6 +265,13 @@ export function popupText(screen: string): string | null {
  * but text and Enter would choose something there. All of them say at the very end how to leave.
  */
 export function listIsOpen(screen: string): boolean {
+  // While Antigravity works it says "esc to cancel" too, right below its box.
+  const [edge, end] = screen.split("\n").filter((l) => l.trim()).slice(-2);
+  if (/^esc to cancel(\s{2,}|$)/.test(end ?? "") && /^─{20,}$/.test(edge)) return false;
+  // And below its slash commands, which are no page: they go away with the text in the box.
+  if (/^\s*↑\/↓ navigate · enter select · tab\b/.test(edge ?? "")) return false;
+  // Its /hooks names no key that closes it, which Esc does.
+  if (/^\s*↑\/↓ navigate · enter select\s*$/.test(edge ?? "") || /^\s*↑\/↓ navigate · enter select\s*$/.test(end ?? "")) return true;
   const last = screen.split("\n").filter((l) => !FRAME.test(l) && !GOES_ON_LATER.test(l)).slice(-2);
   return popupText(screen) !== null || isCutOff(screen) || WAY_OUT.test(last.join(" ")) || GOES_ON.test(screen.trimEnd().split("\n").slice(-200).join("\n")) || CUT_OFF.test(last[last.length - 1]?.trim() ?? "");
 }

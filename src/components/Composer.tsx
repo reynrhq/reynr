@@ -503,7 +503,7 @@ export function Composer({
   };
 
   const [nothingToStop, setNothingToStop] = useState(false);
-  const looks = (cli === "claude" || cli === "copilot") && inFront && status === "working";
+  const looks = (cli === "claude" || cli === "copilot" || cli === "agy") && inFront && status === "working";
   useEffect(() => {
     if (!looks) return setNothingToStop(false);
     const look = () => setNothingToStop(onlyCommandRuns(terminalText(sessionId), cli));

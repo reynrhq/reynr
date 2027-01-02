@@ -27,7 +27,7 @@ export interface CommandNote {
   quiet?: boolean;
 }
 
-const MODEL_IS = /^(?:Set model to|Kept model as|Model changed (?:to|from)|Default model:) /;
+const MODEL_IS = /^(?:Set model to|Model set to|Kept model as|Model changed (?:to|from)|Default model:) /;
 /** Nothing that the button does not say already. */
 export const isSaid = (note: CommandNote): boolean => note.quiet === true && !note.silent && (note.result === null || MODEL_IS.test(note.result));
 
@@ -133,7 +133,7 @@ function noticeOf(lines: string[], before: string[]): string | null {
   return text.join(" ");
 }
 /**
- * The result of a command on the screen. Claude Code writes it below the command, the others as a
+ * The result of a command on the screen. Claude Code and Antigravity write it below the command, the others as a
  * line of its own that was not there before. omp says nothing about a model that was chosen.
  * `busy`: the agent works meanwhile, and what it writes is new too. `answer` is its last one: closing a
  * page can bring lines of it back that were not on the screen before.
@@ -159,10 +159,11 @@ export function resultOf(lines: string[], before: string[], cli: ReplyCli, comma
     if (opened) return opened.trim();
   }
   if (cli === "omp") return newLine(lines, before, cli, isResult);
-  const at = lines.map((l) => l.startsWith("❯") && l.slice(1).trim() === command).lastIndexOf(true);
+  const at = lines.map((l) => l.startsWith(cli === "agy" ? ">" : "❯") && l.slice(1).trim() === command).lastIndexOf(true);
   const first = /^\s*⎿\s+(\S.*)$/.exec(at < 0 ? "" : (lines[at + 1] ?? ""))?.[1];
   if (!first) return noticeOf(lines, before);
-  if (first === "(no content)") return null;
+  // Closed without a choice.
+  if (first === "(no content)" || (cli === "agy" && /^Exited \/\S+ command$/.test(first))) return null;
   const rest: string[] = [];
   // It says with which command to open it, which is all that helps. The lines may stand apart.
   if (first.startsWith("This session is from a different directory")) {
@@ -374,7 +375,7 @@ export function resultText(lang: UiLanguage, note: Pick<CommandNote, "command" |
   if (away && awayConversation(result)) return tr(lang, "다른 폴더의 대화라 이 작업에서는 열리지 않습니다. 이 폴더의 새 작업으로 가져올 수 있습니다. 원래 대화는 그대로 둡니다.", "It is from another folder and does not open in this task. You can bring it into a new task of this folder. The first one stays as it is.");
   if (away) return tr(lang, `다른 폴더의 대화라 여기서는 열리지 않습니다. 셸에서 이 명령으로 열 수 있습니다: ${away}`, `It is from another folder and does not open here. Open it in a shell with: ${away}`);
   if (lang !== "ko" || note.command !== "/model") return result;
-  const changed = /^(?:Set model to|Model changed to) (.+?)( \(default\))?( and saved as your default for new sessions)?(?: with (\S+) effort)?(?: ● .*)?\.?$/.exec(result);
+  const changed = /^(?:Set model to|Model set to|Model changed to) (.+?)( \(default\))?( and saved as your default for new sessions)?(?: with (\S+) effort)?(?: ● .*)?\.?$/.exec(result);
   if (changed) return `모델을 바꿨습니다: ${changed[1]}${changed[4] ? ` · ${levelName(lang, changed[4])}` : ""}${changed[3] ? " (새 대화에도 적용)" : ""}`;
   const kept = /^Kept model as (.+?)( \(default\))?\.?$/.exec(result);
   return kept ? `모델을 그대로 두었습니다: ${kept[1]}` : result;

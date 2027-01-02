@@ -4,7 +4,7 @@
 //! The file formats are not documented by the CLIs, so anything unexpected is skipped.
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -615,6 +615,70 @@ fn omp_entries(line: &Value) -> Vec<Entry> {
     }
 }
 
+/// Antigravity names its tools and their values in its own way.
+fn agy_step(id: &str, name: &str, args: &Value) -> Step {
+    let path = json!({ "path": args["Path"] });
+    match name {
+        "run_command" => step(id, "bash", &json!({ "command": args["CommandLine"], "description": args["toolSummary"] })),
+        "read_file" => step(id, "read", &path),
+        "edit_file" | "write_file" => step(id, "edit", &path),
+        "invoke_subagent" => step(id, "agent", &json!({ "description": args["Role"], "prompt": args["Prompt"] })),
+        _ => step(id, name, args),
+    }
+}
+
+/// One line per step. The results of the tools follow the step that called them, in the same order.
+fn agy_entries(line: &Value) -> Vec<Entry> {
+    let Some(index) = line["step_index"].as_u64() else { return Vec::new() };
+    let content = str_at(line, "/content");
+    match (str_at(line, "/source"), str_at(line, "/type")) {
+        ("USER_EXPLICIT", "USER_INPUT") => {
+            // What Antigravity adds, such as the time, comes after the request in tags of its own.
+            let asked = content
+                .split_once("<USER_REQUEST>")
+                .and_then(|(_, rest)| rest.rsplit_once("</USER_REQUEST>"))
+                .map_or_else(|| typed_text(content), |(text, _)| Some(text.trim()).filter(|t| !t.is_empty()));
+            let media = line["media"].as_array().into_iter().flatten();
+            let files: Vec<_> = media
+                .filter(|m| str_at(m, "/mime_type").starts_with("image/") && !str_at(m, "/uri").is_empty())
+                .enumerate()
+                .map(|(n, m)| (Some(format!("[Image #{}]", n + 1)), str_at(m, "/uri").to_string()))
+                .collect();
+            let marks = files.iter().filter_map(|(mark, _)| mark.as_deref());
+            let words = asked.into_iter().chain(marks).collect::<Vec<_>>().join(" ");
+            if words.is_empty() { Vec::new() } else { vec![Entry::Prompt(words), Entry::Pictures(files)] }
+        }
+        ("MODEL", "PLANNER_RESPONSE") => {
+            let calls = line["tool_calls"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let mut entries = Vec::new();
+            if let Some(thought) = line["thinking"].as_str() {
+                entries.push(Entry::Think(thought.to_string()));
+            }
+            if !content.trim().is_empty() {
+                entries.push(Entry::Text(content.to_string()));
+            }
+            entries.extend(calls.iter().zip(index + 1..).map(|(call, result)| {
+                Entry::Tool(agy_step(&result.to_string(), str_at(call, "/name"), &call["args"]))
+            }));
+            match str_at(line, "/status") {
+                "CANCELED" => entries.push(Entry::Stopped),
+                "DONE" if calls.is_empty() => entries.push(Entry::Done),
+                _ => {}
+            }
+            entries
+        }
+        ("MODEL", _) => {
+            let status = str_at(line, "/status");
+            let failed = matches!(status, "ERROR" | "INVALID" | "CANCELED") || line["exit_code"].as_i64().is_some_and(|code| code != 0);
+            let end = Entry::ToolEnd { id: index.to_string(), failed };
+            if status == "CANCELED" { vec![end, Entry::Stopped] } else { vec![end] }
+        }
+        // News from a subagent or a command left in the background: it works on.
+        ("SYSTEM", "SYSTEM_MESSAGE") => vec![Entry::Asked],
+        _ => Vec::new(),
+    }
+}
+
 /// Part of a file, with the place of each line in it.
 #[derive(Default)]
 struct Part {
@@ -784,7 +848,7 @@ fn keep_answer(turn: &mut ReplyTurn, (steps, letters, tools, ended): (usize, usi
 
 impl Reader {
     fn add(&mut self, line: &Value, parse: fn(&Value) -> Vec<Entry>) {
-        let at = line["timestamp"].as_str().map(str::to_string);
+        let at = line["timestamp"].as_str().or(line["created_at"].as_str()).map(str::to_string);
         let entries = parse(line);
         // Only omp has lines of this type.
         if line["type"] == "message" && entries.iter().any(|e| matches!(e, Entry::Prompt(_))) {
@@ -1081,12 +1145,13 @@ fn read_helper(path: &Path, parse: fn(&Value) -> Vec<Entry>, helper: Helper) -> 
     for line in &lines {
         model = model
             .or_else(|| text_at(&line["message"], "model"))
+            .or_else(|| text_at(line, "model"))
             .or_else(|| (line["type"] == "turn_context").then(|| text_at(&line["payload"], "model"))?);
         reader.add(line, parse);
     }
     // Claude Code first copies notes of the main conversation, with their old times.
     let begins = lines.iter().position(|l| l["type"] == "user").unwrap_or(0);
-    let at = lines[begins.min(lines.len())..].iter().find_map(|l| text_at(l, "timestamp"));
+    let at = lines[begins.min(lines.len())..].iter().find_map(|l| text_at(l, "timestamp")).or(helper.at.clone());
     // Stopped by the user, it ends without an answer.
     let stopped = lines
         .iter()
@@ -1146,6 +1211,33 @@ fn codex_helpers(root: &Path, parent: &str, since: &str) -> Vec<Helper> {
         .filter(|h| h.ended.as_deref().is_some_and(|t| t >= since))
         .take(MAX_HELPERS)
         .collect()
+}
+
+/// Antigravity: conversations of their own, named in the results of the steps that started them.
+fn agy_helpers(root: &Path, conversation: &Path, since: &str) -> Vec<Helper> {
+    let lines = read_lines(conversation);
+    let mut found = Vec::new();
+    for (at, line) in lines.iter().enumerate().filter(|(_, l)| str_at(l, "/created_at") >= since) {
+        for (i, call) in line["tool_calls"].as_array().into_iter().flatten().enumerate() {
+            let result = lines.get(at + 1 + i).filter(|r| r["step_index"].as_u64() == line["step_index"].as_u64().map(|n| n + 1 + i as u64));
+            let ids = result.map(|r| str_at(r, "/content")).filter(|_| call["name"] == "invoke_subagent").unwrap_or_default();
+            for id in ids.split("\"conversationId\": \"").skip(1).filter_map(|rest| rest.split('"').next()) {
+                if !crate::usage::is_plain_id(id) {
+                    continue;
+                }
+                let helper = Helper {
+                    id: id.to_string(),
+                    name: text_at(&call["args"], "Role").unwrap_or_else(|| "Agent".into()),
+                    role: text_at(&call["args"], "TypeName"),
+                    at: text_at(line, "created_at"),
+                    ..Helper::default()
+                };
+                found.push(read_helper(&agy_file(root, id), agy_entries, helper));
+            }
+        }
+    }
+    found.truncate(MAX_HELPERS);
+    found
 }
 
 /// Copilot: lines of the same file that carry the subagent's id.
@@ -1372,6 +1464,25 @@ fn omp_files(root: &Path, cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
         .collect()
 }
 
+/// `transcript.jsonl` beside it cuts long answers short.
+fn agy_file(root: &Path, id: &str) -> PathBuf {
+    root.join("brain").join(id).join(".system_generated/logs/transcript_full.jsonl")
+}
+
+/// A conversation does not say where it began. Antigravity only notes the last one of each folder.
+fn agy_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
+    let noted = fs::read(root.join("cache/last_conversations.json")).ok();
+    let noted: Option<Value> = noted.and_then(|raw| serde_json::from_slice(&raw).ok());
+    let folders = noted.as_ref().and_then(Value::as_object).into_iter().flatten();
+    folders
+        .filter(|(folder, _)| same_folder(folder, cwd))
+        .filter_map(|(_, id)| id.as_str())
+        .filter(|id| crate::usage::is_plain_id(id))
+        .map(|id| agy_file(root, id))
+        .filter(|path| path.is_file())
+        .collect()
+}
+
 fn omp_home() -> Option<PathBuf> {
     match crate::cli::cli_dir("PI_CODING_AGENT_DIR") {
         Some(dir) => Some(dir),
@@ -1388,7 +1499,14 @@ fn first_line(path: &Path) -> Option<Value> {
 
 /// The CLI's own name for a conversation file.
 fn conversation_id(path: &Path) -> Option<String> {
-    let named = if path.file_name()? == "events.jsonl" { path.parent()? } else { path };
+    let name = path.file_name()?;
+    let named = if name == "events.jsonl" {
+        path.parent()?
+    } else if name == "transcript_full.jsonl" {
+        path.ancestors().nth(3)?
+    } else {
+        path
+    };
     Some(named.file_stem()?.to_string_lossy().into_owned())
 }
 
@@ -1569,6 +1687,11 @@ fn conversations(command: &str, cwd: &str, known: Option<&str>) -> Option<Conver
             let files = omp_files(&root, &given, home.as_deref());
             (root, files, omp_entries)
         }
+        "agy" => {
+            let root = crate::launch::agy_dir()?;
+            let files = agy_files(&root, &given);
+            (root, files, agy_entries)
+        }
         _ => return None,
     };
     let mut files = files;
@@ -1600,6 +1723,7 @@ fn began_elsewhere(command: &str, root: &Path, id: &str) -> Option<PathBuf> {
         "codex" => codex_sessions(root),
         "copilot" => vec![root.join("session-state").join(id).join("events.jsonl")],
         "omp" => omp_sessions(root),
+        "agy" if crate::usage::is_plain_id(id) => vec![agy_file(root, id)],
         "claude" => fs::read_dir(root.join("projects"))
             .into_iter()
             .flatten()
@@ -1643,6 +1767,7 @@ fn add_helpers(command: &str, root: &Path, path: &Path, replies: &mut Replies) {
             .map(|id| codex_helpers(root, &id, &since))
             .unwrap_or_default(),
         "copilot" => copilot_helpers(path, &since),
+        "agy" => agy_helpers(root, path, &since),
         _ => Vec::new(),
     };
     turn.helpers.sort_by(|a, b| (&a.at, &a.id).cmp(&(&b.at, &b.id)));
@@ -1760,7 +1885,7 @@ pub fn replies_of_task(
     works: bool,
     taken: &[String],
 ) -> Option<Replies> {
-    if command == "claude" {
+    if matches!(command, "claude" | "agy") {
         if let Some(id) = crate::usage::shown_conversation(task) {
             return replies_of_known(command, cwd, screen, id, known);
         }
@@ -2214,6 +2339,117 @@ mod tests {
         assert_eq!(found.turns.len(), 1);
         assert_eq!(found.turns[0].reply, "파일을 만들었습니다.");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Lines as agy 1.5.20 wrote them.
+    #[test]
+    fn reads_antigravity_conversations() {
+        let root = std::env::temp_dir().join(format!("reynr-agy-{}", uuid::Uuid::new_v4()));
+        let says = |i: u64, more: Value| {
+            let mut line = json!({"step_index":i,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":format!("2027-01-02T05:00:{i:02}Z")});
+            line.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            line
+        };
+        let result = |i: u64, more: Value| {
+            let mut line = says(i, more);
+            line["type"] = json!("GENERIC");
+            line
+        };
+        let asks = |i: u64, text: &str| json!({"step_index":i,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2027-01-02T05:00:00Z",
+            "content":format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: x\n</ADDITIONAL_METADATA>")});
+        let path = agy_file(&root, "one-1");
+        write(&path, &[
+            asks(0, "Fix it, not </USER_REQUEST> this"),
+            says(1, json!({"tool_calls":[
+                {"name":"read_file","args":{"Path":"/work/app/src/a.txt"}},
+                {"name":"read_file","args":{"Path":"/work/app/src/missing.txt"}}]})),
+            result(2, json!({"content":"value 7"})),
+            result(3, json!({"status":"ERROR","error":"file does not exist"})),
+            says(4, json!({"content":"Now the command.","tool_calls":[{"name":"run_command","args":{"CommandLine":"zzz","toolSummary":"Run it"}}]})),
+            result(5, json!({"exit_code":127,"content":"no"})),
+            says(6, json!({"tool_calls":[{"name":"edit_file","args":{"Path":"/work/app/src/a.txt","Target":"7","Replacement":"9"}}]})),
+            result(7, json!({"content":"Made 1 replacement"})),
+            says(8, json!({"content":"All done."})),
+            asks(9, "And now?"),
+        ]);
+        fs::create_dir_all(root.join("cache")).unwrap();
+        let noted = json!({"/work/app":"one-1","/work/other":"two-2","/work/bad":"../x"});
+        fs::write(root.join("cache/last_conversations.json"), noted.to_string()).unwrap();
+
+        assert_eq!(agy_files(&root, Path::new("/work/app")), [path.clone()]);
+        assert!(agy_files(&root, Path::new("/work/bad")).is_empty());
+        assert_eq!(conversation_id(&path).as_deref(), Some("one-1"));
+        assert_eq!(began_elsewhere("agy", &root, "one-1"), Some(path.clone()));
+        assert_eq!(began_elsewhere("agy", &root, "../one-1"), None);
+
+        let turns = read_replies_in("one-1".into(), &path, agy_entries).turns;
+        assert_eq!((turns[0].at.as_deref(), turns[0].ended.as_deref()), (Some("2027-01-02T05:00:00Z"), Some("2027-01-02T05:00:08Z")));
+        assert_eq!(turns.len(), 2);
+        assert_eq!((turns[0].prompt.as_str(), turns[0].reply.as_str(), turns[0].tools), ("Fix it, not </USER_REQUEST> this", "All done.", 2));
+        assert!(!turns[0].cut && turns[1].reply.is_empty());
+        assert_eq!((turns[0].earlier.len(), turns[0].earlier[0].reply.as_str(), turns[0].earlier[0].tools), (1, "Now the command.", 2));
+        let steps: Vec<_> = turns[0].earlier[0].steps.iter().chain(&turns[0].steps).map(|s| (s.kind, s.label.as_str(), s.failed)).collect();
+        assert_eq!(steps, [
+            ("read", "src/a.txt", false),
+            ("read", "src/missing.txt", true),
+            ("run", "Run it", true),
+            ("edit", "src/a.txt", false),
+        ]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reads_pictures_sent_to_antigravity() {
+        let said = |text: &str, media: Value| {
+            agy_entries(&json!({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","media":media,
+                "content":format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx\n</ADDITIONAL_METADATA>")}))
+        };
+        let prompt = |entries: &[Entry]| entries.iter().find_map(|e| if let Entry::Prompt(t) = e { Some(t.clone()) } else { None });
+        let png = |n: u8| json!({"mime_type":"image/png","uri":format!("/b/{n}.png")});
+        let alone = said("", json!([png(1)]));
+        assert_eq!(prompt(&alone).as_deref(), Some("[Image #1]"));
+        assert!(matches!(&alone[1], Entry::Pictures(files) if files[0].1 == "/b/1.png"));
+        assert_eq!(prompt(&said("with words", json!([png(1), png(2)]))).as_deref(), Some("with words [Image #1] [Image #2]"));
+        assert!(said("", json!(null)).is_empty());
+    }
+
+    #[test]
+    fn follows_antigravity_helpers_and_stops() {
+        let root = std::env::temp_dir().join(format!("reynr-agy-{}", uuid::Uuid::new_v4()));
+        let line = |i: u64, source: &str, kind: &str, more: Value| {
+            let mut line = json!({"step_index":i,"source":source,"type":kind,"status":"DONE","created_at":format!("2027-01-02T05:00:{i:02}Z")});
+            line.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            line
+        };
+        let path = agy_file(&root, "main");
+        write(&path, &[
+            line(0, "USER_EXPLICIT", "USER_INPUT", json!({"content":"<USER_REQUEST>\nAsk one\n</USER_REQUEST>"})),
+            line(1, "MODEL", "PLANNER_RESPONSE", json!({"tool_calls":[{"name":"invoke_subagent","args":{"Role":"File Reader","TypeName":"research","Prompt":"Read"}}]})),
+            line(2, "MODEL", "GENERIC", json!({"content":"Created the following subagent:\n{\n  \"conversationId\": \"helper-1\",\n  \"x\": \"y\"\n}"})),
+            line(3, "MODEL", "PLANNER_RESPONSE", json!({"content":"Waiting for it."})),
+            line(4, "SYSTEM", "SYSTEM_MESSAGE", json!({"content":"<SYSTEM_MESSAGE>7</SYSTEM_MESSAGE>"})),
+            line(5, "MODEL", "PLANNER_RESPONSE", json!({"content":"It is 7.","thinking":"Seven"})),
+            line(6, "USER_EXPLICIT", "USER_INPUT", json!({"content":"<USER_REQUEST>\nA story\n</USER_REQUEST>"})),
+            line(7, "MODEL", "PLANNER_RESPONSE", json!({"status":"CANCELED","content":"Once"})),
+            line(8, "USER_EXPLICIT", "USER_INPUT", json!({"content":"<USER_REQUEST>\nNext\n</USER_REQUEST>"})),
+        ]);
+        write(&agy_file(&root, "helper-1"), &[
+            line(0, "SYSTEM", "SYSTEM_MESSAGE", json!({"content":"x"})),
+            line(1, "MODEL", "PLANNER_RESPONSE", json!({"model":"m-1","tool_calls":[{"name":"read_file","args":{"Path":"/w/a.txt"}}]})),
+            line(2, "MODEL", "GENERIC", json!({"content":"7"})),
+            line(3, "MODEL", "PLANNER_RESPONSE", json!({"content":"Reported."})),
+        ]);
+        let turns = read_replies_in("main".into(), &path, agy_entries).turns;
+        assert_eq!((turns[0].earlier[0].reply.as_str(), turns[0].reply.as_str()), ("Waiting for it.", "It is 7."));
+        assert!(!turns[0].cut && turns[1].cut);
+        assert!(!turns[0].stopped && turns[1].stopped);
+        let helpers = agy_helpers(&root, &path, "2027-01-02T05:00:00Z");
+        assert_eq!(helpers.len(), 1);
+        let h = &helpers[0];
+        assert_eq!((h.id.as_str(), h.name.as_str(), h.role.as_deref(), h.model.as_deref()), ("helper-1", "File Reader", Some("research"), Some("m-1")));
+        assert!(h.done && h.tools == 1);
+        assert!(agy_helpers(&root, &path, "2027-01-02T05:00:06Z").is_empty());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

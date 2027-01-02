@@ -42,6 +42,11 @@ export function cliState(lines: string[], cli: ReplyCli): CliState {
       const level = model && OMP_LEVELS[model[1]];
       return { model: model ? model[2] + (level ? ` · ${level}` : "") : null, mode: null };
     }
+    case "agy": {
+      // At the end of the last line, and after it what runs in the background. Of its modes it leaves out only the one that asks.
+      const line = / {2,}(?:(auto|plan|accept-edits) · )?(\S[^·]*?)( · (?:minimal|low|medium|high|xhigh|max))?(?: · (?:⚑ )?\d+ .*)?$/.exec(written[written.length - 1] ?? "");
+      return line ? { model: line[2] + (line[3] ?? ""), mode: line[1] ?? "default" } : { model: null, mode: null };
+    }
   }
 }
 
@@ -52,6 +57,9 @@ const MODES: Record<string, [ko: string, en: string]> = {
   "plan mode off": ["계획 모드 꺼짐", "Plan mode off"],
   "auto mode": ["알아서 판단하기", "Auto mode"],
   "bypass permissions": ["모두 묻지 않기", "Never ask"],
+  default: ["실행 전에 묻기", "Ask before acting"],
+  "accept-edits": ["수정은 묻지 않기", "Edit without asking"],
+  auto: ["알아서 판단하기", "Auto mode"],
   interactive: ["대화하며 하기", "Interactive"],
   plan: ["계획만 세우기", "Plan only"],
   autopilot: ["끝까지 맡기기", "Autopilot"],
@@ -70,6 +78,7 @@ const CHOICES: Partial<Record<ReplyCli, string[]>> = {
   claude: ["manual mode", "accept edits", "plan mode", "auto mode"],
   codex: ["plan mode off", "Plan mode"],
   copilot: ["Interactive", "Plan", "Autopilot"],
+  agy: ["default", "accept-edits", "plan", "auto"],
 };
 export const modesOf = (cli: ReplyCli, now: string): string[] => {
   const all = CHOICES[cli] ?? [];

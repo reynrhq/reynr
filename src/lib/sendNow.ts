@@ -9,6 +9,7 @@ const WAITING: Record<ReplyCli, RegExp> = {
   codex: /^• Messages to be submitted after next\b/m,
   copilot: /^ {2}(?:❯| ) .*\(pending\b/m,
   omp: /^\s*Steering · \d+\s*$/m,
+  agy: /^\s*press ↑ to edit queued\b/m,
 };
 const LINES = 40;
 const end = (screen: string) => screen.split("\n").slice(-LINES);
@@ -69,7 +70,7 @@ export async function sendNow(
   // Without a waiting message these keys would stop the work.
   if (!waits()) return null;
   if (cli !== "copilot") {
-    await writeSession(sessionId, cli === "codex" ? "\x1b" : "\r");
+    await writeSession(sessionId, cli === "codex" ? "\x1b" : cli === "agy" ? "\x1bm" : "\r");
     return null;
   }
   const texts = waiting();

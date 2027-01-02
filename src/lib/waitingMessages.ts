@@ -13,6 +13,7 @@ const BACK: Record<ReplyCli, { key: string; oneByOne: boolean } | null> = {
   copilot: { key: "\x1b[A", oneByOne: false },
   omp: { key: "\x1b[1;3A", oneByOne: true },
   codex: null,
+  agy: { key: "\x1b[A", oneByOne: false },
 };
 export const canTakeBack = (cli: ReplyCli): boolean => BACK[cli] !== null;
 

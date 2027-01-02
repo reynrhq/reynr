@@ -1201,6 +1201,8 @@ fn prompt_args(command: Option<&str>) -> Vec<String> {
         Some("copilot") => vec!["-i".to_string(), text],
         // Without it omp runs a one-word instruction such as "commit" as its own command.
         Some("omp") => vec!["--".to_string(), text],
+        // In one word, so that an instruction that begins with a dash is not taken for an option.
+        Some("agy") => vec![format!("--prompt-interactive={text}")],
         _ => vec![text],
     }
 }
@@ -1420,6 +1422,7 @@ fn handle_client(
                                     .get_mut(&session_id)
                                     .ok_or_else(|| format!("Session not found: {session_id}"))?;
                                 let blocked = sess.meta.status.as_ref().is_some_and(|s| s.status == AgentStatus::Blocked);
+                                sess.mail.keeps_text = sess.meta.command.as_deref() == Some("agy");
                                 if sess.mail.typed(&data, blocked) {
                                     let project = sess.meta.project_id.clone();
                                     g.agent_requests.remove(&project);
@@ -2069,6 +2072,7 @@ process.stdout.write('\x1b]7501;?\x1b\\HELLO \ud55c\uae00\x1b]7501;state=idle:ap
 
         // The instruction itself never reaches the shell's command line.
         assert_eq!(prompt_args(Some("omp")), ["--", "\"$REYNR_PROMPT\""]);
+        assert_eq!(prompt_args(Some("agy")), ["--prompt-interactive=\"$REYNR_PROMPT\""]);
         let args = prompt_args(Some("copilot"));
         let (_cmd, asked) = build_session_command(Some("copilot"), &args);
         assert_eq!(asked.as_deref(), Some("copilot -i \"$REYNR_PROMPT\"\r"));

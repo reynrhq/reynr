@@ -52,6 +52,7 @@ body:
         - Claude Code
         - Codex CLI
         - Copilot CLI
+        - Antigravity CLI
         - Other / 그 외
         - Not related / 상관없음
   - type: textarea

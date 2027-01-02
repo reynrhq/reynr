@@ -19,6 +19,7 @@ describe("moving to another folder", () => {
     expect(movedArgs("claude", id, "/shop")).toEqual(["--resume", id, "--fork-session"]);
     expect(movedArgs("omp", `2026-12-24T08-02-30-678Z_${id}`, "/shop")).toEqual(["--fork", id]);
     expect(movedArgs("codex", `rollout-2026-12-23T10-00-00-${id}`, "/my shop")).toEqual(["resume", "-C", "/my shop", id]);
+    expect(movedArgs("agy", id, "/shop")).toEqual(["--conversation", id]);
     expect(movedArgs("copilot", id, "/shop")).toEqual(["-C", "/shop", `--resume=${id}`]);
   });
   it("starts anew without a conversation", () => {
@@ -32,12 +33,15 @@ describe("opening sessions again", () => {
     expect(conversationArgs("claude", id)).toEqual(["--resume", id]);
     expect(conversationArgs("codex", `rollout-2026-12-23T10-00-00-${id}`)).toEqual(["resume", id]);
     expect(conversationArgs("omp", `2026-12-24T08-02-30-678Z_${id}`)).toEqual(["--resume", id]);
+    expect(conversationArgs("agy", id)).toEqual(["--conversation", id]);
     expect(conversationArgs("copilot", id)).toEqual([`--resume=${id}`]);
     expect(conversationArgs("claude", "one; rm -rf x")).toBeNull();
   });
   it("lets the user pick when the conversation is not known", () => {
     expect(startedAgain({ ...session, command: "claude" }, undefined).args).toEqual(["--resume"]);
     expect(startedAgain({ ...session, command: "codex" }, undefined).args).toEqual(["resume"]);
+    // It has no option for its list, so a new conversation rather than a wrong one.
+    expect(startedAgain({ ...session, command: "agy" }, undefined).args).toEqual([]);
   });
   it("keeps the id and does not run the first command again", () => {
     const again = startedAgain(session, undefined);

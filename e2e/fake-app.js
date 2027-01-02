@@ -51,7 +51,7 @@ const changed=()=>D.files??[F.login,F.auth,...(D.undone?[]:[F.price,F.plans]),F.
 D.large=[];const chat=[{prompt:'Fix the coupon.',reply:'Fixed. **All tests pass.**',at:new Date(D.turns[0].turn.started_ms).toISOString(),ended:new Date(D.turns[0].turn.ended_ms).toISOString(),tools:0,steps:[],helpers:[]}];
 const H={
  get_default_cwd:()=>P,is_directory:a=>!(window.__demo.gone??[]).includes(a.path),git_repair_worktrees:()=>null,git_can_have_worktree:a=>D.own?.(a.projectDir)??false,git_worktree_left:()=>D.left??{unmerged:false,ignored:[]},git_remove_worktree:()=>Boolean(D.left?.unmerged),git_merge_worktree:()=>null,git_create_worktree:a=>{const n=(a.taskName??'task')+'-7';return{path:'/w/'+n,folder:'/w/'+n,branch:'reynr/'+n,name:a.taskName??'task',copied_env_files:[]}},'plugin:dialog|open':()=>D.pick??null,npm_available:()=>true,
- detect_clis:()=>[['claude','Claude Code'],['codex','Codex CLI'],['copilot','Copilot CLI'],['omp','omp']].map(([id,name])=>({id,name,command:id,installed:true,path:'/usr/local/bin/'+id})),
+ detect_clis:()=>[['claude','Claude Code'],['codex','Codex CLI'],['copilot','Copilot CLI'],['omp','omp'],['agy','Antigravity CLI']].map(([id,name])=>({id,name,command:id,installed:true,path:'/usr/local/bin/'+id})),
  git_status:a=>a.projectDir===P?{is_repo:true,branch:D.branch??'main',files:changed(),large:D.large}:{is_repo:true,branch:'main',files:[]},
  git_list_checkpoints:()=>D.turns.map(({files,...t})=>t),
  git_look:()=>D.look?.()??null,

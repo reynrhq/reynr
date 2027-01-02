@@ -20,6 +20,7 @@ const ROW: Record<ReplyCli, RegExp> = {
   codex: /^\s{0,4}(?:›\s*)?\/([\w:.-]+)\s{2,}(.*)$/,
   copilot: /^\s{0,4}┃?\s*(?:❯\s*)?\/([\w:.-]+)(?:\s{2,}(.*))?$/,
   omp: /^\s{0,4}(?:❯\s+)?[^\s\w]\S*\s+([a-z][\w:.-]*)(?:\s{2,}(.*))?$/,
+  agy: /^(?:> | {2})\/([\w:.-]+)(?: \([^)]*\))?(?:\s{2,}(.*))?$/,
 };
 const MORE = /↓\s+(\d+) more/;
 const MORE_ROW = /^\s*[↑↓]\s+\d+ more/;
@@ -28,14 +29,14 @@ const GOES_ON = /^\s{8,}\S/;
 
 /**
  * The commands a CLI lists after a slash, as they are on its screen, or null when its box does not
- * hold `typed` or nothing is listed. Codex and Copilot list them above the box and omp below it.
+ * hold `typed` or nothing is listed. Codex and Copilot list them above the box, omp and Antigravity below it.
  * Claude Code does either: above when it has the whole screen, below otherwise.
  */
 export function readSlashMenu(lines: string[], cli: ReplyCli, typed: string): SlashMenu | null {
   const box = boxText(lines, cli);
   if (!box || !box.text.startsWith(typed)) return null;
   // Past the frame of the box.
-  const below = () => readRows(lines.slice(box.row + (cli === "claude" ? 2 : 1)), cli, true);
+  const below = () => readRows(lines.slice(box.row + (cli === "claude" || cli === "agy" ? 2 : 1)), cli, true);
   const above = () => {
     let end = box.row - 1;
     // Once its list was longer, Copilot keeps that room free between the list and the box.
@@ -48,7 +49,7 @@ export function readSlashMenu(lines: string[], cli: ReplyCli, typed: string): Sl
   // A command in full: Copilot shows only what can follow it, such as "/model plan". Enter runs it alone too.
   if (cli === "copilot" && typed.length > 1 && lines.slice(0, box.row).some((l) => l.replace(/^\s{0,4}┃?\s*(?:❯\s*)?/, "").startsWith(`${typed} `)))
     return above() ?? { items: [{ name: typed.slice(1), about: "" }], more: null };
-  return cli === "omp" ? below() : above();
+  return cli === "omp" || cli === "agy" ? below() : above();
 }
 
 /**
@@ -68,7 +69,7 @@ export function commandAtEnter(lines: string[], cli: ReplyCli): string | null {
   if (!menu) return text;
   const names = new Set(menu.items.filter((i) => !i.cut).map((i) => i.name));
   const marked = lines
-    .filter((l, y) => y !== box.row && /^\s*┃?\s*[❯›]\s/.test(l))
+    .filter((l, y) => y !== box.row && (cli === "agy" ? /^> \// : /^\s*┃?\s*[❯›]\s/).test(l))
     .map((l) => ROW[cli].exec(l.replace(/\s*[│█]+\s*$/, ""))?.[1])
     .filter((name) => name !== undefined && names.has(name))
     .pop();
@@ -84,6 +85,7 @@ function readRows(lines: string[], cli: ReplyCli, below: boolean): SlashMenu | n
     const last = items[items.length - 1];
     if (row) items.push({ name: row[1], about: (row[2] ?? "").trim(), ...(row[1].startsWith("…") && { cut: true }) });
     else if (last && GOES_ON.test(line)) last.about += ` ${line.trim()}`;
+    else if (!last && MORE_ROW.test(line)) continue;
     // Above the list, the end of what the agent wrote.
     else if (!last && !below) continue;
     else {

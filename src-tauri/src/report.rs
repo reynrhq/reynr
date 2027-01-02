@@ -60,7 +60,7 @@ fn os_version() -> String {
 #[tauri::command]
 pub async fn report_info() -> Result<ReportInfo, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let asked: Vec<_> = ["claude", "codex", "copilot", "omp"]
+        let asked: Vec<_> = ["claude", "codex", "copilot", "omp", "agy"]
             .into_iter()
             .map(|name| std::thread::spawn(move || first_line(name, &["--version"]).map(|v| (name.to_string(), v))))
             .collect();

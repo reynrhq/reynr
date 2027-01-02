@@ -5,7 +5,7 @@
 모든 AI 코딩 도구가 함께 읽는 지침이다. `CLAUDE.md`는 이 파일을 불러오기만 하므로 규칙은 여기에만 쓴다.
 
 ## 한 줄 정의
-AI에게 코딩을 맡기고, 무엇이 바뀌었는지 확인하고, 마음에 안 들면 되돌리는 데스크톱 작업대. 이미 구독 중인 AI 코딩 CLI(Claude Code, Codex CLI, Copilot CLI)를 진짜 터미널 그대로 실행한다 (macOS · Windows, Tauri v2, MIT).
+AI에게 코딩을 맡기고, 무엇이 바뀌었는지 확인하고, 마음에 안 들면 되돌리는 데스크톱 작업대. 이미 구독 중인 AI 코딩 CLI(Claude Code, Codex CLI, Copilot CLI, omp, Antigravity CLI)를 진짜 터미널 그대로 실행한다 (macOS · Windows, Tauri v2, MIT).
 
 ## 먼저 읽을 문서
 | 하려는 일 | 문서 |
@@ -111,6 +111,19 @@ AI에게 코딩을 맡기고, 무엇이 바뀌었는지 확인하고, 마음에 
 
 ## 다른 CLI (`lib/customClis.ts`)
 - 사용자가 적은 명령을 그대로 실행할 뿐이다. OSC로 상태를 보낸 적이 없으면 "상태 모름"이고, 화면 글자로 추측한 상태를 쓰지 않는다
+
+## Antigravity CLI (`agy`)
+- 1.6.7로 확인했다. 시험 중이다. 실제 계정으로는 macOS에서만 짧게 써 봤고, 나머지는 진짜 CLI에 가짜 모델 서버를 붙여 확인했다
+- 상태(OSC 7501)는 Claude Code처럼 `7501;?`에 답해야 보낸다. 시작할 때 일하지 않아도 `working`을 한 번 보내므로 데몬이 그것은 세지 않는다(`osc.rs`의 `started`)
+- **`Ctrl+K`를 보내지 않는다**(보조 에이전트 승인에 쓰인다). `Ctrl+C`는 입력칸을 비우지 않고 두 번이면 끝나므로 글을 지울 때는 줄마다 `Ctrl+U`와 지우기를 보낸다(`emptyBox`)
+- 답을 마치고 보조 에이전트나 명령만 남으면 밖에서 멈출 키가 없다. `Esc`를 두 번 누르면 되돌아가기 목록이 열리므로 이때는 아무것도 누르지 않고 중단 버튼도 두지 않는다(`onlyCommandRuns`)
+- 첫 응답 전에 멈추면 기록에 아무것도 남지 않는다. 터미널의 `Interrupted`를 읽어 채팅에 표시한다(`useStoppedEarly.ts`)
+- 목록은 `/model`, `/effort`, `/resume`, 폴더 신뢰 질문만 채팅에서 읽는다(`agyPage`). 나머지 화면은 터미널로 안내한다. 슬래시 목록 아래의 `esc to cancel`은 열린 화면이 아니다(`listIsOpen`). `/resume`에는 모든 폴더의 대화가 함께 나온다
+- 대화 기록은 `~/.gemini/antigravity-cli/brain/<대화>/.system_generated/logs/transcript_full.jsonl`이다. 형식은 공개된 것이 아니다. 같은 폴더의 로그인 파일은 열지 않는다
+- 사용량과 대화 id는 상태 줄로 받는다. 그 입력에 든 메일 주소는 저장하지 않는다
+- 그림은 경로 하나만 붙여넣었을 때만 첨부된다. 글과 함께 붙여넣으면 글자로 남으므로, 글 끝의 그림 경로는 하나씩 따로 붙여넣는다(`collab.rs`의 `picture_at_end`)
+- 협업 안내는 `--add-dir`로 넘긴 폴더의 `AGENTS.md`로 읽게 한다. 대화에서 갈라 시작하는 버튼은 아직 없다(`forkAt.ts`)
+- 시험의 화면은 `__tests__/screens/agy.json`에 있다. 실제 CLI에서 받은 것이고 계정과 경로만 바꿨다
 
 ## 지시 이동
 - ⌘↑/⌘↓(Windows는 Ctrl+Shift+↑/↓). 세 CLI는 화면 전체를 다시 그려 스크롤할 줄이 없으므로 답변 보기에서 이동한다. 셸은 Enter를 누른 줄로 이동한다
@@ -249,7 +262,7 @@ AI에게 코딩을 맡기고, 무엇이 바뀌었는지 확인하고, 마음에 
 - 턴마다 거쳐 온 단계(읽기·찾기·실행·수정·생각)를 접어 둔 한 줄로 보여 준다. 바뀐 줄 수는 같은 턴의 작업 기록에서만 가져오고, 같은 폴더에서 다른 작업이 함께 돌았으면 보여 주지 않는다
 - 끝난 답(`Entry::Done`) 뒤에 새 지시 없이 도구를 또 쓰면 그 답은 `ReplyTurn.earlier`로 옮겨 그대로 보여 주고, 이어진 일은 그 아래에 둔다. 끝난 답을 작업 단계로 접지 않는다
 - 일하는 도중에 한 말도 한 자리에 그대로 보여 준다(`Answered.remark`). 도구 앞의 글, Claude Code가 요약으로 남기는 글(`thinkingDisplay: "updates"`)이 모두 해당한다. 단계 목록에 접거나 뒤의 답으로 덮어쓰지 않는다. 시험은 `everything_that_was_said_stays_where_it_was_said`와 `chat-said`
-- 보조 에이전트: Claude는 `<대화>/subagents/agent-*.jsonl`, Codex는 부모 id가 적힌 별도 대화, Copilot은 같은 파일의 `agentId`
+- 보조 에이전트: Claude는 `<대화>/subagents/agent-*.jsonl`, Codex는 부모 id가 적힌 별도 대화, Copilot은 같은 파일의 `agentId`, Antigravity는 `invoke_subagent`의 결과에 적힌 id의 대화
 - ` ```mermaid ` 블록은 그림으로 그린다(`Diagram.tsx`, 필요할 때만 불러옴). `securityLevel: "strict"`이고 링크는 동작하지 않는다. 못 그리면 글자로 남긴다
 - Claude Code가 접어 둔 이전 모델(`▸ More models`)은 모델이 아니라 펼치는 줄이다(`foldOf`, `toggleFold`). 메뉴 안에서 펼치고, 펼친 뒤에는 그 줄을 숨긴다. 모델 목록은 쪽으로 나누지 않는다. 쪽을 넘기면 선택이 다른 모델로 옮겨진다. 터미널로 보내지 않는다. 로그인해야만 나오므로 시험은 사용자의 캡처로 만들었다
 - 채팅 화면은 보이지 않으면 사라진다. 돌아왔을 때 필요한 것은 작업별로 밖에 둔다: 쓰던 글(`drafts`), 보낸 글(`sentMessages.ts`), 읽던 위치(`chatPlace.ts`)
